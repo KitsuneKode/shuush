@@ -35,6 +35,14 @@ if [ "${1:-}" != now ]; then
 fi
 rm -f "$RT/cancel_armed" "$RT/handsfree" "$RT/command_selection"
 echo "$now" > "$RT/cancelled"
+# A cancel is the take's end, and its receipt: the daemon writes none for it.
+if [ "$deliver_active" = 0 ]; then
+  cur="$(cat "$RT/current_capture" 2>/dev/null)"
+  case "$cur" in
+    ''|*[!0-9]*) ;;
+    *) python3 -I "$SCRIPT_DIR/shuush_reliability.py" receipt "$cur" cancelled >/dev/null 2>&1 & ;;
+  esac
+fi
 "$SCRIPT_DIR/voxtype-outline.sh" off >/dev/null 2>&1 || true
 # Shuush's input method (PP_IME=shuush): the live words leave the field and
 # the seat is let go now.

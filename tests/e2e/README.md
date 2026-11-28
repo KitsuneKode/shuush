@@ -50,6 +50,16 @@ found and reported: it shows under "Known bugs" in the report without failing th
   stop at the end. It never rewrites a word.
 - The Hyprland-only helpers (`voxtype-outline.sh`, hyprctl) do nothing here.
 
+## Hyprland and the Do key
+
+`tests/e2e/hyprland/run.sh` answers what the sway world can't: whether Hyprland's `send_shortcut`
+puts Enter into kitty, Zen and Electron (T3 Code's own binary, showing a probe page). Hyprland 0.57
+runs nested in tinywl (wlroots' public-domain example, built once into the cache with xdg-shell and
+wl_compositor at v6, a headless output and a virtual keyboard), in user + pid + net namespaces with
+no D-Bus and no DRM device. The real `shuush do tap` sends; each target counts Enters in its title.
+It also checks the refusals (focus moved, window gone) and notes whether a window without focus
+takes the key (for phase 2's commands). Run `tests/e2e/run.sh` once first: it fetches wlroots.
+
 ## What it cannot cover
 
 Real speech recognition

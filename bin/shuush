@@ -55,6 +55,8 @@ Usage:
                            Print p50/p90/p95 latency by delivery method, length band and app family
   shuush stats reliability [--days 7] [--json]
                            How many takes were delivered, recovered or failed, per app (history + outcomes)
+  shuush stats voice [--days 7] [--json]
+                           Voice share: spoken actions against counted key actions; prompt text by voice
   shuush bench [prompts|record|import|models|run]
                            Offline dictation accuracy benchmark across voxtype models and options
   shuush deliver [serve|status|ping]
@@ -67,6 +69,11 @@ Usage:
   shuush wire --status     Which wired keys are still as Shuush set them
   shuush unwire [--dry-run]  Put every wired key back as it was before
   shuush recover           Copy the latest recovered text, or bring back a cancelled take
+  shuush recover --list    The last takes (the durable journal) and which can be brought back
+  shuush recover N         Copy take N of that list (or a take id)
+  shuush do press|release|tap
+                           The Do key: a tap sends (Enter in the last take's window, once it is typed);
+                           a hold is for spoken commands (not yet)
   shuush build-wtype [--check|--dry-run]  Build the patched wtype (fast, exact typing) into ~/.local/bin
   shuush build-ime [--check|--dry-run]    Build shuush-ime (live preedit, IME commit, field text) into ~/.local/bin
   shuush wire-config       Same as wire (kept for the installer and old scripts)
@@ -246,7 +253,19 @@ unwire_config() {
 }
 
 # The daemon's own binary, so `record recover` talks to the build that can answer it.
+# `--list`: the last takes from the journal; `N` (from the list) or a take id copies
+# that take's words, kept or from history.
 recover() {
+  case "${1:-}" in
+    --list|-l|list)
+      exec python3 -I "$LIBEXEC/shuush_reliability.py" journal --last "${2:-5}" ;;
+    [0-9]*)
+      local words
+      words=$(python3 -I "$LIBEXEC/shuush_reliability.py" words "$1") || { echo "Nothing to bring back for that take." >&2; exit 1; }
+      printf '%s' "$words" | wl-copy || exit 1
+      notify-send -a Voxtype "Dictation copied" >/dev/null 2>&1 || true
+      exit 0 ;;
+  esac
   local rt take dir
   rt="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
   take=$(cat "$rt/take_id" 2>/dev/null || cat "$rt/current_capture" 2>/dev/null || true)
@@ -286,7 +305,8 @@ case "$cmd" in
   wire|wire-config) wire_config "$@" ;;
   unwire)      unwire_config "$@" ;;
   caps)        exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
-  recover)     recover ;;
+  recover)     recover "$@" ;;
+  do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;
   build-wtype) exec "$LIBEXEC/shuush-build-wtype.sh" "$@" ;;
   build-ime)   exec "$LIBEXEC/shuush-build-ime.sh" "$@" ;;
   -h|--help|help) usage ;;
