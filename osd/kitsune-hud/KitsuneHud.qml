@@ -99,6 +99,14 @@ Item {
     property real textScale: envScale
     property var targetBox: null
     property bool hostSeen: false
+    // The host's dictation palette ({listening, writing, done, warn, bad} as
+    // #rrggbb), so the pill, its ring and its island share one set of
+    // colours. Each missing or malformed one keeps the pill's own.
+    property var hostPalette: ({})
+    function _pal(key, fallback) {
+        const v = String(hostPalette[key] || "");
+        return /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
+    }
     property bool hostStill: false
     property real glideK: 1069
     property real glideC: 57.5
@@ -113,6 +121,7 @@ Item {
             try { w = JSON.parse(text() || "{}") || {}; } catch (e) { w = {}; }
             root.hostSeen = true;
             root.hostStill = w.still === true;
+            root.hostPalette = w.palette && typeof w.palette === "object" ? w.palette : ({});
             root._checkHost();
             const g = w.glide || {};
             root.glideK = Number(g.stiffness) > 0 ? Number(g.stiffness) : 1069;
@@ -125,7 +134,7 @@ Item {
             });
         }
         onLoadFailed: {
-            root.hostSeen = false; root.hostStill = false;
+            root.hostSeen = false; root.hostStill = false; root.hostPalette = ({});
             root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; });
         }
     }
@@ -1030,8 +1039,8 @@ Item {
     readonly property color fg: _color("foreground", "#EDEDF2")
     // Success green for the delivered check: soft enough to sit next to
     // white text on the dark pill without reading as an alert.
-    readonly property color checkColor: "#86E0B4"
-    readonly property color warnColor: _color("warning", "#F2CC4D")
+    readonly property color checkColor: _pal("done", "#86E0B4")
+    readonly property color warnColor: _pal("warn", _color("warning", "#F2CC4D"))
 
     // SF Pro is the Dynamic Island face. Prefer the variable "SF Pro" and
     // pin its optical size to the Text cut: "SF Pro Display" is drawn for
@@ -1061,9 +1070,9 @@ Item {
     property color shownAccent: accent
     onAccentChanged: if (_isActive(vstate)) shownAccent = accent
     function _accentFor(s) {
-        return s === "transcribing" ? _color("transcribing", "#F2CC4D")
-             : s === "streaming"    ? (listenAccent !== "" ? listenAccent : _color("streaming", "#66C7FF"))
-             :                        _color("recording", "#F2594D");
+        return s === "transcribing" ? _pal("writing", _color("transcribing", "#F2CC4D"))
+             : s === "streaming"    ? _pal("listening", listenAccent !== "" ? listenAccent : _color("streaming", "#66C7FF"))
+             :                        _pal("listening", _color("recording", "#F2594D"));
     }
     readonly property color accent: _accentFor(vstate)
 
