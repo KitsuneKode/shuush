@@ -408,3 +408,11 @@ def test_doctor_checks_the_helper_only_when_it_is_on(tmp_path: Path) -> None:
     check = next(c for c in doc["checks"] if c["id"] == "shuush_ime")
     assert check["status"] == "warn" and "shuush build-ime" in check["fix"]
     assert doc["capabilities"]["caps"]["shuush_ime"] is False
+
+
+def test_a_commit_through_the_helper_leaves_the_daemon_a_receipt():
+    # The fork reports a take the helper committed as delivered when this
+    # marker holds the committed length (voxtype fix/long-takes-spacing, 4b).
+    src = (ROOT / "libexec/voxtype-postprocess.sh").read_text()
+    assert '"$RT/takes/$IME_TAKE/ime_committed"' in src
+    assert src.index('"$IME" commit --take "$IME_TAKE"') < src.index("ime_committed.tmp")

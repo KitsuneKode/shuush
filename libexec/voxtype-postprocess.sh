@@ -178,6 +178,10 @@ deliver() {
        && cap handoff \
        && printf '%s' "$1" | "$IME" commit --take "$IME_TAKE" >/dev/null 2>&1; then
       printf '%s  ime commit  %dB\n' "$(date +%T)" "${#1}" >> "$PP_LOG"
+      if [ -d "$RT/takes/$IME_TAKE" ]; then
+        printf '%s' "${#1}" > "$RT/takes/$IME_TAKE/ime_committed.tmp" \
+          && mv -f "$RT/takes/$IME_TAKE/ime_committed.tmp" "$RT/takes/$IME_TAKE/ime_committed"
+      fi
       return 0
     fi
     ime_end
