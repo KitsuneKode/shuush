@@ -38,8 +38,13 @@ prewarm() {
   # shellcheck source=/dev/null
   [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
   # Groq: open/refresh the proxy's keep-alive TLS connection while the user talks.
-  case " $PP_ORDER " in *" groq "*)
-    curl -fsS --max-time 5 http://127.0.0.1:11435/warm >/dev/null 2>&1 & ;;
+  # hold: keep it fresh for the whole take (released at idle); OpenRouter's
+  # too when it is a fallback, so no provider path starts with a handshake.
+  local also=""
+  case " $PP_ORDER " in *" openrouter "*) also="&also=openrouter" ;; esac
+  case " $PP_ORDER " in *" groq "*|*" groq2 "*|*" openrouter "*)
+    { curl -fsS --max-time 5 "http://127.0.0.1:11435/warm?hold=900$also" \
+        || curl -fsS --max-time 5 http://127.0.0.1:11435/warm; } >/dev/null 2>&1 & ;;
   esac
   case " $PP_ORDER " in *" local "*) ;; *) return ;; esac
   curl -fsS --max-time 30 "$PP_LOCAL_URL/api/generate" \
@@ -85,6 +90,7 @@ handle_state() {
       if [ -n "$ACTIVE" ]; then
         ACTIVE=""
         : > "$LIVE"
+        curl -fsS --max-time 2 "http://127.0.0.1:11435/warm?hold=0" >/dev/null 2>&1 &
       fi
       inhibit_off
       ;;

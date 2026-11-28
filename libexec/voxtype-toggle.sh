@@ -252,6 +252,10 @@ start() {  # [profile]
         rm -f "$rt/take_id"
     fi
     ( start_ime "$take" "$dir"; : ) 9>&- </dev/null >/dev/null 2>&1 &
+    # Speculative cleanup while you speak (PP_SPECULATIVE=1, shuush_speed.py).
+    if [ "${PP_SPECULATIVE:-$(sed -n 's/^PP_SPECULATIVE=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)}" = 1 ]; then
+        ( exec python3 -I "$SCRIPT_DIR/shuush_speed.py" spawn "$take" "$dir" ) 9>&- </dev/null >/dev/null 2>&1 &
+    fi
     # Keep stopped/cancelled captures out of the runtime directory long term.
     find "$rt/takes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf -- {} + 9>&- </dev/null >/dev/null 2>&1 &
     # In PP_DELIVERY=shuush mode, avoid --profile so stock voxtype uses

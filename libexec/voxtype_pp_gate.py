@@ -38,6 +38,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shuush_speed import skip_clean  # noqa: E402  (shuush_speed hook: already-clean takes skip the model)
+
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 TSV = CONF / "corrections.tsv"
 
@@ -1508,7 +1511,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "stripped": stripped,
         "snippet": None,
         "numbers_only": is_numbers_only(hard) if mode != "command" else False,
-        "trivial": is_trivial(hard, hints, title_pair) if mode != "command" else False,
+        "trivial": (is_trivial(hard, hints, title_pair) or
+                    skip_clean(hard, hints, title_pair, mode)) if mode != "command" else False,
         "heard": heard,
         "hard": hard,
         "hard_framed": neutralize_tags(hard),

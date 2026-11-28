@@ -58,6 +58,8 @@ STREAMED=0
 STREAM_RC=0
 SDIR=""
 trap '[ -n "$SDIR" ] && rm -rf "$SDIR"' EXIT
+# Speed paths (shuush_speed_hook.sh): speculative reuse, fast-model routing.
+. "$SCRIPT_DIR/shuush_speed_hook.sh" 2>/dev/null || { speed_context() { :; }; speed_providers() { :; }; speed_join() { :; }; }
 
 # Single exit path: stdout for voxtype, plus clipboard + history so a
 # dictation is never lost (typed text used to skip the clipboard entirely).
@@ -245,6 +247,7 @@ smart_join() {
 emit() {
   local text="$1" disposition="" message=""
   if [ "$VIA" != private ] && private_marker; then emit_private; fi
+  speed_join
   # Vocabulary spelled exactly (gate finish); and when no model answered, the
   # raw words without the sounds that are never words (gate fallback).
   if [ -n "${text//[[:space:]]/}" ] && [ "$STREAMED" != 1 ] && [ "$VIA" != private ]; then
@@ -593,6 +596,7 @@ PP_APP_CLASS="${cls:-}"
 export PP_TITLE_PAIR PP_SCREEN_TERMS PP_MODE PP_APP_CLASS
 
 if private_marker; then emit_private; fi
+speed_context
 # The OSD pill shows this while "Polishing" (the watcher clears it at idle).
 # A streamed take already put what you saw there: keep it, it is what the
 # pill marks the cleanup's changes against.
@@ -816,6 +820,7 @@ PP_OPENCODE_MODEL="deepseek-v4.1-flash"
 PP_OPENROUTER_MODELS="google/gemma-4-31b-it:free google/gemma-4-26b-a4b-it:free"
 # shellcheck source=/dev/null
 [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
+speed_providers
 
 # Wall clock for every provider together. A Groq hang used to be followed by
 # Cerebras and then a free OpenRouter model, and the streamer would sit for
@@ -1015,8 +1020,13 @@ try_openrouter() {
     local first models
     first=${PP_OPENROUTER_MODELS%% *}
     models=$(printf '%s\n' $PP_OPENROUTER_MODELS | jq -Rsc 'split("\n") | map(select(length > 0))')
-    try_compat https://openrouter.ai/api/v1/chat/completions "$(secret OPENROUTER_API_KEY)" \
-        "$(body_for "$first" "{\"models\":$models}")" 5
+    local body key
+    body=$(body_for "$first" "{\"models\":$models}")
+    key=$(secret OPENROUTER_API_KEY)
+    # The proxy's warm connection first (it adds the key), direct when it is down.
+    [ -n "$key" ] && try_compat "$PP_GROQ_PROXY/openrouter/v1/chat/completions" proxy "$body" 5
+    [ -n "$out" ] || [ "$STREAMED" = 1 ] || { [ "$STREAM" = 1 ] && [ "$STREAM_RC" != 10 ]; } \
+        || try_compat https://openrouter.ai/api/v1/chat/completions "$key" "$body" 5
 }
 
 for provider in $PP_ORDER; do
