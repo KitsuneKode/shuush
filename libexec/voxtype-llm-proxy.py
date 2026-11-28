@@ -8,7 +8,14 @@ connection, and voxtype-live-osd hits /warm when recording starts, so the
 handshake happens while the user is still talking.
 
     POST http://127.0.0.1:11435/openai/v1/chat/completions   forwarded as-is
-    GET  http://127.0.0.1:11435/warm                         open/refresh the connection
+    GET  http://127.0.0.1:11435/warm[?hold=S&also=openrouter] open/refresh the connection
+    POST http://127.0.0.1:11435/openrouter/v1/chat/completions   to openrouter.ai/api/v1
+
+`hold=S` keeps a fresh connection ready for S seconds (at most 900), and
+`hold=0` ends that: a long take is not followed by a cold handshake because
+the warm connection went idle while the speaker talked. Each upstream keeps a small pool, so a
+speculative cleanup still running (shuush_speed.py) never makes the take's
+own cleanup wait for the lock.
 
 A request with "stream": true is relayed as it arrives (server-sent events),
 so the cleanup can start typing on the first sentence; anything else is
@@ -27,119 +34,196 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOST = "api.groq.com"
 LISTEN = ("127.0.0.1", 11435)
 IDLE_REFRESH_S = 45      # reconnect proactively if idle longer than this on /warm
+HOLD_REFRESH_S = 30      # while held warm, refresh a connection idle this long
+MAX_HOLD_S = 900
+POOL = 2                 # idle connections kept per upstream
 
 
-def api_keys() -> list[str]:
+def _secrets() -> str:
     conf = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
     secrets = conf / "secrets.env"
     if not secrets.is_file():
-        return []
+        return ""
     try:
-        text = secrets.read_text(encoding="utf-8", errors="replace")
+        return secrets.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
-    return re.findall(r'^GROQ_API_KEY\d*\s*=\s*"?([^"\n]+)"?', text, re.M)
+        return ""
+
+
+def api_keys() -> list[str]:
+    return re.findall(r'^GROQ_API_KEY\d*\s*=\s*"?([^"\n]+)"?', _secrets(), re.M)
+
+
+def openrouter_keys() -> list[str]:
+    return re.findall(r'^OPENROUTER_API_KEY\s*=\s*"?([^"\n]+)"?', _secrets(), re.M)[:1]
 
 
 class Upstream:
-    """One keep-alive HTTPS connection, serialized by a lock (dictation is serial)."""
+    """Keep-alive HTTPS connections to one host, a few at a time."""
 
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.conn: http.client.HTTPSConnection | None = None
+    def __init__(self, host: str = HOST, keys=api_keys, prefix: str = "") -> None:
+        self.host = host
+        self.keys = keys
+        self.prefix = prefix     # path prefix upstream ("/api" for OpenRouter)
+        self.lock = threading.Lock()          # guards the pool and key_index
+        self.idle: list[tuple[http.client.HTTPSConnection, float]] = []
         self.last_used = 0.0
         self.key_index = 0       # sticky: stay on the key that last worked
+        self.hold_until = 0.0
+        self.holder: threading.Thread | None = None
 
-    def _connect(self) -> None:
-        self._drop()
-        self.conn = http.client.HTTPSConnection(HOST, timeout=10)
-        self.conn.connect()
+    # The pool. A connection is used by one request at a time and goes back
+    # only after its response was read to the end.
+    def _take(self, fresh: bool = False) -> http.client.HTTPSConnection:
+        with self.lock:
+            while self.idle and not fresh:
+                conn, used = self.idle.pop()
+                if time.monotonic() - used < IDLE_REFRESH_S * 2:
+                    return conn
+                conn.close()
+        conn = http.client.HTTPSConnection(self.host, timeout=10)
+        conn.connect()
+        return conn
+
+    def _give(self, conn: http.client.HTTPSConnection) -> None:
+        now = time.monotonic()
+        with self.lock:
+            self.last_used = now
+            self.idle.append((conn, now))
+            while len(self.idle) > POOL:
+                self.idle.pop(0)[0].close()
 
     def _drop(self) -> None:
-        if self.conn:
-            self.conn.close()
-        self.conn = None
-
-    def request(self, method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
-        keys = api_keys()
-        if not keys:
-            return 503, b'{"error":"no_api_key"}'
         with self.lock:
-            for _ in keys:
-                status, data = self._send(method, path, body, keys[self.key_index % len(keys)])
-                if status != 429:
-                    return status, data
-                self.key_index = (self.key_index + 1) % len(keys)
-            return status, data
+            for conn, _ in self.idle:
+                conn.close()
+            self.idle.clear()
 
-    def _open(self, method: str, path: str, body: bytes | None, key: str) -> http.client.HTTPResponse:
+    def _key(self, n: int) -> str:
+        keys = self.keys()
+        return keys[(self.key_index + n) % len(keys)]
+
+    def _open(self, method: str, path: str, body: bytes | None, key: str):
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                    "User-Agent": "voxtype-llm-proxy/1.0", "Connection": "keep-alive"}
         for attempt in (1, 2):   # one retry: the server may have closed an idle connection
+            conn = None
             try:
-                if self.conn is None:
-                    self._connect()
-                self.conn.request(method, path, body=body, headers=headers)
-                return self.conn.getresponse()
+                conn = self._take(fresh=attempt == 2)
+                conn.request(method, self.prefix + path, body=body, headers=headers)
+                return conn, conn.getresponse()
             except (http.client.HTTPException, OSError):
-                self._drop()
+                if conn:
+                    conn.close()
                 if attempt == 2:
                     raise
         raise RuntimeError("unreachable")
 
+    def request(self, method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+        keys = self.keys()
+        if not keys:
+            return 503, b'{"error":"no_api_key"}'
+        status, data = 503, b"{}"
+        for n in range(len(keys)):
+            status, data = self._send(method, path, body, self._key(0))
+            if status != 429:
+                return status, data
+            with self.lock:
+                self.key_index = (self.key_index + 1) % len(keys)
+        return status, data
+
     def _send(self, method: str, path: str, body: bytes | None, key: str) -> tuple[int, bytes]:
+        conn, resp = self._open(method, path, body, key)
         try:
-            resp = self._open(method, path, body, key)
             data = resp.read()
         except (http.client.HTTPException, OSError):
-            self._drop()
+            conn.close()
             raise
-        self.last_used = time.monotonic()
+        if resp.will_close:
+            conn.close()
+        else:
+            self._give(conn)
         return resp.status, data
 
     def stream(self, path: str, body: bytes, start, write) -> None:
         """Relay a streamed completion: start(status, content_type) once,
-        then write(bytes) per piece as Groq sends it."""
-        keys = api_keys()
+        then write(bytes) per piece as the upstream sends it."""
+        keys = self.keys()
         if not keys:
             start(503, "application/json")
             write(b'{"error":"no_api_key"}')
             return
-        with self.lock:
-            for n in range(len(keys)):
-                resp = self._open("POST", path, body, keys[self.key_index % len(keys)])
-                if resp.status == 429 and n + 1 < len(keys):
-                    resp.read()
+        for n in range(len(keys)):
+            conn, resp = self._open("POST", path, body, self._key(0))
+            if resp.status == 429 and n + 1 < len(keys):
+                resp.read()
+                self._give(conn)
+                with self.lock:
                     self.key_index = (self.key_index + 1) % len(keys)
-                    continue
-                start(resp.status, resp.getheader("Content-Type", "text/event-stream"))
-                try:
-                    while True:
-                        piece = resp.read1(65536)
-                        if not piece:
-                            break
-                        write(piece)
-                except (http.client.HTTPException, OSError):
-                    # Caller went away (cancel, timeout) or upstream broke
-                    # mid-body: the connection is half-read, never reuse it.
-                    self._drop()
-                    raise
-                self.last_used = time.monotonic()
-                return
+                continue
+            start(resp.status, resp.getheader("Content-Type", "text/event-stream"))
+            try:
+                while True:
+                    piece = resp.read1(65536)
+                    if not piece:
+                        break
+                    write(piece)
+            except (http.client.HTTPException, OSError):
+                # Caller went away (cancel, timeout) or upstream broke
+                # mid-body: the connection is half-read, never reuse it.
+                conn.close()
+                raise
+            if resp.will_close:
+                conn.close()
+            else:
+                self._give(conn)
+            return
 
     def warm(self) -> None:
-        idle = time.monotonic() - self.last_used
-        if self.conn is None or idle > IDLE_REFRESH_S:
-            self.request("GET", "/openai/v1/models", None)
+        """A connection with its TLS done, opened or refreshed when needed."""
+        if not self.keys():
+            return
+        with self.lock:
+            fresh = any(time.monotonic() - used < IDLE_REFRESH_S for _, used in self.idle)
+        if fresh:
+            return
+        conn = http.client.HTTPSConnection(self.host, timeout=10)
+        conn.connect()
+        self._give(conn)
+
+    def hold(self, seconds: float) -> None:
+        """Keep a fresh connection for `seconds` (a take in progress)."""
+        with self.lock:
+            self.hold_until = max(self.hold_until, time.monotonic() + min(seconds, MAX_HOLD_S))
+            if self.holder and self.holder.is_alive():
+                return
+            self.holder = threading.Thread(target=self._hold_loop, daemon=True)
+            self.holder.start()
+
+    def _hold_loop(self) -> None:
+        while time.monotonic() < self.hold_until:
+            time.sleep(5)
+            with self.lock:
+                stale = all(time.monotonic() - used >= HOLD_REFRESH_S for _, used in self.idle)
+            if stale:
+                try:
+                    conn = http.client.HTTPSConnection(self.host, timeout=10)
+                    conn.connect()
+                    self._give(conn)
+                except OSError:
+                    pass
 
 
 UP = Upstream()
+OPENROUTER = Upstream("openrouter.ai", openrouter_keys, "/api")
+ROUTES = (("/openai/v1/", UP, ""), ("/openrouter/v1/", OPENROUTER, "/openrouter"))
 MAX_BODY = 1 << 20   # a cleanup request is a few KB
 
 
@@ -159,16 +243,38 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path != "/warm":
+        url = urllib.parse.urlsplit(self.path)
+        if url.path != "/warm":
             return self._reply(404, b"{}")
+        q = urllib.parse.parse_qs(url.query)
+        ups = [UP] + ([OPENROUTER] if "openrouter" in q.get("also", [""])[0].split(",") else [])
         try:
-            UP.warm()
+            hold = float(q.get("hold", ["0"])[0])
+        except ValueError:
+            hold = 0.0
+        if "hold" in q and hold <= 0:
+            # The take is over: stop refreshing (an idle proxy opens nothing).
+            for up in (UP, OPENROUTER):
+                up.hold_until = 0.0
+            return self._reply(200, b'{"held":false}')
+        try:
+            for up in ups:
+                up.warm()
+                if hold > 0:
+                    up.hold(hold)
             self._reply(200, b'{"warm":true}')
         except Exception as e:  # noqa: BLE001 - report, never crash the server
             self._reply(502, f'{{"error":"{type(e).__name__}"}}'.encode())
 
+    def _route(self):
+        for prefix, up, strip in ROUTES:
+            if self.path.startswith(prefix):
+                return up, self.path[len(strip):]
+        return None, ""
+
     def do_POST(self) -> None:
-        if not self.path.startswith("/openai/v1/"):
+        up, path = self._route()
+        if up is None:
             return self._reply(404, b"{}")
         length = int(self.headers.get("Content-Length", 0) or 0)
         if not 0 <= length <= MAX_BODY:
@@ -179,14 +285,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             streaming = False
         if streaming:
-            return self._relay(body)
+            return self._relay(up, path, body)
         try:
-            status, data = UP.request("POST", self.path, body)
+            status, data = up.request("POST", path, body)
             self._reply(status, data)
         except Exception as e:  # noqa: BLE001
             self._reply(502, f'{{"error":"{type(e).__name__}"}}'.encode())
 
-    def _relay(self, body: bytes) -> None:
+    def _relay(self, up: Upstream, path: str, body: bytes) -> None:
         started = False
 
         def start(status: int, content_type: str) -> None:
@@ -204,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            UP.stream(self.path, body, start, write)
+            up.stream(path, body, start, write)
         except Exception as e:  # noqa: BLE001
             if not started:
                 self._reply(502, f'{{"error":"{type(e).__name__}"}}'.encode())

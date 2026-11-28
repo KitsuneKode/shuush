@@ -63,6 +63,13 @@ def mono_ms() -> int:
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
 
 
+def from_wall_ms(wall_ms: int) -> int:
+    """The monotonic ms of a wall-clock moment a shell caller stamped
+    earlier: callers mark in the background, off the path to the field,
+    and the event keeps its own time."""
+    return mono_ms() - (time.time_ns() // 1_000_000 - int(wall_ms))
+
+
 def classify_app_family(app_class: str = "", mode: str = "") -> str:
     """Normalize a window class into a coarse app family for latency breakdowns."""
     cls = (app_class or "").strip().lower()
@@ -264,12 +271,16 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="shuush-timing")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("now", help="print monotonic ms")
+    p_now = sub.add_parser("now", help="print monotonic ms")
+    p_now.add_argument("--wall-ms", type=int, default=None,
+                       help="the monotonic ms of this wall-clock ms instead (a stamp a caller took earlier)")
 
     p_mark = sub.add_parser("mark", help="append monotonic event(s) to take_dir/timing.jsonl")
     p_mark.add_argument("take_dir")
     p_mark.add_argument("events", nargs="*")
     p_mark.add_argument("--ts", type=int, default=None)
+    p_mark.add_argument("--wall-ms", type=int, default=None,
+                        help="when it happened, on the wall clock (bash: $EPOCHREALTIME), so the mark can run later")
     p_mark.add_argument("--take-id", default="")
     p_mark.add_argument("--kv", action="append", default=[])
 
@@ -285,12 +296,13 @@ def main(argv: list[str]) -> int:
 
     a = ap.parse_args(argv)
     if a.cmd == "now":
-        print(mono_ms())
+        print(mono_ms() if a.wall_ms is None else from_wall_ms(a.wall_ms))
         return 0
     if a.cmd == "mark":
         valid = [ev for ev in a.events if ev in EVENTS]
         meta = _parse_kv(a.kv)
-        t = record_events(a.take_dir, valid, ts_ms=a.ts, meta=meta or None, take_id=a.take_id or None)
+        ts = a.ts if a.ts is not None or a.wall_ms is None else from_wall_ms(a.wall_ms)
+        t = record_events(a.take_dir, valid, ts_ms=ts, meta=meta or None, take_id=a.take_id or None)
         print(t)
         return 0
     if a.cmd == "summarize":

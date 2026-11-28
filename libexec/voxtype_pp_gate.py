@@ -816,6 +816,16 @@ def is_trivial(text: str, hints: str = "", title_pair: str = "") -> bool:
     return all(a != b for a, b in zip(keys, keys[1:]))
 
 
+def skip_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
+    """shuush_speed hook: a take that is already clean skips the model."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import shuush_speed
+
+    return shuush_speed.skip_clean(text, hints, title_pair, mode)
+
+
 def is_numbers_only(text: str) -> bool:
     """True when text contains digits/punctuation only (no letters), so an LLM rewrite only risks corruption."""
     s = (text or "").strip()
@@ -1587,7 +1597,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "stripped": stripped,
         "snippet": None,
         "numbers_only": is_numbers_only(hard) if mode != "command" else False,
-        "trivial": is_trivial(hard, hints, title_pair) if mode != "command" else False,
+        "trivial": (is_trivial(hard, hints, title_pair) or
+                    skip_clean(hard, hints, title_pair, mode)) if mode != "command" else False,
         "heard": heard,
         "hard": hard,
         "hard_framed": neutralize_tags(hard),

@@ -40,12 +40,14 @@ delivery_mode() {
 }
 
 mark_timing() {  # event [event ...]
-    local cur dir
+    local cur dir wall=${EPOCHREALTIME//[!0-9]/}
     cur=$(cat "$rt/current_capture" 2>/dev/null || true)
     [[ "$cur" =~ ^[0-9]+$ ]] || return 0
     dir="$rt/takes/$cur"
     [ -d "$dir" ] || return 0
-    python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$dir" "$@" --take-id "$cur" >/dev/null 2>&1 || true
+    # In the background, stamped now: the stop is not held up ~50 ms for it.
+    python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$dir" "$@" --take-id "$cur" --wall-ms "$(( wall / 1000 ))" \
+        9>&- </dev/null >/dev/null 2>&1 &
 }
 
 # Shuush's own input method (PP_IME=shuush in postprocess.env or the
@@ -255,6 +257,12 @@ start() {  # [profile]
         rm -f "$rt/take_id"
     fi
     ( start_ime "$take" "$dir"; : ) 9>&- </dev/null >/dev/null 2>&1 &
+    ( if cap release_tail_ms; then echo 1; else echo 0; fi > "$dir/native_tail.tmp" \
+        && mv "$dir/native_tail.tmp" "$dir/native_tail" ) 9>&- </dev/null >/dev/null 2>&1 &
+    # Speculative cleanup while you speak (PP_SPECULATIVE=1, shuush_speed.py).
+    if [ "${PP_SPECULATIVE:-$(sed -n 's/^PP_SPECULATIVE=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)}" = 1 ]; then
+        ( exec python3 -I "$SCRIPT_DIR/shuush_speed.py" spawn "$take" "$dir" ) 9>&- </dev/null >/dev/null 2>&1 &
+    fi
     # Keep stopped/cancelled captures out of the runtime directory long term.
     find "$rt/takes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf -- {} + 9>&- </dev/null >/dev/null 2>&1 &
     # In PP_DELIVERY=shuush mode, avoid --profile so stock voxtype uses
@@ -329,7 +337,13 @@ case "$verb" in
         CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
         native_tail=0
         if [ -n "${VOXTYPE_RELEASE_TAIL_MS:-}" ] || grep -qE '^\s*release_tail_ms\s*=' "$CONF/config.toml" 2>/dev/null; then
-            cap release_tail_ms && native_tail=1
+            # Asked at record start (start), so the release does not wait on the probe.
+            cur_dir="$rt/takes/$(cat "$rt/current_capture" 2>/dev/null)"
+            if [ -f "$cur_dir/native_tail" ]; then
+                native_tail=$(cat "$cur_dir/native_tail")
+            else
+                cap release_tail_ms && native_tail=1
+            fi
         fi
         if [ "$native_tail" = 0 ]; then
             tail_ms=$(sed -n 's/^PP_RELEASE_TAIL_MS=\([0-9]*\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)

@@ -20,7 +20,8 @@ Shuush is an MIT-licensed Linux/Wayland intelligence, context, safety, and UI la
   - `shuush_format.py` — Deterministic formatting around the model (`pre_llm`: spoken punctuation, self-corrections, emails/URLs/paths/flags, numbers/dates/times/money, lists; `post_llm`: destination touches, entity spellings), destination styles (`resolve_style`, `~/.config/voxtype/styles.toml`), the field (`read_field`, `field_block`, `join`). Pure and fast; called from the gate's `prepare` and last step, and from `shuush_deliver.apply_smart_join`
   - `voxtype_pp_stream.py` — Sentence-level SSE streaming aligner + span gate + invariant guard
   - `voxtype_screen_ctx.py` — Bounded AT-SPI2 reader for focused draft text, text before the caret (smart join), visible screen text, the focused field (edit watcher), and `password-text` privacy detection
-  - `voxtype-llm-proxy.py` — Persistent warm-TLS HTTP proxy with multi-key 429 failover
+  - `voxtype-llm-proxy.py` — Persistent warm-TLS HTTP proxy with multi-key 429 failover, two pooled connections per upstream, `/warm?hold=S` for a long take, and an `/openrouter/v1` route
+  - `shuush_speed.py` + `shuush_speed_hook.sh` — Speed paths (docs/speed.md): already-clean takes skip the model (gate `prepare`), speculative cleanup while speaking (`PP_SPECULATIVE=1`; the toggle starts it, `speed_context` stitches at stop), fast-model routing (`PP_FAST_MODEL`), two-part paste for long streamed takes in Shuush's delivery
   - `voxtype_learn.py` — Grounded phonetic self-learning (`corrections.tsv`, `learn-candidates.json`, `learn-rejected.json`, `config.toml` `[text]` replacement sync)
   - `voxtype-review.py` — History writer (`history.jsonl`), swap tally, starts the edit watcher, review notifications
   - `voxtype_edit_watch.py` — Re-reads the target field for 5 min after a take; names you fix by hand go to `voxtype_learn.tally` (`PP_WATCH_EDITS`)

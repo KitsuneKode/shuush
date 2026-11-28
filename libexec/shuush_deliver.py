@@ -43,6 +43,7 @@ from pathlib import Path
 LIBEXEC = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIBEXEC))
 import shuush_caps  # noqa: E402
+import shuush_speed  # noqa: E402
 import shuush_timing  # noqa: E402
 
 SOCKET_TIMEOUT_S = 2.0
@@ -512,7 +513,9 @@ def paste_text(
     saved_bytes: bytes | None = None
     saved_mime: str | None = None
     if not keep_on_clipboard:
-        saved_status, saved_bytes, saved_mime = snapshot_clipboard()
+        with _RESTORE_LOCK:
+            pending = _RESTORE["original"]
+        saved_status, saved_bytes, saved_mime = pending or snapshot_clipboard()
         if saved_status == "secret":
             # Never clobber or read a password manager clipboard when user opted out of clipboard writes.
             ok, err = type_text(text, env)
@@ -527,9 +530,34 @@ def paste_text(
     ok, err = send_paste_keys(combo, env)
 
     if not keep_on_clipboard:
-        delay_ms = _int_opt(env, "PP_RESTORE_CLIPBOARD_DELAY_MS", DEFAULT_RESTORE_DELAY_MS)
-        if delay_ms > 0:
-            time.sleep(min(delay_ms, 5000) / 1000.0)
+        # After the paste, off its path (as Hex does): the text is in the
+        # field once the keystroke is sent; the clipboard comes back later.
+        # The worker is a service, so the thread outlives this call.
+        with _RESTORE_LOCK:
+            _RESTORE["generation"] += 1
+            _RESTORE["original"] = (saved_status, saved_bytes, saved_mime)
+            generation = _RESTORE["generation"]
+        threading.Thread(target=_restore_clipboard, daemon=False, args=(text, env, generation)).start()
+
+    return ok, ("paste" if ok else "failed"), err
+
+
+# The clipboard a paste replaced, waiting to come back (Hex's ClipboardRestore,
+# MIT): a paste inside an earlier one's wait keeps that one's original, and
+# only the latest paste's restore runs.
+_RESTORE_LOCK = threading.Lock()
+_RESTORE: dict = {"generation": 0, "original": None}
+
+
+def _restore_clipboard(text: str, env: dict[str, str], generation: int) -> None:
+    delay_ms = _int_opt(env, "PP_RESTORE_CLIPBOARD_DELAY_MS", DEFAULT_RESTORE_DELAY_MS)
+    if delay_ms > 0:
+        time.sleep(min(delay_ms, 5000) / 1000.0)
+    with _RESTORE_LOCK:
+        if _RESTORE["generation"] != generation or _RESTORE["original"] is None:
+            return   # a later paste owns the restore
+        saved_status, saved_bytes, saved_mime = _RESTORE["original"]
+        _RESTORE["original"] = None
         # Only restore if the clipboard still holds our pasted text (user didn't copy something newer).
         still_ours = True
         if shutil.which("wl-paste"):
@@ -544,8 +572,6 @@ def paste_text(
                 wl_copy_bytes(saved_bytes, saved_mime)
             elif saved_status == "empty":
                 wl_clear()
-
-    return ok, ("paste" if ok else "failed"), err
 
 
 # ── Runtime state updates & notifications ─────────────────────────────────────
@@ -797,7 +823,7 @@ class DeliveryServer:
         if len(job.raw.split()) < min_words:
             return False
         paste_over = _int_opt(env, "PP_PASTE_OVER_CHARS", DEFAULT_PASTE_OVER_CHARS)
-        if paste_over > 0 and len(job.raw) > paste_over:
+        if paste_over > 0 and len(job.raw) > paste_over and not shuush_speed.paste_in_parts(env):
             return False
         if not detect_type_driver(env):
             return False
@@ -893,6 +919,17 @@ class DeliveryServer:
         lost_target = False
         driver_failed = False
         buffered_whole: list[str] = []
+        # shuush_speed hook: a long take streams as two pastes (first piece, then the rest).
+        held_parts: list[str] = []
+        paste_over = _int_opt(env, "PP_PASTE_OVER_CHARS", DEFAULT_PASTE_OVER_CHARS)
+        family = shuush_timing.classify_app_family(self._app_class(job, {}), mode=job.mode)
+        writer = shuush_speed.PartWriter(
+            paste_over > 0 and len(job.raw) > paste_over,
+            lambda t: type_text(t, env),
+            # A take that turned private never reaches the clipboard.
+            lambda t: (False, "private") if is_private_take(rt, job.capture_dir) else
+            paste_text(t, rt, env, app_family=family, toml_doc=toml_doc,
+                       keep_on_clipboard=_bool_opt(env, "PP_KEEP_ON_CLIPBOARD", True))[::2])
         deadline = time.monotonic() + timeout_s
         try:
             assert p.stdin is not None and p.stdout is not None
@@ -922,9 +959,9 @@ class DeliveryServer:
                             if lost_target or driver_failed:
                                 untyped_parts.append(tail)
                             elif target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
-                                ok, _ = type_text(tail, env)
+                                ok, _, now = writer.put(tail)
                                 if ok:
-                                    typed_parts.append(tail)
+                                    (typed_parts if now else held_parts).append(tail)
                                 else:
                                     driver_failed = True
                                     untyped_parts.append(tail)
@@ -957,9 +994,9 @@ class DeliveryServer:
                     to_type = apply_smart_join(to_type, rt, job.capture_dir, mode=job.mode, enabled=smart_join_on)
                     if job.capture_dir:
                         shuush_timing.record_events(job.capture_dir, ["delivery_start"], take_id=job.take_id)
-                ok, _ = type_text(to_type, env)
+                ok, _, now = writer.put(to_type)
                 if ok:
-                    typed_parts.append(to_type)
+                    (typed_parts if now else held_parts).append(to_type)
                 else:
                     driver_failed = True
                     untyped_parts.append(piece)
@@ -971,6 +1008,20 @@ class DeliveryServer:
         finally:
             with job.proc_lock:
                 job.proc = None
+
+        # shuush_speed hook: the held rest of a long take, after a focus check.
+        if held_parts:
+            rest = "".join(held_parts)
+            if lost_target or driver_failed or job.cancel_event.is_set():
+                untyped_parts.append(rest)
+            elif not target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
+                lost_target = True
+                untyped_parts.append(rest)
+            elif writer.flush(rest)[0]:
+                typed_parts.append(rest)
+            else:
+                driver_failed = True
+                untyped_parts.append(rest)
 
         meta: dict = {}
         if meta_out.is_file():
