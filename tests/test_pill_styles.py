@@ -7,8 +7,8 @@ SRC = HUD.read_text()
 
 
 def test_styles_and_their_default():
-    assert 'readonly property var pillStyles: ["field", "words", "ticker", "status"]' in SRC
-    assert re.search(r'envStyle: _style\(Quickshell\.env\("VOXTYPE_OSD_PILL"\)\) \|\| "ticker"', SRC)
+    assert 'readonly property var pillStyles: ["island", "field", "words", "ticker", "status"]' in SRC
+    assert 'envStyle: _style(Quickshell.env("VOXTYPE_OSD_PILL")).replace("island", "") || "ticker"' in SRC
 
 
 def test_the_host_wishes_are_read_beside_its_pid_file():
@@ -78,3 +78,25 @@ def test_the_pill_reads_the_target_window_again_when_a_take_starts():
     # watch on the old file goes stale and the pill named the previous app.
     assert 'onVstateChanged: if (vstate === "recording" || vstate === "streaming") targetWindowFile.reload()' in SRC
     assert "id: targetWindowFile" in SRC
+
+
+def test_the_island_style_hides_the_pill_only_while_its_host_lives():
+    assert 'readonly property string pillStyle: wishStyle === "island" && !hostAlive ? envStyle : wishStyle' in SRC
+    assert 'readonly property bool islandHidden: pillStyle === "island"' in SRC
+    assert "visible: !islandHidden" in SRC
+    assert '"/kuwai/voxtype-host.pid"' in SRC
+    check = SRC[SRC.index("function _checkHost()"):]
+    check = check[: check.index("\n    }\n")]
+    assert '"/proc/" + pid + "/comm"' in check
+    assert 'root.hostAlive = c === "qs" || c === "quickshell"' in SRC
+
+
+def test_a_hidden_pill_does_no_per_frame_work_and_never_lingers():
+    assert "enabled: root.audio !== null && !root.islandHidden" in SRC
+    assert "running: root.listening && !root.islandHidden" in SRC
+    assert "if (wasActive && islandHidden) {\n                _finishExit();" in SRC
+
+
+def test_without_a_host_the_default_is_still_the_ticker():
+    assert 'envStyle: _style(Quickshell.env("VOXTYPE_OSD_PILL")).replace("island", "") || "ticker"' in SRC
+    assert "root.wishStyle = root._style(w.style) || root.envStyle;" in SRC

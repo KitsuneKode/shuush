@@ -108,6 +108,7 @@ environment:
 | `field` | The field shows the words (voxtype's `[output] preedit = true`); the pill shows them only where the field can't, after a short wait for the field's marker. |
 | `words` | Every word in the pill, the newest sliding in and the oldest fading out at the top left. Meant for `preedit = false`, so the words are in one place. |
 | `status` | The pill never shows words: the level, the state and the time. The host shows a terminal's words in a caption on the window. |
+| `island` | Only from a host: the pill stays hidden and the host shows the take itself (kuwai's island: the state, the time, where it goes, and the words only where the field can't). It holds only while the host named in `$XDG_RUNTIME_DIR/kuwai/voxtype-host.pid` is running; a host that died leaves the wishes behind, and the pill shows in its own style again (`VOXTYPE_OSD_PILL`, else the ticker). |
 
 `VOXTYPE_OSD_TEXT_SCALE` (1 to 2) enlarges the pill's text and its room with it.
 Every style but `field` also lays the bars down into one breathing line between
