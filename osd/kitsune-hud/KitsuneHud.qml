@@ -31,6 +31,8 @@
 //   field   words here only where the field can't show them
 //   words   every word here, a sliding window of the newest; for preedit off
 //   status  never words: meter, state and clock; the host shows them elsewhere
+//   island  nothing here: the host (kuwai) shows the take in its island; only
+//           while that host is alive, else VOXTYPE_OSD_PILL or the ticker
 
 import QtQuick
 import Quickshell
@@ -87,12 +89,13 @@ Item {
     // a moving window the same way; `still` is the host's reduced motion.
     // Without a host: VOXTYPE_OSD_PILL and VOXTYPE_OSD_TEXT_SCALE, else the
     // default ticker style at 1x.
-    readonly property var pillStyles: ["field", "words", "ticker", "status"]
+    readonly property var pillStyles: ["island", "field", "words", "ticker", "status"]
     function _style(v) { return pillStyles.indexOf(String(v)) >= 0 ? String(v) : ""; }
     function _scale(v) { const n = Number(v); return n > 0 ? Math.max(1, Math.min(2, n)) : 0; }
-    readonly property string envStyle: _style(Quickshell.env("VOXTYPE_OSD_PILL")) || "ticker"
+    readonly property string envStyle: _style(Quickshell.env("VOXTYPE_OSD_PILL")).replace("island", "") || "ticker"
     readonly property real envScale: _scale(Quickshell.env("VOXTYPE_OSD_TEXT_SCALE")) || 1
-    property string pillStyle: envStyle
+    property string wishStyle: envStyle
+    readonly property string pillStyle: wishStyle === "island" && !hostAlive ? envStyle : wishStyle
     property real textScale: envScale
     property var targetBox: null
     property bool hostSeen: false
@@ -110,22 +113,47 @@ Item {
             try { w = JSON.parse(text() || "{}") || {}; } catch (e) { w = {}; }
             root.hostSeen = true;
             root.hostStill = w.still === true;
+            root._checkHost();
             const g = w.glide || {};
             root.glideK = Number(g.stiffness) > 0 ? Number(g.stiffness) : 1069;
             root.glideC = Number(g.damping) > 0 ? Number(g.damping) : 57.5;
             const t = w.target;
             root._moveTo(() => {
-                root.pillStyle = root._style(w.style) || root.envStyle;
+                root.wishStyle = root._style(w.style) || root.envStyle;
                 root.textScale = root._scale(w.textScale) || root.envScale;
                 root.targetBox = t && t.w > 0 && t.h > 0 ? t : null;
             });
         }
         onLoadFailed: {
             root.hostSeen = false; root.hostStill = false;
-            root._moveTo(() => { root.pillStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; });
+            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; });
         }
     }
     readonly property real ts: textScale
+
+    // Hidden for the island style only while the host that asked for it is
+    // running: its pid file sits beside the wishes, and a host that died (the
+    // wishes left behind) must never leave a take with nothing on screen.
+    property bool hostAlive: false
+    readonly property bool islandHidden: pillStyle === "island"
+    visible: !islandHidden
+    FileView { id: hostPidFile; path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-host.pid" : ""; blockLoading: true; printErrors: false }
+    FileView {
+        id: hostProc
+        blockLoading: true
+        printErrors: false
+        onLoaded: { const c = (text() || "").trim(); root.hostAlive = c === "qs" || c === "quickshell"; }
+        onLoadFailed: root.hostAlive = false
+    }
+    function _checkHost() {
+        hostPidFile.reload();
+        const pid = (hostPidFile.text() || "").trim();
+        if (!/^[0-9]+$/.test(pid)) { hostAlive = false; return; }
+        const at = "/proc/" + pid + "/comm";
+        if (hostProc.path !== at) hostProc.path = at;
+        else hostProc.reload();
+        hostProc.text();
+    }
     readonly property bool calmMeter: pillStyle !== "field"
     // The ticker sits on the target window: the take's window, on this
     // screen, big enough to hold the pill with room around it. Anything else
@@ -185,6 +213,7 @@ Item {
     }
     FrameAnimation { running: root.sliding; onTriggered: root._slide(frameTime) }
     onPillStyleChanged: { _gateWords(); if (!active && !lingering) maskWords = pillStyle === "words" || pillStyle === "ticker"; }
+    onWishStyleChanged: if (wishStyle === "island") _checkHost()
 
     // ------------------------------------------------------------------
     // Transcript transport
@@ -551,7 +580,7 @@ Item {
         nowMs = Date.now();
     }
     onTranscriptShownChanged: { _trackWords(transcriptShown); _gateWords(); if (pillStyle === "ticker") _tick(transcriptShown); }
-    Timer { interval: 16; repeat: true; running: root.revealing || (root.highlighting && !root.reducedMotion); onTriggered: root.nowMs = Date.now() }
+    Timer { interval: 16; repeat: true; running: !root.islandHidden && (root.revealing || (root.highlighting && !root.reducedMotion)); onTriggered: root.nowMs = Date.now() }
     // Reduced motion: the marked words hold their tint, then turn plain at once.
     Timer { interval: root.highlightMs; running: root.highlighting && root.reducedMotion; onTriggered: root._changedAt = 0 }
     readonly property var markStop: washStops[1]
@@ -689,13 +718,16 @@ Item {
         const newRecording = vstate === "transcribing" && (next === "recording" || next === "streaming");
         vstate = next;
         if (!_isActive(next)) {
-            if (wasActive) {
+            if (wasActive && islandHidden) {
+                _finishExit();
+            } else if (wasActive) {
                 lingering = true;
                 exitGrace.restart();
             } else {
                 _finishExit();
             }
         } else if (!wasActive || newRecording) {
+            if (wishStyle === "island") _checkHost();
             takeFile.reload();
             const id = takeFile.text().trim();
             takeId = /^[0-9]+$/.test(id) ? id : "";
@@ -895,7 +927,7 @@ Item {
 
     Connections {
         target: root.audio
-        enabled: root.audio !== null
+        enabled: root.audio !== null && !root.islandHidden
         function onFrameReceived(peak, rms, vad, tsMs) {
             const target = root._dbLevel(peak);
             root.level = target > root.level
@@ -917,7 +949,7 @@ Item {
     Timer {
         interval: 33
         repeat: true
-        running: root.listening
+        running: root.listening && !root.islandHidden
         onTriggered: {
             const r = root.ripple.slice(0, 2 * root.centerBar);
             r.unshift(root.level);
@@ -946,7 +978,7 @@ Item {
                 : root.meterMode === "thinking"   ? 90
                 :                                   500
         repeat: true
-        running: (root.active || root.lingering) && !root.reducedMotion && root.meterMode !== "speaking"
+        running: (root.active || root.lingering) && !root.islandHidden && !root.reducedMotion && root.meterMode !== "speaking"
         onTriggered: root.tick++
     }
 
