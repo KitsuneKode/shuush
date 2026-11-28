@@ -100,3 +100,14 @@ def test_a_hidden_pill_does_no_per_frame_work_and_never_lingers():
 def test_without_a_host_the_default_is_still_the_ticker():
     assert 'envStyle: _style(Quickshell.env("VOXTYPE_OSD_PILL")).replace("island", "") || "ticker"' in SRC
     assert "root.wishStyle = root._style(w.style) || root.envStyle;" in SRC
+
+
+def test_the_host_palette_colours_the_pill_and_only_well_formed_ones():
+    assert 'root.hostPalette = w.palette && typeof w.palette === "object" ? w.palette : ({});' in SRC
+    assert "return /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;" in SRC
+    assert 'readonly property color checkColor: _pal("done", "#86E0B4")' in SRC
+    assert 'readonly property color warnColor: _pal("warn", _color("warning", "#F2CC4D"))' in SRC
+    accent = SRC[SRC.index("function _accentFor(s)"):]
+    accent = accent[: accent.index("\n    }\n")]
+    for key in ("writing", "listening"):
+        assert '_pal("%s"' % key in accent

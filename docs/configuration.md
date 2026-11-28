@@ -111,6 +111,7 @@ environment:
 | `island` | Only from a host: the pill stays hidden and the host shows the take itself (kuwai's island: the state, the time, where it goes, and the words only where the field can't). It holds only while the host named in `$XDG_RUNTIME_DIR/kuwai/voxtype-host.pid` is running; a host that died leaves the wishes behind, and the pill shows in its own style again (`VOXTYPE_OSD_PILL`, else the ticker). |
 
 `VOXTYPE_OSD_TEXT_SCALE` (1 to 2) enlarges the pill's text and its room with it.
+A host may also send `palette` (`listening`, `writing`, `done`, `warn`, `bad`, each `#rrggbb`): the pill's bars, dot, check and warnings then take the host's colours, so its own island and window ring match the pill. Anything missing or malformed keeps the pill's own colour.
 Every style but `field` also lays the bars down into one breathing line between
 words, glows behind them with your voice, and says "Too quiet · speak up" in
 amber when three seconds pass with sound but no words.
