@@ -43,6 +43,7 @@ from pathlib import Path
 LIBEXEC = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIBEXEC))
 import shuush_caps  # noqa: E402
+import shuush_speed  # noqa: E402
 import shuush_timing  # noqa: E402
 
 SOCKET_TIMEOUT_S = 2.0
@@ -803,7 +804,7 @@ class DeliveryServer:
         if len(job.raw.split()) < min_words:
             return False
         paste_over = _int_opt(env, "PP_PASTE_OVER_CHARS", DEFAULT_PASTE_OVER_CHARS)
-        if paste_over > 0 and len(job.raw) > paste_over:
+        if paste_over > 0 and len(job.raw) > paste_over and not shuush_speed.paste_in_parts(env):
             return False
         if not detect_type_driver(env):
             return False
@@ -899,6 +900,17 @@ class DeliveryServer:
         lost_target = False
         driver_failed = False
         buffered_whole: list[str] = []
+        # shuush_speed hook: a long take streams as two pastes (first piece, then the rest).
+        held_parts: list[str] = []
+        paste_over = _int_opt(env, "PP_PASTE_OVER_CHARS", DEFAULT_PASTE_OVER_CHARS)
+        family = shuush_timing.classify_app_family(self._app_class(job, {}), mode=job.mode)
+        writer = shuush_speed.PartWriter(
+            paste_over > 0 and len(job.raw) > paste_over,
+            lambda t: type_text(t, env),
+            # A take that turned private never reaches the clipboard.
+            lambda t: (False, "private") if is_private_take(rt, job.capture_dir) else
+            paste_text(t, rt, env, app_family=family, toml_doc=toml_doc,
+                       keep_on_clipboard=_bool_opt(env, "PP_KEEP_ON_CLIPBOARD", True))[::2])
         deadline = time.monotonic() + timeout_s
         try:
             assert p.stdin is not None and p.stdout is not None
@@ -928,9 +940,9 @@ class DeliveryServer:
                             if lost_target or driver_failed:
                                 untyped_parts.append(tail)
                             elif target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
-                                ok, _ = type_text(tail, env)
+                                ok, _, now = writer.put(tail)
                                 if ok:
-                                    typed_parts.append(tail)
+                                    (typed_parts if now else held_parts).append(tail)
                                 else:
                                     driver_failed = True
                                     untyped_parts.append(tail)
@@ -963,9 +975,9 @@ class DeliveryServer:
                     to_type = apply_smart_join(to_type, rt, job.capture_dir, mode=job.mode, enabled=smart_join_on)
                     if job.capture_dir:
                         shuush_timing.record_events(job.capture_dir, ["delivery_start"], take_id=job.take_id)
-                ok, _ = type_text(to_type, env)
+                ok, _, now = writer.put(to_type)
                 if ok:
-                    typed_parts.append(to_type)
+                    (typed_parts if now else held_parts).append(to_type)
                 else:
                     driver_failed = True
                     untyped_parts.append(piece)
@@ -977,6 +989,20 @@ class DeliveryServer:
         finally:
             with job.proc_lock:
                 job.proc = None
+
+        # shuush_speed hook: the held rest of a long take, after a focus check.
+        if held_parts:
+            rest = "".join(held_parts)
+            if lost_target or driver_failed or job.cancel_event.is_set():
+                untyped_parts.append(rest)
+            elif not target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
+                lost_target = True
+                untyped_parts.append(rest)
+            elif writer.flush(rest)[0]:
+                typed_parts.append(rest)
+            else:
+                driver_failed = True
+                untyped_parts.append(rest)
 
         meta: dict = {}
         if meta_out.is_file():

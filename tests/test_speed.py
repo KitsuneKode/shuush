@@ -20,46 +20,13 @@ sp = _load_module("shuush_speed", LIBEXEC / "shuush_speed.py")
 
 # ── A cleanup that works sentence by sentence ──────────────────────────────
 # What a model does to each sentence on its own: fillers out, a capital, an
-# ending. With it, one cleanup of the whole take and the stitched speculative
-# cleanup must give the same text.
+# ending. It knows where SENTENCES end, so it can punctuate a transcript that
+# came without punctuation (most do). A chunk that ends mid-sentence comes
+# back with that piece as a last "sentence", the way a model cuts it off.
+# With it, one cleanup of the whole take and the stitched speculative cleanup
+# must give the same text.
 
 FILLER = re.compile(r"\b(um|uh)\b,?\s*", re.I)
-
-
-def clean_sentence(s: str) -> str:
-    s = FILLER.sub("", s).strip()
-    if not s:
-        return ""
-    s = s[0].upper() + s[1:]
-    return s if s[-1] in ".?!" else s + "."
-
-
-def one_shot(text: str) -> str:
-    return " ".join(c for c in (clean_sentence(s) for s in sp.sentences(text)) if c)
-
-
-def fake_segment(seg, draft):
-    return one_shot(seg["raw"]), "groq"
-
-
-def speak(spec, take: str, clock, step_ms=180, pause_ms=0, revise=None):
-    """Feed a take word by word, as Parakeet's live text grows."""
-    live = ""
-    for n, word in enumerate(take.split(" ")):
-        live = (live + " " + word).strip()
-        if revise and n == revise[0]:
-            live = live.replace(revise[1], revise[2])
-        clock[0] += step_ms
-        spec.step(live, True)
-    clock[0] += pause_ms
-    spec.step(live, pause_ms == 0)
-    return live
-
-
-def stitched(final: str, segments) -> tuple[str, dict]:
-    p = sp.plan(final, segments)
-    return sp.join_clean([p["prefix"], one_shot(p["tail"])]), p
-
 
 SENTENCES = [
     "So um we need to fix the login page today.",
@@ -73,21 +40,88 @@ SENTENCES = [
 ]
 
 
+def clean_sentence(s: str) -> str:
+    s = FILLER.sub("", s).strip()
+    if not s:
+        return ""
+    s = s[0].upper() + s[1:]
+    return s if s[-1] in ".?!" else s + "."
+
+
+def words_of(text: str) -> list[str]:
+    return [w for w in sp.keys(text) if w not in ("um", "uh")]
+
+
+KNOWN = [(words_of(s), clean_sentence(s)) for s in SENTENCES]
+KNOWN += [(words_of(s.replace("old domain", "new domain")), clean_sentence(s.replace("old domain", "new domain")))
+          for s in SENTENCES if "old domain" in s]
+KNOWN += [(words_of(s.replace("login page", "logout page")), clean_sentence(s.replace("login page", "logout page")))
+          for s in SENTENCES if "login page" in s]
+
+
+def one_shot(text: str) -> str:
+    words = words_of(text)
+    out, i = [], 0
+    while i < len(words):
+        for k, cleaned in sorted(KNOWN, key=lambda kc: -len(kc[0])):
+            if words[i:i + len(k)] == k:
+                out.append(cleaned)
+                i += len(k)
+                break
+        else:
+            out.append(clean_sentence(" ".join(words[i:])))
+            break
+    return " ".join(out)
+
+
+def fake_segment(seg, draft):
+    return one_shot(seg["raw"]), "groq"
+
+
+def plain(take: str) -> str:
+    """The transcript as Parakeet usually gives it: no punctuation, lowercase."""
+    return re.sub(r"[.,?!]", "", take).lower()
+
+
+def speak(spec, take: str, clock, step_ms=180, pause_ms=0, revise=None):
+    """Feed a take word by word, as Parakeet's live text grows, then stop."""
+    live = ""
+    for n, word in enumerate(take.split(" ")):
+        live = (live + " " + word).strip()
+        if revise and n == revise[0]:
+            live = live.replace(revise[1], revise[2])
+        clock[0] += step_ms
+        spec.step(live, True)
+    if pause_ms:
+        clock[0] += pause_ms
+        spec.step(live, True)
+    clock[0] += 50
+    spec.step(live, False)
+    return live
+
+
+def stitched(final: str, segments) -> tuple[str, dict]:
+    p = sp.plan(final, segments)
+    return sp.join_clean([p["prefix"], one_shot(p["tail"])]), p
+
+
 @pytest.fixture
 def spec(tmp_path):
     clock = [0]
     take = tmp_path / "take"
     take.mkdir()
     s = sp.Speculator("1", take, tmp_path, run_segment=fake_segment, clock=lambda: clock[0])
-    s.min_words = 6
+    s.min_words = 10
     return s, clock
 
 
 @pytest.mark.parametrize("seed", range(12))
-def test_stitch_equals_one_shot_for_stable_sentences(spec, seed):
+@pytest.mark.parametrize("form", ["punctuated", "plain"])
+def test_stitch_equals_one_shot_for_stable_sentences(spec, seed, form):
     s, clock = spec
     rng = random.Random(seed)
     take = " ".join(rng.sample(SENTENCES, rng.randint(3, len(SENTENCES))))
+    take = plain(take) if form == "plain" else take
     speak(s, take, clock, pause_ms=rng.choice([0, 900]))
     out, p = stitched(take, s.state["segments"])
     assert p["reused"] >= 1
@@ -467,3 +501,68 @@ def test_proxy_pool_serves_two_cleanups_at_once_and_routes_openrouter(tmp_path, 
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ── Shuush's delivery: a long take streams as two pastes ────────────────────
+
+
+def test_long_streamed_take_is_pasted_in_two_parts(tmp_path):
+    from test_delivery_and_timing import STOCK, DeliverWorker, make_env, read_events, run_cmd, wait_until
+
+    env, p = make_env(tmp_path, schema=STOCK)
+    sent_last_at: list[float] = []
+
+    class StreamServer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            def delta(txt, fin=None):
+                chunk = {"choices": [{"delta": {"content": txt}, "finish_reason": fin}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+
+            delta("First sentence arrives now. ")
+            delta("Second sentence follows quickly. ")
+            time.sleep(0.3)
+            sent_last_at.append(time.monotonic())
+            delta("Third sentence finishes the take.")
+            delta("", "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *_):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), StreamServer)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        (p["conf"] / "postprocess.env").write_text(
+            f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\n"
+            f"PP_ORDER=groq\nPP_GROQ_PROXY=http://127.0.0.1:{srv.server_port}\n"
+            "PP_STREAM_TYPING=1\nPP_STREAM_MIN_WORDS=5\nPP_PASTE_OVER_CHARS=30\nPP_STREAM_PASTE=1\n")
+        raw = "first sentence arrives now second sentence follows quickly third sentence finishes the take"
+        with DeliverWorker(env):
+            run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
+            tid = (p["rt"] / "current_capture").read_text().strip()
+            (p["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false}')
+            run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=raw)
+            hist = p["state"] / "history.jsonl"
+            wait_until(lambda: hist.is_file() and len(hist.read_text().splitlines()) == 1)
+            evs = read_events(p["events"])
+            copies = [e for e in evs if e["tool"] == "wl-copy"]
+            keys = [e for e in evs if e["tool"] == "wtype"]
+            # Two pastes, nothing typed key by key; the first before the model
+            # finished. Then the whole take on the clipboard (PP_KEEP_ON_CLIPBOARD=1).
+            assert len(keys) == 2 and all("-k" in e["args"] for e in keys)
+            assert len(copies) == 3
+            assert copies[0]["text"].startswith("First sentence arrives now.")
+            assert copies[0]["t"] < sent_last_at[0] < copies[1]["t"]
+            assert "Third sentence finishes the take." in copies[1]["text"]
+            clean = json.loads(hist.read_text().splitlines()[0])["clean"]
+            assert clean == copies[0]["text"] + copies[1]["text"] == copies[2]["text"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -36,6 +36,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -224,25 +225,73 @@ def ends_sentence(text: str) -> bool:
     return bool(re.search(r"[.!?…][\"')\]]*\s*$", text or ""))
 
 
-def join_clean(parts: list[str]) -> str:
-    """Join cleaned segments the way one cleanup would have laid them out."""
+def _sep(out: str, part: str, words: int) -> str:
+    if out.endswith(":") or _LIST_LINE.match(part) or _LIST_LINE.match(out.rsplit("\n", 1)[-1]):
+        return "\n"
+    if words > 80 and TOPIC_START.match(part):
+        return "\n\n"
+    return " "
+
+
+def join_clean(parts: list) -> str:
+    """Join cleaned pieces the way one cleanup would have laid them out. A
+    piece may be (separator the model put before it, text)."""
     out = ""
     words = 0
     for part in parts:
+        sep, part = part if isinstance(part, tuple) else (None, part)
         part = (part or "").strip()
         if not part:
             continue
         if out:
-            if out.endswith(":") or _LIST_LINE.match(part) or _LIST_LINE.match(out.rsplit("\n", 1)[-1]):
-                sep = "\n"
-            elif words > 80 and TOPIC_START.match(part):
-                sep = "\n\n"
-            else:
-                sep = " "
-            out += sep
+            out += sep if sep else _sep(out, part, words)
         out += part
         words += len(part.split())
     return out
+
+
+_OUT_SPLIT = re.compile(r"(?<=[.!?…])[\"')\]]*(\s+)|(\n+)")
+
+
+def clean_sentences(text: str) -> list[tuple[str, str]]:
+    """A cleanup's sentences, each with the whitespace the model put before it."""
+    pieces: list[tuple[str, str]] = []
+    pos, sep = 0, ""
+    text = (text or "").strip()
+    for m in _OUT_SPLIT.finditer(text):
+        piece = text[pos:m.start(1) if m.group(1) is not None else m.start()].strip()
+        if piece:
+            pieces.append((sep, piece))
+        sep = m.group(0) if "\n" in m.group(0) else " "
+        pos = m.end()
+    if text[pos:].strip():
+        pieces.append((sep, text[pos:].strip()))
+    return pieces
+
+
+def align(out_words: list[str], raw_words: list[str]) -> tuple[int, int | None, int | None]:
+    """In-order alignment of a cleaned sentence with transcript words: hits,
+    and the first and last transcript index matched."""
+    n, m = len(out_words), len(raw_words)
+    if not n or not m:
+        return 0, None, None
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for a in range(n - 1, -1, -1):
+        for b in range(m - 1, -1, -1):
+            dp[a][b] = dp[a + 1][b + 1] + 1 if out_words[a] == raw_words[b] else max(dp[a + 1][b], dp[a][b + 1])
+    a = b = 0
+    first = last = None
+    while a < n and b < m:
+        if out_words[a] == raw_words[b] and dp[a][b] == dp[a + 1][b + 1] + 1:
+            first = b if first is None else first
+            last = b
+            a += 1
+            b += 1
+        elif dp[a + 1][b] >= dp[a][b + 1]:
+            a += 1
+        else:
+            b += 1
+    return dp[0][0], first, last
 
 
 # ── The speculation record (<take>/spec/state.json) ─────────────────────────
@@ -295,25 +344,24 @@ def live_segments(segments: list[dict]) -> list[dict]:
 def plan(final_raw: str, segments: list[dict]) -> dict:
     """Which cleaned segments the final transcript can reuse, and the rest.
 
-    A segment is reused when its words are exactly the final transcript's
-    next words (case and punctuation aside) and it ends where a sentence of
-    the final transcript ends. Reuse stops at the first segment that does not
-    line up: everything from there on is the tail.
+    A segment (one cleaned sentence) is reused when the transcript words it
+    was cleaned from are exactly the final transcript's next words (case and
+    punctuation aside). Reuse stops at the first segment that does not line
+    up: everything from there on is the tail, and the model, which put the
+    sentence end there, starts it as a new sentence.
     """
     tokens = [(m.group(0), m.start()) for m in _KEY.finditer((final_raw or "").lower().replace("’", "'"))]
     words = [w for w, _ in tokens]
-    starts = {0, len(words)}
-    offset = 0
-    for sent in sentences(final_raw):
-        offset += len(keys(sent))
-        starts.add(offset)
     pos = 0
     reused: list[dict] = []
     for seg in live_segments(segments):
         k = list(seg.get("keys") or [])
         if seg.get("status") != "done" or not k or not (seg.get("clean") or "").strip():
             break
-        if words[pos:pos + len(k)] != k or (pos + len(k)) not in starts:
+        if words[pos:pos + len(k)] != k:
+            break
+        # The stop's last sentence stands only if nothing came after it.
+        if seg.get("last") and pos + len(k) != len(words):
             break
         reused.append(seg)
         pos += len(k)
@@ -332,7 +380,7 @@ def plan(final_raw: str, segments: list[dict]) -> dict:
             cut -= 1
         tail = final_raw[cut:].strip()
     return {
-        "prefix": join_clean([s["clean"] for s in reused]),
+        "prefix": join_clean([(s.get("sep"), s["clean"]) for s in reused]),
         "tail": tail,
         "reused": len(reused),
         "reused_words": pos,
@@ -352,8 +400,14 @@ def wait_for_pending(take_dir: Path, final_raw: str, wait_ms: int) -> dict:
         if not nxt or nxt.get("status") != "pending" or mono_ms() >= deadline or state.get("stopped") == "private":
             return p
         words = keys(final_raw)[p["reused_words"]:]
-        if words[:len(nxt.get("keys") or [])] != nxt.get("keys"):
-            return p
+        if nxt.get("final"):
+            # The stop's chunk is worth waiting for only if it is the whole rest.
+            if words != nxt.get("keys"):
+                return p
+        else:
+            want = (nxt.get("keys") or [])[:-HOLD_BACK] or (nxt.get("keys") or [])
+            if words[:len(want)] != want:
+                return p
         time.sleep(0.02)
 
 
@@ -390,6 +444,8 @@ def stitch(take_dir: Path, final_raw: str, mode: str = "default", cls: str = "")
 
 # ── Following a take's live words ───────────────────────────────────────────
 
+HOLD_BACK = 3   # the live edge's last words may still change
+
 CONTEXT_FILES = ("target_window", "target_profile", "take_screen_ctx.json",
                  "take_selection", "take_clip", "take_clip_start")
 
@@ -404,16 +460,22 @@ class Speculator:
         self.clock = clock
         self.run_segment = run_segment or self._run_script
         self.state = {"segments": [], "stopped": ""}
-        self.seen: dict[str, int] = {}
         self.last_text = ""
         self.changed = clock()
         self.min_words = setting_int("PP_SPEC_MIN_WORDS", 20)
         self.max_words = setting_int("PP_SPEC_MAX_WORDS", 80)
-        self.max_calls = setting_int("PP_SPEC_MAX_CALLS", 6)
-        self.stable_ms = setting_int("PP_SPEC_STABLE_MS", 350)
+        self.max_calls = setting_int("PP_SPEC_MAX_CALLS", 8)
         self.pause_ms = setting_int("PP_SPEC_PAUSE_MS", 600)
+        self.per_minute = setting_int("PP_SPEC_PER_MINUTE", 3)
+        self.min_take = setting_int("PP_SPEC_MIN_TAKE_WORDS", 30)
         self.calls = 0
-        self.proc = None
+        self.started: list[int] = []
+        self.flushed = False
+        self.flushed_text = ""
+        self.flushes = 0
+        self.lock = threading.RLock()
+        self.background = False   # speculate() runs each chunk in a thread
+        self.threads: list[threading.Thread] = []
 
     # The record is shared with `stitch` (another process) through the file.
     def save(self) -> None:
@@ -431,96 +493,147 @@ class Speculator:
         return [s for s in self.state["segments"] if s["status"] in ("pending", "done")]
 
     def observe(self, text: str, recording: bool) -> dict | None:
-        """Feed the live words; returns a segment to clean now, or None."""
+        """Feed the live words; returns a chunk to clean now, or None.
+
+        Rolling: a chunk runs from the end of what is already cleaned to a few
+        words behind the live edge (to the end once the take stopped). Of its
+        cleanup, the sentences before the last one are kept (the last may not
+        be finished), unless the take has stopped."""
         now = self.clock()
         if text != self.last_text:
             self.last_text = text
             self.changed = now
-        sents = sentences(text)
-        for s in sents:
-            self.seen.setdefault(s, now)
         if self.state["stopped"]:
             return None
-        live = keys(text)
-        # Revisions: a committed segment whose words changed is stale.
+        tokens = [(m.group(0), m.start(), m.end()) for m in _KEY.finditer((text or "").lower().replace("’", "'"))]
+        live = [w for w, _, _ in tokens]
+        # More words came after the key went up (the release tail): a look
+        # at all of them replaces the stop's first one, which may still run.
+        pend = [s for s in self.state["segments"] if s["status"] == "pending"]
+        if (pend and pend[-1].get("final") and not recording and text != self.flushed_text
+                and self.flushes < 2):
+            pend[-1]["status"] = "stale"
+        # Revisions: a cleaned sentence whose words changed is stale.
         pos = 0
         standing = self.committed()
         for n, seg in enumerate(standing):
-            if live[pos:pos + len(seg["keys"])] != seg["keys"]:
+            if seg["status"] == "pending":
+                break
+            ends_short = seg.get("last") and pos + len(seg["keys"]) != len(live)
+            if live[pos:pos + len(seg["keys"])] != seg["keys"] or ends_short:
                 for later in standing[n:]:
                     later["status"] = "stale"
                 self.save()
                 break
             pos += len(seg["keys"])
-        if any(s["status"] == "pending" for s in self.state["segments"]) or self.calls >= self.max_calls:
+        if any(s["status"] == "pending" for s in self.state["segments"]):
+            return None   # one chunk at a time: the next one's <draft> is this one's text
+        # The stop's own look (the flush) is never refused for the caps. The
+        # per-minute one keeps Groq's free tier (~8K input tokens a minute
+        # per key, ~2K a call) for the take's own cleanup.
+        recent = [t for t in self.started if now - t < 60_000]
+        if recording and (self.calls >= self.max_calls or len(recent) >= self.per_minute):
             return None
-        if LAYOUT_CUE.search(text):
+        if self.flushed and (recording or text == self.flushed_text or self.flushes >= 2):
+            return None
+        rest = text[tokens[pos][1]:] if pos < len(tokens) else ""
+        if LAYOUT_CUE.search(rest):
             self.stop("layout")
             return None
-        paused = not recording or now - self.changed >= self.pause_ms
-        finished = sents if ends_sentence(text) and paused else sents[:-1]
-        # Skip the sentences the committed segments cover.
-        i, covered = 0, 0
-        while i < len(finished) and covered < pos:
-            covered += len(keys(finished[i]))
-            i += 1
-        if covered != pos:
-            return None   # the sentences were split differently: wait
-        group: list[str] = []
-        count = 0
-        for j in range(i, len(finished)):
-            sent = finished[j]
-            if now - self.seen.get(sent, now) < self.stable_ms and not paused:
-                break
-            n = len(keys(sent))
-            if group and (count + n > self.max_words or (count >= 8 and TOPIC_START.match(sent))):
-                break
-            group.append(sent)
-            count += n
-        # A correction reaches back: never end a segment right before one.
-        while group:
-            j = i + len(group)
-            nxt = finished[j] if j < len(finished) else (sents[j] if j < len(sents) else "")
-            if nxt and CORRECTION_START.match(nxt):
-                group.pop()
-                continue
-            break
-        count = sum(len(keys(s)) for s in group)
-        if not group or (count < self.min_words and not paused):
+        paused = now - self.changed >= self.pause_ms
+        if not recording and pos == 0 and len(live) < self.min_take:
+            return None   # a short take: the stop's own call is as quick
+        end = len(live) if not recording else max(pos, len(live) - HOLD_BACK)
+        n = end - pos
+        if n <= 0 or (recording and n < self.min_words and not (paused and n >= 8)):
             return None
-        raw = " ".join(group)
-        seg = {"raw": raw, "keys": keys(raw), "clean": "", "status": "pending", "t0": now, "t1": 0}
+        n = min(n, self.max_words) if recording else n
+        end = pos + n
+        raw = text[tokens[pos][1]:tokens[end - 1][2]]
+        seg = {"raw": raw, "keys": live[pos:end], "clean": "", "status": "pending",
+               "final": not recording, "t0": now, "t1": 0}
         self.state["segments"].append(seg)
         self.calls += 1
+        self.started.append(now)
+        if not recording:
+            self.flushed, self.flushed_text = True, text
+            self.flushes += 1
         self.save()
         return seg
 
     def context(self) -> str:
         done = []
         for seg in self.state["segments"]:
-            if seg["status"] != "done":
+            if seg["status"] == "done":
+                done.append((seg.get("sep"), seg["clean"]))
+            elif seg["status"] == "pending":
                 break
-            done.append(seg["clean"])
         sys.path.insert(0, str(LIBEXEC))
         import voxtype_pp_gate as gate  # noqa: E402
         return gate.neutralize_tags(join_clean(done)[-800:])
 
     def finish(self, seg: dict, clean: str, via: str) -> None:
+        """Turn one chunk's cleanup into cleaned sentences, each with the
+        transcript words it covers."""
         seg["t1"] = self.clock()
         if via == "private":
             self.stop("private")
             return
-        if seg["status"] == "stale":
+        segs = self.state["segments"]
+        at = next((i for i, x in enumerate(segs) if x is seg), -1)
+        ok = via in ("groq", "groq2", "cerebras", "openrouter", "opencode", "local", "short") and clean.strip()
+        if seg["status"] == "stale" or not ok:
+            if not ok and seg["status"] != "stale":
+                # No model answer (or a snippet): the take is left to the stop.
+                seg["status"] = "failed"
+                self.state["stopped"] = "failed"
             self.save()
             return
-        if via in ("groq", "groq2", "cerebras", "openrouter", "opencode", "local", "short") and clean.strip():
-            seg["status"] = "done"
-            seg["clean"] = clean.strip()
-        else:
-            # No model answer (or a snippet): the take is left to the stop.
-            seg["status"] = "failed"
-            self.state["stopped"] = "failed"
+        pieces = clean_sentences(clean)
+        chunk = seg["keys"]
+        kept: list[tuple[str, str, int, int]] = []   # sep, sentence, first, last
+        cursor = 0
+        for sep, sentence in pieces:
+            out = keys(_LIST_LINE.sub("", sentence))
+            hits, first, last = align(out, chunk[cursor:])
+            if not out or last is None or hits < (1.0 if len(out) == 1 else 0.5) * len(out):
+                break
+            kept.append((sep, sentence, cursor + first, cursor + last))
+            cursor += last + 1
+        complete = len(kept) == len(pieces)
+        if not seg.get("final") or not complete:
+            # The last sentence may run on; its words go to the next chunk.
+            if complete:
+                kept = kept[:-1]
+            else:
+                kept = kept[:-1] if len(kept) > 1 else []
+        records = []
+        start = 0
+        for n, (sep, sentence, first, last) in enumerate(kept):
+            stop = kept[n + 1][2] if n + 1 < len(kept) else None
+            if stop is None:
+                # The kept text ends where the next sentence's words begin.
+                stop = len(chunk) if seg.get("final") and complete else self._next_start(pieces, len(kept), chunk, last + 1)
+            if stop is None or stop <= start:
+                break
+            records.append({"raw": "", "keys": chunk[start:stop], "clean": sentence, "sep": sep if n else None,
+                            "status": "done", "t0": seg["t0"], "t1": seg["t1"],
+                            "last": bool(seg.get("final")) and stop == len(chunk)})
+            start = stop
+        if at >= 0:
+            segs[at:at + 1] = records
         self.save()
+
+    @staticmethod
+    def _next_start(pieces, k, chunk, after) -> int | None:
+        """Where the first sentence not kept starts in the chunk."""
+        if k >= len(pieces):
+            return None
+        out = keys(_LIST_LINE.sub("", pieces[k][1]))
+        hits, first, _ = align(out, chunk[after:])
+        if first is None or hits < 0.5 * len(out):
+            return None
+        return after + first
 
     # ── the real segment run ──
     def _ctx_dir(self) -> Path:
@@ -573,16 +686,73 @@ class Speculator:
 
     def step(self, text: str, recording: bool) -> None:
         if is_private(self.dir, self.rt):
-            self.stop("private")
+            with self.lock:
+                self.stop("private")
             return
-        seg = self.observe(text, recording)
+        with self.lock:
+            seg = self.observe(text, recording)
+            draft = self.context() if seg else ""
         if seg is None:
             return
-        clean, via = self.run_segment(seg, self.context())
-        if is_private(self.dir, self.rt):
-            self.stop("private")
-            return
-        self.finish(seg, clean, via)
+        if self.background:
+            t = threading.Thread(target=self._run, args=(seg, draft))
+            t.start()
+            self.threads.append(t)
+        else:
+            self._run(seg, draft)
+
+    def _run(self, seg: dict, draft: str) -> None:
+        clean, via = self.run_segment(seg, draft)
+        with self.lock:
+            if is_private(self.dir, self.rt):
+                self.stop("private")
+                return
+            if self.state["stopped"] != "private":
+                self.finish(seg, clean, via)
+
+    def wait(self, timeout_s: float) -> None:
+        deadline = time.monotonic() + timeout_s
+        for t in self.threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+
+
+# ── Delivering a streamed cleanup (Shuush's own delivery) ────────────────────
+
+
+def paste_in_parts(env: dict | None = None) -> bool:
+    """Stream a long take too, as two pastes: on with speculation, where the
+    reused text is ready at the stop (PP_STREAM_PASTE overrides)."""
+    env = env or {}
+    v = env.get("PP_STREAM_PASTE") or setting("PP_STREAM_PASTE", "")
+    if not v:
+        v = env.get("PP_SPECULATIVE") or setting("PP_SPECULATIVE", "0")
+    return v == "1"
+
+
+class PartWriter:
+    """Streamed text into the field. A short take is typed piece by piece; a
+    long one is pasted, so its first piece goes at once (one paste) and the
+    rest waits for the end of the cleanup (a second paste): two steps to
+    undo, not one per sentence. `put` says whether the text went in now."""
+
+    def __init__(self, long: bool, type_fn, paste_fn) -> None:
+        self.long = long
+        self.type_fn = type_fn
+        self.paste_fn = paste_fn
+        self.first = True
+
+    def put(self, text: str) -> tuple[bool, str, bool]:
+        if not self.long:
+            ok, err = self.type_fn(text)
+            return ok, err, True
+        if self.first:
+            self.first = False
+            ok, err = self.paste_fn(text)
+            return ok, err, True
+        return True, "", False
+
+    def flush(self, text: str) -> tuple[bool, str]:
+        return self.paste_fn(text) if text else (True, "")
 
 
 def _read(path: Path) -> str:
@@ -592,12 +762,20 @@ def _read(path: Path) -> str:
         return ""
 
 
-def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float = 0.1) -> int:
+def key_released(take_dir: Path) -> bool:
+    try:
+        return b'"key_release"' in (Path(take_dir) / "timing.jsonl").read_bytes()
+    except OSError:
+        return False
+
+
+def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float = 0.05) -> int:
     rt = rt or runtime_dir()
     take_dir = Path(take_dir)
     if not take_dir.is_dir() or is_private(take_dir, rt) or _read(take_dir / "target_profile") == "command":
         return 0
     spec = Speculator(take, take_dir, rt)
+    spec.background = True
     spec.save()
     since_ns = int(take) if take.isdigit() else 0
     live = rt / "live_text"
@@ -621,16 +799,20 @@ def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float =
                 text = _read(live)
         except OSError:
             pass
+        # The key went up (the toggle marks it before it asks voxtype to
+        # stop): look now, not after the release tail; and once more when
+        # the daemon stops, if words came in the tail.
+        if text and (not recording or key_released(take_dir)):
+            spec.step(text, recording=False)
         if not recording:
-            # One last look at the words as they stood at the stop, then go.
-            if text:
-                spec.step(text, recording=False)
+            spec.wait(setting_int("PP_SPEC_BUDGET_MS", 4000) / 1000 + 2)
             return 0
         if text:
             spec.step(text, recording=True)
         if spec.state["stopped"] == "private":
-            return 0
+            break
         time.sleep(poll_s)
+    spec.wait(setting_int("PP_SPEC_BUDGET_MS", 4000) / 1000 + 2)
     return 0
 
 
