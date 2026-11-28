@@ -258,7 +258,7 @@ def toml_update(text: str, section: str, key: str, value: str, entry: dict | Non
 # ── the plan ──────────────────────────────────────────────────────────────────
 
 
-def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False) -> list[dict]:
+def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False, commands: bool = False) -> list[dict]:
     items = [
         {"key": "output.post_process.command", "value": pp_cmd},
         {"key": "output.post_process.timeout_ms", "value": 20000},
@@ -283,6 +283,10 @@ def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False) -> list[dict]
         items.append({"key": f"profiles.{p}.post_process_command", "value": f"{pp_cmd} {p}", "via": "toml"})
     if ime:
         items += [{"key": k, "value": False, "ime": True} for k in IME_KEYS]
+    if commands:
+        # The Do key's command take: its own profile, so recognition leans toward the grammar.
+        import shuush_command
+        items.append({"key": "profiles.do.vocabulary.terms", "value": shuush_command.terms(), "via": "toml"})
     return items
 
 
@@ -340,7 +344,8 @@ def cmd_wire(a) -> int:
                                if man["keys"].get(k, {}).get("via", "voxtype") == "voxtype" and k in man["keys"]]
     try:
         vox = find_voxtype()
-        items = plan(a.command, delivery=delivery, ime=ime)
+        items = plan(a.command, delivery=delivery, ime=ime,
+                     commands=bool(shuush_caps.capabilities(vox.binary)["caps"].get("command_take")))
         extra_restore_keys = [k for k in DELIVERY_ONLY_KEYS if delivery != "shuush" and k in man["keys"]]
         probe_items = list(items) + [{"key": k} for k in extra_restore_keys] + giveback
         keys, cur = current_values(vox, probe_items)

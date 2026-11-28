@@ -71,7 +71,7 @@ FORK_ONLY = [
     "preedit", "read_field", "live_in_field", "paste_over_chars", "post_process_streaming",
     "post_process_enabled", "queue_dictations", "warm_mic_secs", "pre_roll_ms", "streaming_commit",
     "streaming_preview", "final_pass", "vocab_rescoring", "idle_unload", "last_take", "record_recover",
-    "skip_post_process", "delivered_marker",
+    "skip_post_process", "delivered_marker", "command_take",
 ]
 
 
@@ -658,3 +658,16 @@ def test_installers_ship_the_new_files() -> None:
     assert (LIBEXEC / "shuush_timing.py").stat().st_mode & 0o111
     assert (LIBEXEC / "shuush_stats.py").stat().st_mode & 0o111
     assert (BUILD).stat().st_mode & 0o111
+
+
+def test_wire_gives_the_forks_command_take_its_own_vocabulary_and_unwire_takes_it_back(tmp_path: Path) -> None:
+    minimal = 'engine = "whisper"\n\n[output]\nmode = "type"\n'
+    env, cfg = wire_env(tmp_path, FORK, config=minimal)
+    assert wire(env).returncode == 0
+    terms = tomllib.loads(cfg.read_text())["profiles"]["do"]["vocabulary"]["terms"]
+    assert "send" in terms and "scratch that" in terms
+    assert wire(env).returncode == 0 and cfg.read_text().count("[profiles.do.vocabulary]") == 1
+    assert wire(env, action="unwire").returncode == 0
+    assert "profiles" not in tomllib.loads(cfg.read_text())
+    env2, cfg2 = wire_env(tmp_path / "stock", STOCK, config=minimal)
+    assert wire(env2).returncode == 0 and "do" not in tomllib.loads(cfg2.read_text())["profiles"]

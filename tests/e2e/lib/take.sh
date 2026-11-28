@@ -147,3 +147,39 @@ hold_take() {  # [what is said]
     mic_play "$(take_wav "${1:-this is spoken into the null microphone}" "${TAKE_SPEED:-330}")"; mic_wait; sleep 0.15
     hold_release
 }
+
+# The Do key held (`shuush do press` / `release`, as kuwai's F10 bind runs them): the target
+# is captured at the press, the words are a command take, the release does what they say.
+do_hold() {  # transcript [what is said]
+    ctl '{"stt":{"clear":true}}'
+    stt_queue "$1"
+    e2e_env shuush do press >> "$E2E_LOGS/do.log" 2>&1
+    e2e_wait "the command take to listen" 6 bash -c \
+        "[ \"\$(jq -r .result '$E2E_RT_VOX/do.json' 2>/dev/null)\" = listening ] && [ \"\$(cat '$E2E_RT_VOX/state' 2>/dev/null)\" != idle ]" \
+        || log "command take did not start (do: $(cat "$E2E_RT_VOX/do.json" 2>/dev/null))"
+    mic_play "$(take_wav "${2:-${1:-a sound with no words}}" 330)"; mic_wait; sleep 0.15
+    local t0; t0=$(date +%s%3N)
+    e2e_env shuush do release >> "$E2E_LOGS/do.log" 2>&1
+    DO_RELEASE_MS=$(( $(date +%s%3N) - t0 ))
+    [ -n "${DO_TIMES:-}" ] && echo "$DO_RELEASE_MS $(do_res)" >> "$DO_TIMES"
+    return 0
+}
+do_res() { jq -r '.result' "$E2E_RT_VOX/do.json" 2>/dev/null; }
+do_say() { jq -r '.say // ""' "$E2E_RT_VOX/do.json" 2>/dev/null; }
+do_reset() {
+    rm -f "$E2E_RT_VOX/do.json" "$E2E_RT_VOX/do_ask.json" "$E2E_RT_VOX/do_take" "$E2E_RT_VOX/do_down" "$E2E_RT_VOX/do_target.json" \
+        "$E2E_HOME/.local/state/shuush/do-misses.jsonl"
+}
+wtype_lines() { wc -l < "$E2E_LOGS/wtype.argv" 2>/dev/null || echo 0; }
+# Every wtype call after line N (up to line M): keys only (-M/-m/-k NAME), never text.
+wtype_only_keys() {
+    tail -n +"$(( $1 + 1 ))" "$E2E_LOGS/wtype.argv" 2>/dev/null | head -n "$(( ${2:-1000000} - $1 ))" | python3 -I -c '
+import sys
+for line in sys.stdin:
+    t = line.split()
+    if len(t) % 2 or any(t[i] not in ("-M", "-m", "-k") for i in range(0, len(t), 2)):
+        print("typed:", line.strip()); sys.exit(1)'
+}
+sway_ws() { sway -t get_workspaces | jq -r '.[] | select(.focused) | .num'; }
+# What reached a kitty target, trailing newlines kept (a command substitution drops them).
+kitty_all() { local t; t="$(kitty_text "$1"; printf x)"; printf '%s' "${t%x}"; }

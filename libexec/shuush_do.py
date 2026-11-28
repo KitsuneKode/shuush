@@ -1,35 +1,49 @@
 #!/usr/bin/env python3
-"""shuush do — the Do key (docs/VOICE-FIRST.md, phase 1: send).
+"""shuush do — the Do key (docs/VOICE-FIRST.md, phases 1 and 2).
 
-    shuush do press      key down: notes when
-    shuush do release    key up: under SHUUSH_TAP_MS (300) it is a tap; longer is a hold
+    shuush do press      key down: the target window is captured now; held past
+                         SHUUSH_DO_ARM_MS (180) a command take starts
+    shuush do release    key up: under SHUUSH_TAP_MS (300) it is a tap; longer, the
+                         command take ends and what was said is done
     shuush do tap        a tap, without the key
+    shuush do say WORDS  route WORDS as if they were heard (tests, a stand-in for speech)
+    shuush do confirm    yes to the card the last command raised (Do tapped, or a click)
+    shuush do dismiss    no to it (Escape, or a click)
 
 A tap sends: Enter in the window the last take went into, the window captured
-at that take's key-down. Enter goes to that window only:
+at that take's key-down, only while it exists and has focus; in a running take
+it finishes the take and sends once its receipt says it was typed. A tap while
+a card is up confirms the card instead.
 
-  idle            the last take's window still exists and is still focused:
-                  Enter, sent by window (Hyprland's send_shortcut), else nothing
-  a take running  (hands-free, or a held key) the take is finished now, and Enter
-                  follows once its receipt says it was typed; any other end
-                  (cancelled, kept, failed, private) sends nothing
-  writing         the same wait, without the stop
+A hold is a command take. It runs under voxtype's file output (`record start
+--file`), so it has no way to type and no live words in the field: the words
+go to the take's own heard.txt, and the island shows them. Recognition is
+biased toward the grammar by the `[profiles.do]` vocabulary (`shuush wire`).
+At release the whole utterance is matched against the closed grammar in
+shuush_command.py; a miss does nothing and says what was heard. The target is
+the window that had focus at key-down: keys go to it by window (Hyprland's
+send_shortcut), or, on sway and niri, only while it still has focus. Closing a
+window, and Ctrl+C or Ctrl+D into a terminal that may run an agent, raise a
+card first: tap Do or say "confirm" within six seconds.
 
-A hold is for spoken commands (phase 2); until then it does nothing and says so.
+Receipts: $XDG_RUNTIME_DIR/voxtype/do.json (one slot, the island reads it:
+{at_ms, result, take_id, class, say, verb, heard?, near?, options?, until_ms?})
+and a row in $XDG_STATE_HOME/shuush/do.jsonl (time, result, verb, app class:
+never words, never a title). Words that matched nothing go to do-misses.jsonl
+(never from a private field), for aliases in command-aliases.tsv.
 
-Every press leaves a receipt: $XDG_RUNTIME_DIR/voxtype/do.json (one slot, the
-island reads it: {at_ms, result, take_id, class, why}) and a row in
-$XDG_STATE_HOME/shuush/do.jsonl (time, result, app class: never text, never a
-title). Results: sent, waiting, gone (the window closed), moved (another window
-has focus), unsent (the take ended without typing), none (no take yet), failed
-(the key could not be sent), commands (a hold).
+Results: sent, waiting, gone, moved, unsent, none, failed (a tap); listening,
+hearing, did, ask, miss, nothing, not, failed, cancelled, help (a command).
 
-Adapters: Hyprland (`hyprctl`: clients, activewindow, dispatch send_shortcut);
-sway and niri (their IPC for focus, `wtype` for the key, only while the target
-has focus); `SHUUSH_DO_ADAPTER=hyprland|sway|niri|key` picks one.
+Adapters: Hyprland (`hyprctl`, arguments as an array, Lua dispatchers built from
+checked values only); sway and niri (their IPC; `wtype` for keys, only while the
+target has focus); kuwai's shell for "next agent"; `SHUUSH_DO_ADAPTER` picks one.
 """
 from __future__ import annotations
 
+import contextlib
+import difflib
+import fcntl
 import json
 import os
 import re
@@ -40,14 +54,50 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shuush_command as grammar  # noqa: E402
 import shuush_reliability as rel  # noqa: E402
 
 TAP_MS = 300
+ARM_MS = 180
 WAIT_S = rel.SETTLE_TIMEOUT_S
 SETTLE_MS = 150
+HEAR_S = 20
+ASK_MS = 6000
+SCRATCH_MAX_S = 15 * 60
+SCRATCH_MAX_CHARS = 4000
+MISSES_KEPT = 500
 HYPR_ADDR = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 CON_ID = re.compile(r"^[0-9]{1,12}$")
+KEYSYM = re.compile(r"^(?:[a-z0-9]|F[0-9]{1,2}|Return|Escape|Tab|space|BackSpace|Delete|Home|End|Prior|Next|Up|Down|Left|Right|slash|period|comma|minus)$")
+MOD_OK = ("CTRL", "SHIFT", "ALT")
 LIVE = ("recording", "streaming")
+TERMINALS = ("kitty", "foot", "alacritty", "ghostty", "com.mitchellh.ghostty", "wezterm", "org.wezfurlong.wezterm",
+             "konsole", "org.kde.konsole", "xterm", "st", "urxvt", "terminator", "tilix", "org.gnome.terminal",
+             "org.gnome.ptyxis", "blackbox")
+AGENTS = ("claude", "codex", "kiro", "opencode", "gemini", "aider", "amp", "cursor-agent", "goose", "crush", "qwen")
+APPS = {
+    "com.t3tools.t3code": ("T3 Code", ("t3 code", "t3", "t three", "t three code", "tea three", "t3code")),
+    "t3code": ("T3 Code", ("t3 code", "t3", "t three", "t3code")),
+    "zen": ("Zen", ("zen", "zen browser", "browser")),
+    "zen-browser": ("Zen", ("zen", "zen browser", "browser")),
+    "firefox": ("Firefox", ("firefox", "browser")),
+    "chromium": ("Chromium", ("chromium", "chrome", "browser")),
+    "google-chrome": ("Chrome", ("chrome", "google chrome", "browser")),
+    "kitty": ("kitty", ("kitty", "terminal")),
+    "foot": ("foot", ("foot", "terminal")),
+    "com.mitchellh.ghostty": ("Ghostty", ("ghostty", "terminal")),
+    "code": ("VS Code", ("vs code", "code", "vscode", "editor")),
+    "code-oss": ("VS Code", ("vs code", "code", "vscode", "editor")),
+    "cursor": ("Cursor", ("cursor",)),
+    "obsidian": ("Obsidian", ("obsidian", "notes")),
+    "slack": ("Slack", ("slack",)),
+    "discord": ("Discord", ("discord",)),
+    "vesktop": ("Discord", ("discord", "vesktop")),
+    "zapzap": ("WhatsApp", ("whatsapp", "zapzap", "zap zap")),
+    "spotify": ("Spotify", ("spotify", "music")),
+    "org.gnome.nautilus": ("Files", ("files", "file manager", "nautilus")),
+    "thunar": ("Files", ("files", "file manager", "thunar")),
+}
 
 
 def runtime() -> Path:
@@ -58,6 +108,10 @@ def ledger() -> Path:
     return rel.state_dir() / "shuush" / "do.jsonl"
 
 
+def misses_log() -> Path:
+    return rel.state_dir() / "shuush" / "do-misses.jsonl"
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -66,20 +120,35 @@ def _read(p: Path) -> str:
     return rel._read(p)
 
 
-def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "", rt: Path | None = None) -> dict:
+def _write(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}")
+    tmp.write_text(text)
+    os.replace(tmp, p)
+
+
+def _jread(p: Path):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "", rt: Path | None = None,
+         **extra) -> dict:
     rt = rt or runtime()
     doc = {"at_ms": now_ms(), "result": result, "take_id": take, "class": cls}
     if why:
         doc["why"] = why
+    doc.update({k: v for k, v in extra.items() if v not in (None, "", [])})
     try:
-        rt.mkdir(parents=True, exist_ok=True)
-        tmp = rt / f"do.json.{os.getpid()}"
-        tmp.write_text(json.dumps(doc))
-        os.replace(tmp, rt / "do.json")
+        _write(rt / "do.json", json.dumps(doc))
     except OSError:
         pass
-    if result != "waiting":
+    if result not in ("waiting", "listening", "hearing"):
         row = {"ts": rel._iso(time.time()), "result": result, "app_class": cls}
+        if extra.get("verb"):
+            row["verb"] = extra["verb"]
         if via:
             row["via"] = via
         if why:
@@ -109,15 +178,27 @@ def _json(cmd: list[str]):
         return None
 
 
+def _keys_ok(mods: list[str], key: str) -> bool:
+    return all(m in MOD_OK for m in mods) and bool(KEYSYM.match(key or ""))
+
+
+# ── adapters ─────────────────────────────────────────────────────────────────────
+
+
 class Hyprland:
     name = "hyprland"
+    needs_focus = False
 
     def valid(self, addr: str) -> bool:
         return bool(HYPR_ADDR.match(addr or ""))
 
-    def exists(self, addr: str) -> bool | None:
+    def _clients(self):
         clients = _json(["hyprctl", "-j", "clients"])
-        if not isinstance(clients, list):
+        return clients if isinstance(clients, list) else None
+
+    def exists(self, addr: str) -> bool | None:
+        clients = self._clients()
+        if clients is None:
             return None
         return any(isinstance(c, dict) and c.get("address") == addr for c in clients)
 
@@ -125,51 +206,139 @@ class Hyprland:
         w = _json(["hyprctl", "-j", "activewindow"])
         return str(w.get("address") or "") if isinstance(w, dict) else None
 
-    def send_enter(self, addr: str) -> tuple[bool, str]:
-        lua = 'hl.dsp.send_shortcut({ mods = "", key = "Return", window = "address:%s" })' % addr
+    def active(self) -> dict:
+        w = _json(["hyprctl", "-j", "activewindow"])
+        if not isinstance(w, dict) or not w.get("address"):
+            return {}
+        ws = w.get("workspace") or {}
+        return {"address": w.get("address"), "class": w.get("class") or "", "title": w.get("title") or "",
+                "pid": w.get("pid") or 0, "workspace": str(ws.get("id", "")) if isinstance(ws, dict) else ""}
+
+    def windows(self) -> list[dict]:
+        out = []
+        for c in self._clients() or []:
+            if not isinstance(c, dict) or not c.get("mapped", True) or c.get("hidden"):
+                continue
+            ws = c.get("workspace") or {}
+            at = c.get("at") or [0, 0]
+            out.append({"address": str(c.get("address") or ""), "class": str(c.get("class") or ""),
+                        "title": str(c.get("title") or ""), "pid": c.get("pid") or 0,
+                        "workspace": str(ws.get("id", "")) if isinstance(ws, dict) else "",
+                        "rank": int(c.get("focusHistoryID", 99) if c.get("focusHistoryID") is not None else 99),
+                        "x": at[0] if len(at) > 0 else 0, "y": at[1] if len(at) > 1 else 0})
+        return out
+
+    def _dispatch(self, lua: str, legacy: list[str] | None = None) -> bool:
         code, out = _run(["hyprctl", "dispatch", lua])
         if code == 0 and out.startswith("ok"):
-            return True, "send_shortcut"
-        code, out = _run(["hyprctl", "dispatch", "sendshortcut", f",Return,address:{addr}"])
-        if code == 0 and out.startswith("ok"):
-            return True, "sendshortcut"
-        return Key().send_enter(addr)
+            return True
+        if legacy:
+            code, out = _run(["hyprctl", "dispatch", *legacy])
+            return code == 0 and out.startswith("ok")
+        return False
+
+    def send_keys(self, addr: str, mods: list[str], key: str, times: int = 1) -> tuple[bool, str]:
+        if not self.valid(addr) or not _keys_ok(mods, key):
+            return False, ""
+        lua = 'hl.dsp.send_shortcut({ mods = "%s", key = "%s", window = "address:%s" })' % (" ".join(mods), key, addr)
+        if times == 1:
+            if self._dispatch(lua, ["sendshortcut", f"{' '.join(mods)},{key},address:{addr}"]):
+                return True, "send_shortcut"
+            return False, ""
+        for i in range(0, times, 50):
+            n = min(50, times - i)
+            code, out = _run(["hyprctl", "--batch", " ; ".join(["dispatch " + lua] * n)], timeout=10)
+            if code != 0 or "ok" not in out:
+                return False, ""
+        return True, "send_shortcut"
+
+    def send_enter(self, addr: str) -> tuple[bool, str]:
+        ok, via = self.send_keys(addr, [], "Return")
+        return (ok, via) if ok else Key().send_enter(addr)
+
+    def focus(self, addr: str) -> bool:
+        return self.valid(addr) and self._dispatch("hl.dsp.focus({ window = \"address:%s\" })" % addr,
+                                                   ["focuswindow", f"address:{addr}"])
+
+    def workspace(self, n: int) -> bool:
+        return 1 <= n <= 10 and self._dispatch("hl.dsp.focus({ workspace = %d })" % n, ["workspace", str(n)])
+
+    def close(self, addr: str) -> bool:
+        return self.valid(addr) and self._dispatch("hl.dsp.window.close({ window = \"address:%s\" })" % addr,
+                                                   ["closewindow", f"address:{addr}"])
 
 
 class Sway:
     name = "sway"
+    needs_focus = True
+    msg = "swaymsg"
 
     def valid(self, addr: str) -> bool:
         return bool(CON_ID.match(addr or ""))
 
     def _tree(self):
-        return _json(["swaymsg", "-t", "get_tree"])
+        return _json([self.msg, "-t", "get_tree"])
 
-    def _walk(self, n):
+    def _walk(self, n, ws: str = ""):
         if not isinstance(n, dict):
             return
-        yield n
+        if n.get("type") == "workspace":
+            ws = str(n.get("num", n.get("name", "")))
+        yield n, ws
         for k in ("nodes", "floating_nodes"):
             for c in n.get(k) or []:
-                yield from self._walk(c)
+                yield from self._walk(c, ws)
 
     def exists(self, addr: str) -> bool | None:
         t = self._tree()
         if t is None:
             return None
-        return any(str(n.get("id")) == addr and n.get("pid") for n in self._walk(t))
+        return any(str(n.get("id")) == addr and n.get("pid") for n, _ in self._walk(t))
 
     def focused(self) -> str | None:
         t = self._tree()
         if t is None:
             return None
-        for n in self._walk(t):
+        for n, _ in self._walk(t):
             if n.get("focused"):
                 return str(n.get("id"))
         return ""
 
+    def windows(self) -> list[dict]:
+        t = self._tree()
+        out = []
+        for n, ws in self._walk(t) if t else []:
+            if not n.get("pid") or n.get("type") not in ("con", "floating_con"):
+                continue
+            r = n.get("rect") or {}
+            props = n.get("window_properties") or {}
+            out.append({"address": str(n.get("id")), "class": str(n.get("app_id") or props.get("class") or ""),
+                        "title": str(n.get("name") or ""), "pid": n.get("pid") or 0, "workspace": ws,
+                        "rank": 0 if n.get("focused") else 1, "x": r.get("x", 0), "y": r.get("y", 0)})
+        return out
+
+    def active(self) -> dict:
+        for w in self.windows():
+            if w["rank"] == 0:
+                return {k: w[k] for k in ("address", "class", "title", "pid", "workspace")}
+        return {}
+
+    def send_keys(self, addr: str, mods: list[str], key: str, times: int = 1) -> tuple[bool, str]:
+        if not _keys_ok(mods, key) or self.focused() != addr:
+            return False, ""
+        return Key().keys(mods, key, times)
+
     def send_enter(self, addr: str) -> tuple[bool, str]:
         return Key().send_enter(addr)
+
+    def focus(self, addr: str) -> bool:
+        return self.valid(addr) and _run([self.msg, f"[con_id={addr}]", "focus"])[0] == 0
+
+    def workspace(self, n: int) -> bool:
+        return 1 <= n <= 10 and _run([self.msg, "workspace", "number", str(n)])[0] == 0
+
+    def close(self, addr: str) -> bool:
+        return self.valid(addr) and _run([self.msg, f"[con_id={addr}]", "kill"])[0] == 0
 
 
 class Niri(Sway):
@@ -185,10 +354,30 @@ class Niri(Sway):
         w = _json(["niri", "msg", "-j", "focused-window"])
         return str(w.get("id") or "") if isinstance(w, dict) else None
 
+    def windows(self) -> list[dict]:
+        ws = _json(["niri", "msg", "-j", "windows"])
+        out = []
+        for w in ws if isinstance(ws, list) else []:
+            if isinstance(w, dict):
+                out.append({"address": str(w.get("id")), "class": str(w.get("app_id") or ""), "title": str(w.get("title") or ""),
+                            "pid": w.get("pid") or 0, "workspace": str(w.get("workspace_id") or ""),
+                            "rank": 0 if w.get("is_focused") else 1, "x": 0, "y": 0})
+        return out
+
+    def focus(self, addr: str) -> bool:
+        return self.valid(addr) and _run(["niri", "msg", "action", "focus-window", "--id", addr])[0] == 0
+
+    def workspace(self, n: int) -> bool:
+        return 1 <= n <= 10 and _run(["niri", "msg", "action", "focus-workspace", str(n)])[0] == 0
+
+    def close(self, addr: str) -> bool:
+        return self.valid(addr) and _run(["niri", "msg", "action", "close-window", "--id", addr])[0] == 0
+
 
 class Key:
     """The typed key: only ever called once the target is known to have focus."""
     name = "key"
+    needs_focus = True
 
     def valid(self, addr: str) -> bool:
         return True
@@ -199,6 +388,28 @@ class Key:
     def focused(self) -> str | None:
         return None
 
+    def active(self) -> dict:
+        return {}
+
+    def windows(self) -> list[dict]:
+        return []
+
+    def keys(self, mods: list[str], key: str, times: int = 1) -> tuple[bool, str]:
+        if not _keys_ok(mods, key) or not shutil.which("wtype"):
+            return False, ""
+        names = {"CTRL": "ctrl", "SHIFT": "shift", "ALT": "alt"}
+        one: list[str] = []
+        for m in mods:
+            one += ["-M", names[m]]
+        one += ["-k", key]
+        for m in reversed(mods):
+            one += ["-m", names[m]]
+        code, _ = _run(["wtype", *(one * times)], timeout=10)
+        return (code == 0), "wtype"
+
+    def send_keys(self, addr: str, mods: list[str], key: str, times: int = 1) -> tuple[bool, str]:
+        return False, ""
+
     def send_enter(self, addr: str) -> tuple[bool, str]:
         for cmd in (["wtype", "-k", "Return"], ["ydotool", "key", "28:1", "28:0"]):
             if shutil.which(cmd[0]):
@@ -206,6 +417,15 @@ class Key:
                 if code == 0:
                     return True, cmd[0]
         return False, ""
+
+    def focus(self, addr: str) -> bool:
+        return False
+
+    def workspace(self, n: int) -> bool:
+        return False
+
+    def close(self, addr: str) -> bool:
+        return False
 
 
 def adapter():
@@ -220,6 +440,19 @@ def adapter():
     if os.environ.get("NIRI_SOCKET") and shutil.which("niri"):
         return Niri()
     return Key()
+
+
+def kuwai_shell() -> str:
+    return os.environ.get("KUWAI_SHELL") or str(Path.home() / ".local/share/kuwai/shell")
+
+
+def next_agent() -> bool:
+    if not shutil.which("qs"):
+        return False
+    return _run(["qs", "ipc", "-p", kuwai_shell(), "call", "agents", "go"], timeout=3)[0] == 0
+
+
+# ── phase 1: a tap sends ─────────────────────────────────────────────────────────
 
 
 def send(take: str, rt: Path, ad=None) -> dict:
@@ -266,6 +499,16 @@ def worker(take: str) -> bool:
     return rel.worker_has(take)
 
 
+def wait_receipt(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait_s: float = WAIT_S) -> str:
+    end = clock() + wait_s
+    while clock() < end:
+        kind = ended(take, rt)
+        if kind:
+            return kind
+        sleep(0.05)
+    return ""
+
+
 def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait_s: float = WAIT_S, ad=None) -> dict:
     d = rt / "takes" / take
     try:
@@ -277,13 +520,7 @@ def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait
         pass
     cls = rel._take_class(d)
     emit("waiting", take, cls, rt=rt)
-    end = clock() + wait_s
-    kind = ""
-    while clock() < end:
-        kind = ended(take, rt)
-        if kind:
-            break
-        sleep(0.05)
+    kind = wait_receipt(take, rt, clock, sleep, wait_s)
     if not kind:
         return emit("unsent", take, cls, "the take did not finish", rt=rt)
     if kind != "delivered":
@@ -300,6 +537,8 @@ def finish_take(rt: Path) -> None:
 
 def tap(rt: Path | None = None, ad=None, **kw) -> dict:
     rt = rt or runtime()
+    if pending_ask(rt):
+        return confirm(rt, ad)
     take = _read(rt / "current_capture")
     d = rt / "takes" / take
     if not take.isdigit() or not d.is_dir():
@@ -316,42 +555,705 @@ def tap(rt: Path | None = None, ad=None, **kw) -> dict:
     return send(take, rt, ad)
 
 
-def press(rt: Path | None = None) -> int:
+# ── phase 2: the command take ────────────────────────────────────────────────────
+
+
+@contextlib.contextmanager
+def _lock(rt: Path):
+    rt.mkdir(parents=True, exist_ok=True)
+    fd = os.open(rt / "do.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def commands_on() -> bool:
+    return os.environ.get("SHUUSH_DO_COMMANDS", "1") != "0"
+
+
+def voxtype_bin() -> str:
+    return os.environ.get("SHUUSH_VOXTYPE_BIN") or "voxtype"
+
+
+def cap(*names: str) -> bool:
+    try:
+        import shuush_caps
+        with open(os.devnull, "w") as quiet, contextlib.redirect_stderr(quiet):
+            return shuush_caps.has(list(names)) == 0
+    except Exception:
+        return False
+
+
+def has_do_profile() -> bool:
+    import tomllib
+    p = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "voxtype" / "config.toml"
+    try:
+        return isinstance(tomllib.loads(p.read_text(encoding="utf-8")).get("profiles", {}).get("do"), dict)
+    except (OSError, ValueError):
+        return False
+
+
+def muted() -> bool:
+    code, out = _run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=1)
+    return code == 0 and "MUTED" in out
+
+
+def spawn_arm(stamp: str) -> None:
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "arm", stamp], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+def press(rt: Path | None = None, ad=None, arm=None) -> int:
     rt = rt or runtime()
+    stamp = str(now_ms())
     try:
         rt.mkdir(parents=True, exist_ok=True)
-        (rt / "do_down").write_text(str(now_ms()))
+        _write(rt / "do_down", stamp)
     except OSError:
-        pass
+        return 0
+    state = _read(rt / "state") or "idle"
+    if state != "idle" or not commands_on():
+        return 0
+    ad = ad or adapter()
+    try:
+        _write(rt / "do_target.json", json.dumps({"stamp": stamp, "window": ad.active()}))
+    except OSError:
+        return 0
+    (arm or spawn_arm)(stamp)
     return 0
 
 
-def release(rt: Path | None = None, ad=None) -> dict:
+def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None) -> int:
+    rt = rt or runtime()
+    wait = int(os.environ.get("SHUUSH_DO_ARM_MS", ARM_MS) or 0) - (now_ms() - int(stamp) if stamp.isdigit() else 0)
+    if wait > 0:
+        sleep(wait / 1000)
+    with _lock(rt):
+        if _read(rt / "do_down") != stamp or (_read(rt / "state") or "idle") != "idle":
+            return 0
+        tgt = _jread(rt / "do_target.json") or {}
+        if str(tgt.get("stamp")) != stamp:
+            return 0
+        win = tgt.get("window") if isinstance(tgt.get("window"), dict) else {}
+        cls = str(win.get("class") or "")
+        if not cap("command_take"):
+            emit("not", "", cls, rt=rt, verb="listen", say="Commands need the newer voxtype")
+            return 0
+        if muted():
+            emit("not", "", cls, rt=rt, verb="listen", say="Microphone is muted")
+            return 0
+        take = str(time.time_ns())
+        d = rt / "takes" / take
+        try:
+            d.mkdir(parents=True)
+            (d / "command").write_text("1")
+            (d / "target_window").write_text(json.dumps(win))
+            if (rt / "sensitive_field").exists():
+                (d / "command_private").write_text("1")
+            _write(rt / "do_take", json.dumps({"stamp": stamp, "take": take, "at_ms": now_ms()}))
+            if cap("take_identity"):
+                _write(rt / "take_id", take)
+            else:
+                with contextlib.suppress(OSError):
+                    (rt / "take_id").unlink()
+        except OSError:
+            return 0
+        emit("listening", take, cls, rt=rt, verb="listen")
+        ok = (start or start_take)(d)
+        if ok and start is None:
+            with contextlib.suppress(Exception):
+                rel.record(rt)
+        if not ok:
+            with contextlib.suppress(OSError):
+                (rt / "do_take").unlink()
+            emit("failed", take, cls, "the command take did not start", rt=rt, verb="listen", say="Couldn’t listen for a command")
+    return 0
+
+
+def start_take(d: Path) -> bool:
+    cmd = [voxtype_bin(), "record", "start", f"--file={d / 'heard.txt'}", "--no-osd", "--no-post-process"]
+    if has_do_profile():
+        cmd += ["--profile", "do"]
+    return _run(cmd, timeout=5)[0] == 0
+
+
+def command_take(rt: Path, stamp: str) -> dict | None:
+    doc = _jread(rt / "do_take")
+    if isinstance(doc, dict) and str(doc.get("stamp")) == stamp and str(doc.get("take", "")).isdigit():
+        return doc
+    return None
+
+
+def release(rt: Path | None = None, ad=None, **kw) -> dict:
     rt = rt or runtime()
     down = _read(rt / "do_down")
-    try:
-        (rt / "do_down").unlink()
-    except OSError:
-        pass
+    with _lock(rt):
+        try:
+            (rt / "do_down").unlink()
+        except OSError:
+            pass
+        cmd = command_take(rt, down) if down else None
     held = now_ms() - int(down) if down.isdigit() else 0
     tap_ms = int(os.environ.get("SHUUSH_TAP_MS", TAP_MS) or TAP_MS)
-    if held >= tap_ms:
+    if held < tap_ms:
+        if cmd:
+            drop_take(rt, cmd)
+        return tap(rt, ad, **kw)
+    if cmd and cmd.get("cancelled"):
+        with contextlib.suppress(OSError):
+            (rt / "do_take").unlink()
+        return {"result": "cancelled", "take_id": str(cmd["take"])}
+    if cmd:
+        return hear(rt, cmd, ad, **kw)
+    state = _read(rt / "state")
+    if state in LIVE or state == "transcribing" or pending_ask(rt):
+        return tap(rt, ad, **kw)
+    if not commands_on():
         return emit("commands", "", "", rt=rt)
-    return tap(rt, ad)
+    return emit("failed", "", "", "no command take", rt=rt, verb="listen", say="Couldn’t listen for a command")
+
+
+def drop_take(rt: Path, cmd: dict) -> None:
+    """A tap that outlived the arm: the command take it started is thrown away."""
+    with contextlib.suppress(OSError):
+        (rt / "do_take").unlink()
+    d = rt / "takes" / str(cmd["take"])
+    with contextlib.suppress(OSError):
+        (d / "dropped").write_text("1")
+    _run([voxtype_bin(), "record", "cancel"], timeout=3)
+
+
+def cancel_take(rt: Path | None = None) -> dict:
+    """Escape during a command take: nothing is done, and the take's receipt says so."""
+    rt = rt or runtime()
+    with _lock(rt):
+        doc = _jread(rt / "do_take")
+        if not isinstance(doc, dict) or not str(doc.get("take", "")).isdigit() \
+                or now_ms() - int(doc.get("at_ms") or 0) > HEAR_S * 1000 * 3:
+            return {"result": "none"}
+        doc["cancelled"] = True
+        with contextlib.suppress(OSError):
+            _write(rt / "do_take", json.dumps(doc))
+    take = str(doc["take"])
+    with contextlib.suppress(OSError):
+        (rt / "takes" / take / "dropped").write_text("1")
+    return emit("cancelled", take, str(rel._take_window(rt / "takes" / take).get("class") or ""), rt=rt,
+                verb="cancel", say="Cancelled")
+
+
+def stop_take() -> None:
+    _run([voxtype_bin(), "record", "stop"], timeout=5)
+
+
+EMPTY = ("no_speech", "too_short", "empty", "no_input", "cancelled")
+
+
+def heard_text(d: Path, clock=time.monotonic, sleep=time.sleep, wait_s: float = HEAR_S) -> str | None:
+    """The command take's words once the daemon has written them; "" when it heard none
+    (it writes no file then, only its outcome); None when it never answered."""
+    end = clock() + wait_s
+    rt = d.parent.parent
+    while clock() < end:
+        if (d / "heard.txt.done").exists():
+            try:
+                return (d / "heard.txt").read_text(encoding="utf-8")
+            except OSError:
+                return ""
+        doc = _jread(rt / "outcome.json")
+        if isinstance(doc, dict) and str(doc.get("take_id") or "") == d.name:
+            if str(doc.get("outcome") or "") in EMPTY:
+                return ""
+            if rel.CANON.get(str(doc.get("outcome") or "")) not in (None, "delivered"):
+                return None
+        sleep(0.03)
+    return None
+
+
+def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=time.sleep, **kw) -> dict:
+    take = str(cmd["take"])
+    d = rt / "takes" / take
+    win = rel._take_window(d)
+    cls = str(win.get("class") or "")
+    emit("hearing", take, cls, rt=rt, verb="listen")
+    (stop or stop_take)()
+    text = heard_text(d, clock, sleep)
+    with contextlib.suppress(OSError):
+        (rt / "do_take").unlink()
+    if text is None:
+        return emit("failed", take, cls, "no words came back", rt=rt, verb="listen", say="Couldn’t hear that")
+    private = (d / "command_private").exists() or (d / "pp_private").exists()
+    return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock)
+
+
+# ── the router ───────────────────────────────────────────────────────────────────
+
+
+def _tokens(cls: str) -> list[str]:
+    return [t for t in re.split(r"[-._ ]+", (cls or "").lower()) if t]
+
+
+def app_of(cls: str):
+    """(name, aliases) for a window class: by the whole class, else by a part of it
+    ("probe-kitty", "org.wezfurlong.wezterm")."""
+    c = (cls or "").strip().lower()
+    return APPS.get(c) or next((APPS[t] for t in _tokens(c) if t in APPS), None)
+
+
+def friendly(cls: str) -> str:
+    c = (cls or "").strip()
+    hit = app_of(c)
+    if hit:
+        return hit[0]
+    if not c:
+        return ""
+    last = c.split(".")[-1]
+    last = re.sub(r"[-_]+", " ", last)
+    last = re.sub(r"([a-z])([A-Z])", r"\1 \2", last).strip()
+    return (last[:1].upper() + last[1:])[:24]
+
+
+def is_terminal(cls: str) -> bool:
+    c = (cls or "").lower()
+    return c in TERMINALS or any(t in TERMINALS or t == "terminal" for t in _tokens(c))
+
+
+def is_kitty(cls: str) -> bool:
+    return "kitty" in _tokens(cls)
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", grammar.normalise(s))
+
+
+def _names(w: dict) -> list[str]:
+    hit = app_of(w["class"])
+    names = list(hit[1]) if hit else []
+    names += [friendly(w["class"]), w["class"]]
+    return [n for n in names if n]
+
+
+def _title_words(title: str) -> list[str]:
+    return [t for t in grammar.normalise(title).split() if len(t) > 1]
+
+
+def score(name: str, w: dict) -> tuple[float, str]:
+    """How well a spoken name fits a window, and how: by its app, or by its title."""
+    n = _squash(name)
+    if not n:
+        return 0.0, ""
+    best, how = 0.0, ""
+    for a in _names(w):
+        s = _squash(a)
+        if not s:
+            continue
+        r = 1.0 if s == n else difflib.SequenceMatcher(None, n, s).ratio() * 0.95
+        if r > best:
+            best, how = r, "app"
+    words = grammar.normalise(name).split()
+    tw = _title_words(w.get("title", ""))
+    if words and tw:
+        hits = sum(1 for x in words if any(x == t or difflib.SequenceMatcher(None, x, t).ratio() >= 0.85 for t in tw))
+        r = 0.9 * hits / len(words) if hits == len(words) else 0.6 * hits / len(words)
+        if r > best:
+            best, how = r, "title"
+    return best, how
+
+
+def match_window(name: str, windows: list[dict]) -> tuple[list[dict], str]:
+    """(choices, how): one window when the name fits one; up to five when it fits several apps
+    or titles about as well; none when it fits nothing."""
+    scored = []
+    for w in windows:
+        s, how = score(name, w)
+        if s >= 0.75:
+            scored.append((s, how, w))
+    if not scored:
+        return [], ""
+    scored.sort(key=lambda x: (-x[0], x[2].get("rank", 99)))
+    top_s, top_how, top_w = scored[0]
+    close = [x for x in scored if x[0] >= top_s - 0.1]
+    if top_how == "app":
+        by_app: dict[str, tuple] = {}
+        for x in close:
+            k = x[2]["class"].lower()
+            if x[1] == "app" and (k not in by_app or x[2].get("rank", 99) < by_app[k][2].get("rank", 99)):
+                by_app[k] = x
+        others = [x for x in close if x[1] == "title" and x[2]["class"].lower() not in by_app]
+        picks = list(by_app.values()) + others
+        if len(picks) == 1:
+            return [picks[0][2]], "app"
+        return [x[2] for x in picks[:5]], "ask"
+    if len(close) == 1:
+        return [top_w], "title"
+    return [x[2] for x in close[:5]], "ask"
+
+
+def label(w: dict) -> str:
+    app = friendly(w.get("class", ""))
+    title = re.sub(r"\s+[—–-]\s+[^—–-]*$", "", str(w.get("title") or "")).strip()
+    if title and title.lower() != app.lower():
+        t = title if len(title) <= 28 else title[:27] + "…"
+        return f"{app} · {t}" if app else t
+    return app or "a window"
+
+
+def pending_ask(rt: Path) -> dict | None:
+    doc = _jread(rt / "do_ask.json")
+    if isinstance(doc, dict) and int(doc.get("until_ms") or 0) > now_ms():
+        return doc
+    return None
+
+
+def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str = "", options: list[str] | None = None,
+        verb: str = "") -> dict:
+    until = now_ms() + int(os.environ.get("SHUUSH_DO_ASK_MS", ASK_MS) or ASK_MS)
+    try:
+        _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
+                                               "plans": plans, "verb": verb}))
+    except OSError:
+        return emit("failed", take, cls, "the card could not be kept", rt=rt, verb=verb, say="Couldn’t do that")
+    opts = [{"n": i + 1, "say": o} for i, o in enumerate(options or [])]
+    return emit("ask", take, cls, rt=rt, verb=verb, say=say, heard=heard, options=opts, until_ms=until)
+
+
+def dismiss(rt: Path | None = None, quiet: bool = False) -> dict:
+    rt = rt or runtime()
+    had = pending_ask(rt)
+    with contextlib.suppress(OSError):
+        (rt / "do_ask.json").unlink()
+    if quiet:
+        return {"result": "cancelled"}
+    return emit("cancelled", str((had or {}).get("take_id") or ""), str((had or {}).get("class") or ""), rt=rt,
+                verb="cancel", say="Cancelled")
+
+
+def confirm(rt: Path | None = None, ad=None, pick: int = 1) -> dict:
+    rt = rt or runtime()
+    doc = pending_ask(rt)
+    with contextlib.suppress(OSError):
+        (rt / "do_ask.json").unlink()
+    if not doc:
+        return emit("not", "", "", rt=rt, verb="confirm", say="Nothing to confirm")
+    plans = doc.get("plans") or []
+    if not (1 <= pick <= len(plans)):
+        return emit("not", str(doc.get("take_id") or ""), str(doc.get("class") or ""), rt=rt, verb="pick",
+                    say=f"There is no {pick}")
+    return act(plans[pick - 1], rt, ad or adapter(), str(doc.get("take_id") or ""))
+
+
+def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
+    """Run one checked plan: keys to a window, focus, a workspace, a close."""
+    kind = plan.get("do")
+    cls = str(plan.get("class") or "")
+    say = str(plan.get("say") or "")
+    verb = str(plan.get("verb") or kind or "")
+    addr = str(plan.get("address") or "")
+    if kind in ("keys", "close", "focus"):
+        if not ad.valid(addr):
+            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · no window")
+        if ad.exists(addr) is False:
+            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · window closed")
+    if kind == "keys":
+        if ad.needs_focus and ad.focused() != addr:
+            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · focus moved")
+        via = ""
+        for step in plan.get("steps") or []:
+            ok, via = ad.send_keys(addr, list(step.get("mods") or []), str(step.get("key") or ""), int(step.get("times") or 1))
+            if not ok:
+                return emit("failed", take, cls, "the key could not be sent", rt=rt, verb=verb, say="Couldn’t press that")
+        if plan.get("mark"):
+            with contextlib.suppress(OSError):
+                Path(plan["mark"]).write_text("1")
+        return emit("did", take, cls, via=via, rt=rt, verb=verb, say=say)
+    if kind == "focus":
+        ok = ad.focus(addr)
+    elif kind == "close":
+        ok = ad.close(addr)
+    elif kind == "workspace":
+        ok = ad.workspace(int(plan.get("n") or 0))
+    elif kind == "agent":
+        ok = next_agent()
+    else:
+        ok = False
+    if not ok:
+        return emit("failed", take, cls, f"{kind} failed", rt=rt, verb=verb, say="Couldn’t do that")
+    return emit("did", take, cls, rt=rt, verb=verb, say=say)
+
+
+def keep_miss(heard: str, cls: str, near: str) -> None:
+    p = misses_log()
+    try:
+        rows = rel._rows(p)[-(MISSES_KEPT - 1):]
+        rows.append({"ts": rel._iso(time.time()), "heard": heard[:200], "app_class": cls, "near": near})
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".{os.getpid()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def last_take(rt: Path, addr: str) -> dict | None:
+    """The last dictation take, when it went into this window, was typed, and is recent:
+    {take, chars, text}. Anything else: None."""
+    take = _read(rt / "current_capture")
+    d = rt / "takes" / take
+    if not take.isdigit() or not d.is_dir() or (d / "scratched").exists():
+        return None
+    if str(rel._take_window(d).get("address") or "") != addr or time.time() - int(take) / 1e9 > SCRATCH_MAX_S:
+        return None
+    text, chars, typed = "", 0, ended(take, rt) == "delivered"
+    for r in rel._rows(rel.default_history()):
+        if str(r.get("take_id") or "") == take:
+            text = str(r.get("clean") or r.get("raw") or "")
+            chars = r.get("chars") if isinstance(r.get("chars"), int) else len(text)
+            typed = typed or rel.CANON.get(str(r.get("outcome") or "")) == "delivered"
+    if not typed:
+        return None
+    if not chars:
+        doc = _jread(rt / "outcome.json")
+        if isinstance(doc, dict) and str(doc.get("take_id") or "") == take and isinstance(doc.get("chars"), int):
+            chars = doc["chars"]
+    if not chars or chars > SCRATCH_MAX_CHARS:
+        return None
+    return {"take": take, "chars": chars, "text": text, "dir": str(d)}
+
+
+def before_caret(win: dict) -> str | None:
+    """The text before the caret in the target's focused field (AT-SPI), None when unreadable."""
+    if is_terminal(win.get("class", "")):
+        return None
+    try:
+        p = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("voxtype_screen_ctx.py")),
+                            str(win.get("pid") or 0), str(win.get("class") or ""), str(win.get("title") or "")],
+                           capture_output=True, text=True, timeout=1.0, env={**os.environ, "PP_SCREEN_BUDGET_S": "0.4"})
+        doc = json.loads(p.stdout or "null")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(doc, dict) or doc.get("password") or not doc.get("source"):
+        return None
+    t = doc.get("before_caret")
+    return t if isinstance(t, str) and t else None
+
+
+def last_sentence_len(text: str) -> int:
+    t = text.rstrip()
+    trail = len(text) - len(t)
+    if not t:
+        return 0
+    cut = 0
+    for m in re.finditer(r"[.!?…](?=[\s\"')\]]*\s)|\n", t[:-1]):
+        cut = m.end()
+    return len(t) - cut + trail
+
+
+def agent_in(win: dict) -> str | None:
+    """The agent a terminal window runs in front, "" for none, None when it cannot be told."""
+    pid = str(win.get("pid") or "")
+    sock = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / f"mykitty-{pid}"
+    title = grammar.normalise(str(win.get("title") or ""))
+    for a in AGENTS:
+        if re.search(rf"\b{re.escape(a)}\b", title):
+            return a
+    if is_kitty(win.get("class", "")) and pid.isdigit() and sock.is_socket() and shutil.which("kitten"):
+        doc = _json(["kitten", "@", "--to", f"unix:{sock}", "ls"])
+        if isinstance(doc, list):
+            for osw in doc:
+                for tab in osw.get("tabs") or []:
+                    for w in tab.get("windows") or []:
+                        if not w.get("is_focused"):
+                            continue
+                        for proc in w.get("foreground_processes") or []:
+                            line = " ".join(os.path.basename(str(x)) for x in proc.get("cmdline") or [])
+                            for a in AGENTS:
+                                if re.search(rf"\b{re.escape(a)}\b", line.lower()):
+                                    return a
+                        return ""
+    return None
+
+
+def keys_plan(win: dict, say: str, verb: str, steps: list[dict], mark: str = "") -> dict:
+    return {"do": "keys", "address": str(win.get("address") or ""), "class": str(win.get("class") or ""),
+            "say": say, "verb": verb, "steps": steps, "mark": mark}
+
+
+def step(mods: list[str], key: str, times: int = 1) -> dict:
+    return {"mods": mods, "key": key, "times": times}
+
+
+def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "", private: bool = False,
+          sleep=time.sleep, clock=time.monotonic) -> dict:
+    """What was heard -> exactly one of: did, ask, miss, not, failed (with what the island says)."""
+    rt = rt or runtime()
+    ad = ad or adapter()
+    win = win if isinstance(win, dict) else {}
+    cls = str(win.get("class") or "")
+    addr = str(win.get("address") or "")
+    app = friendly(cls)
+    p = grammar.parse(text)
+    v = p["verb"]
+    heard = "" if private else re.sub(r"\s+", " ", text).strip()[:200]
+
+    if v == "nothing":
+        return emit("nothing", take, cls, rt=rt, verb="listen", say="Say a command", hint=list(grammar.HELP[:8]))
+    if v == "miss":
+        if not private:
+            keep_miss(heard, cls, p.get("near", ""))
+        return emit("miss", take, cls, rt=rt, verb="miss", heard=heard, near=p.get("near", ""))
+    if v == "help":
+        return emit("help", take, cls, rt=rt, verb="help", say="You can say", hint=list(grammar.HELP))
+    if v == "cancel":
+        return dismiss(rt)
+    if v == "deny":
+        if pending_ask(rt):
+            return dismiss(rt)
+        return emit("not", take, cls, rt=rt, verb="deny", say="Nothing to refuse")
+    if v == "confirm":
+        return confirm(rt, ad)
+    if v == "pick":
+        if pending_ask(rt):
+            return confirm(rt, ad, int(p["n"]))
+        return emit("not", take, cls, rt=rt, verb="pick", say="Nothing to choose from")
+    dismiss(rt, quiet=True)
+    if v == "workspace":
+        return act({"do": "workspace", "n": p["n"], "say": f"Workspace {p['n']}", "verb": "workspace", "class": cls}, rt, ad, take)
+    if v == "agent":
+        return act({"do": "agent", "say": "Next agent", "verb": "agent", "class": cls}, rt, ad, take)
+    if v == "focus":
+        choices, how = match_window(p["name"], ad.windows())
+        if not choices:
+            return emit("not", take, cls, rt=rt, verb="focus", heard=heard,
+                        say=("No window called " + p["name"])[:48] if not private else "No window by that name")
+        plans = [{"do": "focus", "address": w["address"], "class": w["class"], "verb": "focus",
+                  "say": "Go to " + (friendly(w["class"]) if how == "app" else label(w))} for w in choices]
+        if how == "ask":
+            return ask(rt, take, cls, "Which one?", plans, heard, [label(w) for w in choices], verb="focus")
+        return act(plans[0], rt, ad, take)
+    if v == "cycle":
+        here = [w for w in ad.windows() if w.get("workspace") == str(win.get("workspace", "")) or not win.get("workspace")]
+        here.sort(key=lambda w: (w.get("x", 0), w.get("y", 0), w["address"]))
+        if len(here) < 2:
+            return emit("not", take, cls, rt=rt, verb="cycle", say="Only one window here")
+        idx = next((i for i, w in enumerate(here) if w["address"] == addr), -1)
+        w = here[(idx + p["step"]) % len(here)] if idx >= 0 else here[0]
+        word = "Next window" if p["step"] > 0 else "Previous window"
+        return act({"do": "focus", "address": w["address"], "class": w["class"], "verb": "cycle",
+                    "say": f"{word} · {friendly(w['class'])}"}, rt, ad, take)
+
+    if not addr or not ad.valid(addr):
+        return emit("not", take, cls, rt=rt, verb=v, say="Not done · no window had focus")
+    here = ad.exists(addr)
+    if here is False:
+        return emit("not", take, cls, rt=rt, verb=v, say="Not done · window closed")
+    term = is_terminal(cls)
+    if v == "close":
+        return ask(rt, take, cls, f"Close {app or 'this window'}?",
+                   [{"do": "close", "address": addr, "class": cls, "verb": "close", "say": f"Closed {app or 'the window'}"}],
+                   heard, verb="close")
+    if v == "send":
+        last = _read(rt / "current_capture")
+        d = rt / "takes" / last
+        if last.isdigit() and d.is_dir() and str(rel._take_window(d).get("address") or "") == addr \
+                and time.time() - int(last) / 1e9 < WAIT_S and not ended(last, rt) and (_read(rt / "state") == "transcribing" or (d / "shuush_delivery").exists()):
+            kind = wait_receipt(last, rt, clock, sleep)
+            if kind != "delivered":
+                return emit("not", take, cls, rt=rt, verb="send", say="Not sent · nothing typed")
+        return act(keys_plan(win, f"Sent · {app}" if app else "Sent", "send", [step([], "Return")]), rt, ad, take)
+    if v == "newline":
+        n = int(p.get("times") or 1)
+        if term and not agent_in(win):
+            return emit("not", take, cls, rt=rt, verb="newline", say="Not in this terminal")
+        return act(keys_plan(win, "New line" if n == 1 else "New paragraph", "newline", [step(["SHIFT"], "Return", n)]), rt, ad, take)
+    if v == "keys":
+        c, n = p["chord"], int(p.get("times") or 1)
+        name = grammar.chord_name(c)
+        say = f"Pressed {name}" + (f" ×{n}" if n > 1 else "")
+        plan = keys_plan(win, say, "keys", [step(c["mods"], c["key"], n)])
+        combo = ("+".join(c["mods"]) + "+" + c["key"].lower()).lstrip("+")
+        if combo in ("ALT+f4", "CTRL+q", "CTRL+SHIFT+q", "CTRL+SHIFT+w"):
+            return ask(rt, take, cls, f"Press {name} in {app or 'this window'}?", [plan], heard, verb="keys")
+        if term and combo in ("CTRL+c", "CTRL+d"):
+            agent = agent_in(win)
+            if agent != "":
+                who = agent.capitalize() if agent else ""
+                q = f"Interrupt {who} in {app}?" if who and combo == "CTRL+c" else f"Press {name} in {app or 'the terminal'}?"
+                return ask(rt, take, cls, q, [plan], heard, verb="keys")
+        return act(plan, rt, ad, take)
+    if v in ("copy", "paste", "cut", "undo", "redo", "select_all"):
+        if term and v in ("cut", "undo", "redo", "select_all"):
+            return emit("not", take, cls, rt=rt, verb=v, say="Not in a terminal")
+        table = {"copy": ("c", "Copied"), "paste": ("v", "Pasted"), "cut": ("x", "Cut"), "undo": ("z", "Undone"),
+                 "redo": ("z", "Redone"), "select_all": ("a", "Selected all")}
+        key, say = table[v]
+        mods = ["CTRL", "SHIFT"] if (term and v in ("copy", "paste")) or v == "redo" else ["CTRL"]
+        return act(keys_plan(win, say, v, [step(mods, key)]), rt, ad, take)
+    if v == "scroll":
+        to = p["to"]
+        if term:
+            mods = ["CTRL", "SHIFT"] if is_kitty(cls) else ["SHIFT"]
+            steps = {"down": step(mods, "Next"), "up": step(mods, "Prior"),
+                     "top": step(mods, "Home"), "bottom": step(mods, "End")}[to]
+        else:
+            steps = {"down": step([], "Next"), "up": step([], "Prior"),
+                     "top": step(["CTRL"], "Home"), "bottom": step(["CTRL"], "End")}[to]
+        say = {"down": "Scrolled down", "up": "Scrolled up", "top": "To the top", "bottom": "To the bottom"}[to]
+        return act(keys_plan(win, say, "scroll", [steps]), rt, ad, take)
+    if v == "delete_word":
+        n = int(p.get("times") or 1)
+        s = step(["CTRL"], "w", n) if term else step(["CTRL"], "BackSpace", n)
+        return act(keys_plan(win, "Deleted a word" if n == 1 else f"Deleted {n} words", "delete_word", [s]), rt, ad, take)
+    if v == "delete_line":
+        steps = [step(["CTRL"], "u")] if term else [step(["SHIFT"], "Home"), step([], "BackSpace")]
+        return act(keys_plan(win, "Deleted the line", "delete_line", steps), rt, ad, take)
+    if v == "delete_sentence":
+        text_before = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
+        if text_before is None:
+            lt = last_take(rt, addr)
+            text_before = lt["text"] if lt and lt["text"] else None
+        n = last_sentence_len(text_before) if text_before else 0
+        if not n:
+            return emit("not", take, cls, rt=rt, verb="delete_sentence", say="Can’t see the text here")
+        return act(keys_plan(win, "Deleted the last sentence", "delete_sentence", [step([], "BackSpace", n)]), rt, ad, take)
+    if v == "scratch":
+        lt = last_take(rt, addr)
+        if not lt:
+            return emit("not", take, cls, rt=rt, verb="scratch", say="Nothing to remove here")
+        seen = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
+        if seen is not None and lt["text"].strip() and not seen.rstrip().endswith(lt["text"].strip()):
+            return emit("not", take, cls, rt=rt, verb="scratch", say="Not removed · the text changed")
+        return act(keys_plan(win, "Removed the last take", "scratch", [step([], "BackSpace", lt["chars"])],
+                             mark=str(Path(lt["dir"]) / "scratched")), rt, ad, take)
+    return emit("miss", take, cls, rt=rt, verb="miss", heard=heard)
 
 
 def main(argv: list[str]) -> int:
     verb = argv[0] if argv else ""
     if verb == "press":
         return press()
+    if verb == "arm" and len(argv) > 1:
+        return arm(argv[1])
     if verb == "release":
         r = release()
     elif verb == "tap":
         r = tap()
+    elif verb == "confirm":
+        r = confirm(pick=int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 1)
+    elif verb == "dismiss":
+        r = dismiss()
+    elif verb == "cancel-take":
+        r = cancel_take()
+    elif verb == "say" and len(argv) > 1:
+        ad = adapter()
+        r = route(" ".join(argv[1:]), ad.active(), ad=ad)
     else:
-        print("usage: shuush do press|release|tap", file=sys.stderr)
+        print("usage: shuush do press|release|tap|confirm [N]|dismiss|say WORDS", file=sys.stderr)
         return 2
-    return 0 if r.get("result") in ("sent", "waiting", "commands") else 1
+    return 0 if r.get("result") in ("sent", "waiting", "commands", "did", "ask", "cancelled", "help") else 1
 
 
 if __name__ == "__main__":

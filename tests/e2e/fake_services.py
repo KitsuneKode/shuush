@@ -165,6 +165,8 @@ class Handler(BaseHTTPRequestHandler):
                 for k in ("stt", "llm"):
                     if k in doc:
                         d = dict(doc[k])
+                        if k == "stt" and d.pop("clear", False):
+                            STATE["stt"]["queue"].clear()
                         if k == "stt" and "queue" in d:       # answers queue up; they do not replace each other
                             STATE["stt"]["queue"].extend(d.pop("queue"))
                         STATE[k].update(d)

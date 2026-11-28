@@ -1,8 +1,19 @@
 <!doctype html><meta charset="utf-8"><title>READY</title>
-<textarea id="t" autofocus style="width:90vw;height:60vh"></textarea>
+<textarea id="t" autofocus style="width:90vw;height:60vh">hello world again</textarea><button id="b">next</button>
 <script>
-let n = 0;
+let n = 0, on = false;
+const keys = [];
 const t = document.getElementById('t');
-addEventListener('load', () => t.focus());
-t.addEventListener('keydown', e => { if (e.key === 'Enter') { n++; document.title = 'ENTER ' + n; e.preventDefault(); } });
+const show = () => { if (on) document.title = 'ENTER ' + n + ' · K ' + keys.slice(-6).join(' ') + ' · V ' + t.value.length + ' · ' + (document.activeElement === t ? 'in' : 'out'); };
+addEventListener('load', () => { t.focus(); t.setSelectionRange(t.value.length, t.value.length); });
+addEventListener('keydown', e => {
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+  on = true;
+  keys.push((e.ctrlKey ? 'C-' : '') + (e.altKey ? 'A-' : '') + (e.shiftKey ? 'S-' : '') + (e.key.length === 1 ? e.key.toLowerCase() : e.key));
+  if (e.key === 'Enter') { if (!e.shiftKey) n++; e.preventDefault(); }
+  setTimeout(show, 0);
+}, true);
+t.addEventListener('input', () => setTimeout(show, 0));
+addEventListener('focusin', () => setTimeout(show, 0));
+addEventListener('focusout', () => setTimeout(show, 0));
 </script>

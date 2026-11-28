@@ -35,6 +35,11 @@ if [ "${1:-}" != now ]; then
 fi
 rm -f "$RT/cancel_armed" "$RT/handsfree" "$RT/command_selection"
 echo "$now" > "$RT/cancelled"
+# A command take (the Do key held): nothing was typed and nothing runs; the
+# dictation take before it keeps its own receipt.
+if [ "$deliver_active" = 0 ] && [ -e "$RT/do_take" ] && python3 -I "$SCRIPT_DIR/shuush_do.py" cancel-take >/dev/null 2>&1; then
+  exec voxtype record cancel
+fi
 # A cancel is the take's end, and its receipt: the daemon writes none for it.
 if [ "$deliver_active" = 0 ]; then
   cur="$(cat "$RT/current_capture" 2>/dev/null)"

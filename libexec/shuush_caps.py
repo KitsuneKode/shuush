@@ -78,6 +78,7 @@ CAPS: dict[str, tuple[str, str]] = {
     "last_take": ("mark:last_take.wav", "last_take.wav: the last recording, for replay and real WPM"),
     "record_recover": ("cli:record recover", "`voxtype record recover`: bring back a cancelled take"),
     "skip_post_process": ("help:record stop::--no-post-process", "`record stop --no-post-process`: skip the cleanup while it runs"),
+    "command_take": ("help:record start::--no-post-process", "a command take: `record start --file --no-post-process`, which can never type"),
     "take_identity": ("mark:VOXTYPE_TAKE_ID", "postprocessor and terminal outcome identified by take"),
     "sensitive_field": ("mark:sensitive_field", "runtime marker for password and sensitive fields"),
     "take_recovery": ("mark:recovered.txt", "target-loss recovery file in the identified take directory"),

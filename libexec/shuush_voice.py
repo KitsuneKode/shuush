@@ -141,8 +141,8 @@ def _family(r: dict) -> str:
         return ""
 
 
-def sends(path: Path, since: float) -> int:
-    return sum(1 for r in rel._rows(path) if r.get("result") == "sent" and (rel._epoch(r.get("ts")) or 0) >= since)
+def sends(path: Path, since: float, result: str = "sent") -> int:
+    return sum(1 for r in rel._rows(path) if r.get("result") == result and (rel._epoch(r.get("ts")) or 0) >= since)
 
 
 def prompt_chars(paths: list[Path], since: float) -> dict:
@@ -181,15 +181,16 @@ def report(days: float = 7.0, now: float | None = None, history: Path | None = N
     counts = counts or bind_counts_path()
     tk = takes(history, outcomes, since)
     sent = sends(do_log, since)
+    done = sends(do_log, since, "did")
     keys = binds(counts, since)
-    spoken = tk["n"] + sent
+    spoken = tk["n"] + sent + done
     share = _pct(spoken, spoken + keys["total"]) if keys["total"] is not None else None
     prompts = prompt_chars(logs if logs is not None else prompt_logs(), since)
     text_share = min(100.0, _pct(tk["terminal_chars"], prompts["chars"]) or 0.0) if prompts["chars"] else None
     return {
         "days": days,
         "voice_share_pct": share,
-        "spoken": {"takes": tk["n"], "sends": sent, "total": spoken},
+        "spoken": {"takes": tk["n"], "sends": sent, "commands": done, "total": spoken},
         "keys": {"counted": keys["total"], "by_group": keys["by_group"], "top": keys["top"], "source": str(counts)},
         "text": {"dictated_chars": tk["chars"], "terminal_chars": tk["terminal_chars"],
                  "prompt_chars": prompts["chars"], "prompts": prompts["n"],
@@ -209,7 +210,8 @@ def headline(rep: dict) -> str:
 def format_report(rep: dict) -> str:
     s, k, t = rep["spoken"], rep["keys"], rep["text"]
     L = [headline(rep), ""]
-    L.append(f"  spoken    {s['total']:>6}   {s['takes']} takes typed, {s['sends']} sent with the Do key")
+    L.append(f"  spoken    {s['total']:>6}   {s['takes']} takes typed, {s['sends']} sent with the Do key, "
+             f"{s.get('commands', 0)} spoken commands")
     if k["counted"] is None:
         L.append("  keys        none   (the desktop keeps no bind counter here)")
     else:

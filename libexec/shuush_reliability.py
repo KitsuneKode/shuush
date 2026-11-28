@@ -395,6 +395,8 @@ def record(runtime: Path | None = None, outcomes: Path | None = None, history: P
         # In shuush delivery the daemon first writes "cancelled" (it handed over an empty string)
         # and the worker's own receipt follows: only the worker's counts as the take's end.
         transient = kind == "cancelled" and doc.get("delivery_mode") is None and (runtime / "takes" / tid / "shuush_delivery").exists()
+        if (runtime / "takes" / tid / "command").exists():
+            transient = True
         if kind and not transient and (tid, kind) not in known:
             new.append({
                 "ts": datetime.datetime.fromtimestamp((doc.get("at_ms") or now * 1000) / 1000).astimezone().isoformat(timespec="seconds"),
@@ -412,7 +414,7 @@ def record(runtime: Path | None = None, outcomes: Path | None = None, history: P
             if not d.is_dir() or not d.name.isdigit():
                 continue
             seen_dirs.add(d.name)
-            if d.name in have_receipt:
+            if d.name in have_receipt or (d / "command").exists():
                 continue
             try:
                 age = now - d.stat().st_mtime

@@ -80,5 +80,6 @@ if [ -n "$K" ] && [ -n "$Z" ]; then
     say "INFO unfocused send_shortcut into Electron: title $eb -> $(title_of "$E")"
   fi
 fi
+[ "${HYPR_COMMANDS:-1}" = 1 ] && . "$A/commands.sh"
 hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1
 exit 0

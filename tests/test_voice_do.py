@@ -208,6 +208,9 @@ class Fake:
         self.sent.append(a)
         return self.ok, "fake"
 
+    def active(self):
+        return {"address": self.focus or "", "class": "kitty"}
+
 
 def idle_world(tmp_path, monkeypatch):
     rt = tmp_path / "voxtype"
@@ -257,18 +260,23 @@ def test_focus_that_cannot_be_read_sends_nothing(tmp_path, monkeypatch):
     assert do.tap(rt, ad)["result"] == "failed" and ad.sent == []
 
 
-def test_a_hold_is_for_commands_and_sends_nothing(tmp_path, monkeypatch):
+def test_a_hold_without_a_command_take_sends_nothing(tmp_path, monkeypatch):
     rt, _ = idle_world(tmp_path, monkeypatch)
     (rt / "do_down").write_text(str(do.now_ms() - 900))
     ad = Fake()
-    assert do.release(rt, ad)["result"] == "commands" and ad.sent == []
+    assert do.release(rt, ad)["result"] == "failed" and ad.sent == []
     assert not (rt / "do_down").exists()
+    monkeypatch.setenv("SHUUSH_DO_COMMANDS", "0")
+    (rt / "do_down").write_text(str(do.now_ms() - 900))
+    assert do.release(rt, ad)["result"] == "commands" and ad.sent == []
 
 
 def test_a_quick_release_is_a_tap(tmp_path, monkeypatch):
     rt, _ = idle_world(tmp_path, monkeypatch)
-    do.press(rt)
+    armed = []
     ad = Fake()
+    do.press(rt, ad, arm=armed.append)
+    assert len(armed) == 1
     assert do.release(rt, ad)["result"] == "sent"
 
 
@@ -357,6 +365,7 @@ def test_voice_share_is_spoken_actions_over_spoken_and_counted_keys(tmp_path):
         {"ts": rel._iso(NOW - 40), "outcome": "cancelled", "take_id": "3"},
     ]))
     dl.write_text(json.dumps({"ts": rel._iso(NOW - 30), "result": "sent"}) + "\n"
+                  + json.dumps({"ts": rel._iso(NOW - 25), "result": "did", "verb": "focus"}) + "\n"
                   + json.dumps({"ts": rel._iso(NOW - 20), "result": "moved"}) + "\n")
     counts.write_text(f"{day}\t|SUPER+1\t5\tWorkspaces\tWorkspace 1\n"
                       f"{day}\t|F9\t9\tDictation\tDictate while held\n"
@@ -365,10 +374,10 @@ def test_voice_share_is_spoken_actions_over_spoken_and_counted_keys(tmp_path):
     logs = tmp_path / "claude.jsonl"
     logs.write_text(json.dumps({"display": "y" * 160, "timestamp": int((NOW - 10) * 1000)}) + "\n")
     r = voice.report(7, NOW, h, o, dl, counts, [logs])
-    assert r["spoken"] == {"takes": 2, "sends": 1, "total": 3}
-    assert r["keys"]["counted"] == 7 and r["voice_share_pct"] == 30.0
+    assert r["spoken"] == {"takes": 2, "sends": 1, "commands": 1, "total": 4}
+    assert r["keys"]["counted"] == 7 and r["voice_share_pct"] == 36.4
     assert r["text"]["terminal_chars"] == 40 and r["text"]["share_at_most_pct"] == 25.0
-    assert voice.headline(r).startswith("Voice share: 30%")
+    assert voice.headline(r).startswith("Voice share: 36.4%")
     assert "x" * 10 not in json.dumps(r) and "y" * 10 not in json.dumps(r)
 
 

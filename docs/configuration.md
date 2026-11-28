@@ -155,3 +155,17 @@ A host may also send `palette` (`listening`, `writing`, `done`, `warn`, `bad`, e
 Every style but `field` also lays the bars down into one breathing line between
 words, glows behind them with your voice, and says "Too quiet · speak up" in
 amber when three seconds pass with sound but no words.
+
+## The Do key's commands
+
+Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any compositor) and say a command; let go to do it in the window that had focus when you pressed. The grammar is closed (`shuush_command.py list`): send, new line, new paragraph, scratch that, undo, redo, press *key* (enter, escape, tab, shift tab, control *letter*, arrows, page up/down, F1 to F12, "… three times"), go to *app or window*, workspace *n*, next / previous window, scroll up / down / to the top / bottom, copy that, paste, cut that, delete last word, delete *n* words, delete the last sentence, delete the line, select all, close window, next agent, what can I say, confirm, no, cancel, and a number to choose. Anything else does nothing; the words go to `~/.local/state/shuush/do-misses.jsonl` (never from a private field), and a line `heard<TAB>means` in `~/.config/shuush/command-aliases.tsv` makes them mean a command from then on.
+
+| Variable | Default | |
+|---|---|---|
+| `SHUUSH_TAP_MS` | 300 | shorter is a tap (send), longer a hold (a command) |
+| `SHUUSH_DO_ARM_MS` | 180 | how long after the press the command take starts recording, so a tap never starts one |
+| `SHUUSH_DO_ASK_MS` | 6000 | how long a card waits for an answer |
+| `SHUUSH_DO_COMMANDS` | 1 | 0: a hold does nothing and says so |
+| `SHUUSH_DO_ADAPTER` | auto | `hyprland`, `sway`, `niri` or `key` |
+
+Command takes need the fork (`shuush caps has command_take`): its `record start --no-post-process` is what keeps them from ever reaching the typing path. Run `shuush wire` once after updating to give them the `[profiles.do]` vocabulary.

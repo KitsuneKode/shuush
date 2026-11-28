@@ -130,6 +130,10 @@ elif args[:3] == ["config", "schema", "--json"]:
     print(json.dumps(out))
 elif args[:2] in (["config", "set"], ["config", "unset"]) and "--help" in args:
     print("usage")
+elif args[:3] == ["record", "start", "--help"]:
+    print("Start recording\n      --file [<FILE>]\n      --profile <NAME>\n      --no-osd")
+    if FORK:
+        print("      --no-post-process")
 elif args[:3] == ["record", "stop", "--help"]:
     print("Stop recording and transcribe\n      --type\n      --paste")
     if FORK:
