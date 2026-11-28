@@ -417,7 +417,9 @@ def test_stop_ignores_speculation_when_off_or_private(tmp_path, box, model):
     final = " ".join(SENTENCES[:3])
     r = run_final(box, final, take, PP_SPECULATIVE="0")
     assert r.stdout.strip() == one_shot(final)
-    assert re.search(r"<dictation>(.*)</dictation>", requests[-1]["messages"][-1]["content"], re.S).group(1) == final
+    # Fillers leave before the model (deterministic formatting), the rest is the take as heard.
+    sent = re.search(r"<dictation>(.*)</dictation>", requests[-1]["messages"][-1]["content"], re.S).group(1)
+    assert sent == re.sub(r"\b(um|uh) ", "", final)
     requests.clear()
     (take / "pp_private").touch()
     r = run_final(box, final, take)
@@ -433,7 +435,7 @@ def test_stop_without_a_model_keeps_the_reused_text(tmp_path, box, model):
     r = run_final(box, final, take)
     # The reused text, then the tail as heard (fillers gone), as one
     # cleanup without a model would have typed it.
-    assert r.stdout.strip() == one_shot(" ".join(SENTENCES[:2])) + " " + "the signup form loses its state when you go back."
+    assert r.stdout.strip() == one_shot(" ".join(SENTENCES[:2])) + " " + "The signup form loses its state when you go back."
 
 
 def test_streaming_consumer_gets_the_reused_text_first(tmp_path, box, model):
