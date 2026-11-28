@@ -32,6 +32,46 @@ See [models.md](models.md) for which provider to pick.
 | `PP_CLIPBOARD_CONTEXT` | `1` | Use text you copied within the last 15 seconds (needs the two settings above). A password manager's copy, or a copied word shaped like a password, is never used, and credentials in URLs are removed. |
 | `PP_PRIVATE_GUARD` | `1` | Password fields, password managers, sign-in pages and `sudo` prompts: the take is typed exactly as heard, never sent to a model, not saved to history or the clipboard. |
 
+The field you type into, read by an input method (`field_text.json`: the fork's `read_field` / `preedit`, or `shuush-ime`), goes to the model around the cursor (600 characters before, 200 after, redacted) under `PP_SCREEN_CONTEXT`; the window title (addresses and long numbers removed) under `PP_APP_CONTEXT`. See [How cleanup works](how-cleanup-works.md#the-field-you-type-into).
+
+## Formatting and destination styles
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PP_FORMAT` | `1` | Format the heard words before the model: spoken punctuation, self-corrections, emails, URLs, paths, numbers, dates, times, money and lists ([details](how-cleanup-works.md#before-the-model-formatting)). |
+| `PP_STYLES` | `1` | Pick a destination style (chat, email, docs, code, agent) from the app and its window title, and give the model its guide and examples. `0`: the profile decides the prompt, as before. |
+
+### Destination styles
+
+`~/.config/voxtype/styles.toml` (optional) adds apps and sites to a style, or rewrites its guide and examples. A section per style; every key is optional:
+
+```toml
+[chat]
+apps = ["mattermost-desktop"]      # window classes (exact, or a regular expression)
+sites = ["mattermost", "zulip"]    # words in a browser tab's title
+guide = "A chat message. Lowercase, no closing period."
+shots = [["ok see you at 8", "ok see you at 8"]]   # heard -> typed, up to four
+final_period = false               # a one-line message ends without a period
+
+[code]
+command_case = true                # a one-line shell command is lowercase, no period
+steps = ["punctuation", "entities", "numbers"]   # only these rules before the model, in this order
+
+[email]
+apps = ["org.kde.kmail2"]
+replacements = { "kind regards" = "Kind regards", "acme corp" = "ACME Corp." }   # whole words, any case
+polish = true                      # after the model: no space before punctuation, sentence capitals, "I"
+
+[docs]
+model = false                      # rules only: no provider is asked for this style
+```
+
+The steps, in their default order: `punctuation` (spoken punctuation and quotes), `fillers` (um, uh, erm, ah, hmm), `backtrack` (self-corrections), `entities` (emails, URLs, paths, flags), `lists`, `numbers`. A style's `replacements` run after them. With `model = false` the text is typed from the steps, the style's touches and the join alone, like a take no provider answered (it shows as `rules` in history). `polish` is on for every style but `chat` and `code`.
+
+A broken file is ignored (the built-in styles apply). `shuush doctor` shows the styles in use, and for the ones you changed their steps, whether the model runs, and how many replacements they have.
+
+The per-style steps, the model switch and the replacements follow [Hex](https://github.com/anomalyco/hex)'s Output modes (MIT, © 2026 Christopher Langton): ideas only, no code taken.
+
 ## Learning
 
 | Setting | Default | What it does |
@@ -43,7 +83,7 @@ See [models.md](models.md) for which provider to pick.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PP_SMART_JOIN` | `1` | A dictation right after text in the same field gets a leading space, and continues an unfinished sentence in lowercase. Needs `trim = false` under `[output.post_process]` in `config.toml`. |
+| `PP_SMART_JOIN` | `1` | Fit a dictation into the text already in the field: a leading space when it continues a line, lowercase when it continues a sentence (names keep their capitals), no closing period when text follows the cursor on the same line, a list item written like the one above. Reads the input method's field text, else the AT-SPI text before the caret. Needs `trim = false` under `[output.post_process]` in `config.toml`. |
 | `PP_KEEP_ON_CLIPBOARD` | `1` | Also put each dictation on the clipboard, so it is never lost. `0` leaves your clipboard alone. |
 | `PP_RELEASE_TAIL_MS` | `200` | Keep recording this long after you release push-to-talk, so the last syllable is not clipped. Skipped when the daemon has voxtype-fork's adaptive `release_tail_ms` (`shuush caps has release_tail_ms`) and it is set (in `[audio]` or as `VOXTYPE_RELEASE_TAIL_MS`), which does this natively. A daemon without it ignores both, so the tail applies. |
 

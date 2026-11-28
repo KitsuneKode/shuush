@@ -466,8 +466,10 @@ def test_short_typed_long_pasted_and_clipboard_policy(tmp_path: Path) -> None:
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t4 = (p["rt"] / "current_capture").read_text().strip()
         (p["rt"] / "takes" / t4 / "take_screen_ctx.json").write_text('{"password":false}')
-        medium = "This exceeds twenty characters easily."
-        run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=medium)
+        heard = "This exceeds twenty characters easily."
+        # Spoken counts from ten up are written as digits before delivery.
+        medium = "This exceeds 20 characters easily."
+        run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=heard)
         wait_until(lambda: len(read_events(p["events"])) >= 2)
         evs4 = read_events(p["events"])
         assert evs4[0]["tool"] == "wl-copy" and evs4[0]["text"] == medium

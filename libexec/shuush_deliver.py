@@ -49,11 +49,6 @@ SOCKET_TIMEOUT_S = 2.0
 DEFAULT_PASTE_OVER_CHARS = 300
 DEFAULT_MAX_QUEUE = 3
 DEFAULT_RESTORE_DELAY_MS = 200
-SMART_JOIN_LOWER = {
-    "and", "but", "so", "or", "then", "because", "which", "that", "the", "a",
-    "an", "to", "of", "in", "on", "for", "with", "also", "just", "like", "when",
-    "if", "as", "at", "by", "from", "maybe", "plus", "and,", "but,", "so,", "then,",
-}
 SMART_SUBMIT_RE = re.compile(r"(?:(?<=\s)|(?<=^)|(?<=[,.:;!?]))\s*submit[.!?]*\s*$", re.IGNORECASE)
 
 
@@ -274,34 +269,33 @@ def is_private_take(rt: Path, capture_dir: Path | None) -> bool:
 
 
 def apply_smart_join(text: str, rt: Path, capture_dir: Path | None, *, mode: str, enabled: bool) -> str:
+    """Fit the text into the field: the input method's field_text.json when it
+    may be read (both sides of the cursor), else the record-start AT-SPI
+    text before the caret. shuush_format.join decides the space, the case of
+    the first word and the closing period."""
     if not enabled or mode == "command" or not text:
         return text
-    before = ""
-    if capture_dir and (capture_dir / "take_screen_ctx.json").is_file():
+    import shuush_format
+    before: str | None = None
+    after = ""
+    if not (rt / "field_text.off").exists():
+        got = shuush_format.read_field(str(rt / "field_text.json"))
+        if got is not None:
+            before, after = got[0][-200:], got[1][:200]
+    if before is None and capture_dir and (capture_dir / "take_screen_ctx.json").is_file():
         try:
-            before = str(json.loads((capture_dir / "take_screen_ctx.json").read_text(encoding="utf-8")).get("before_caret") or "")[-40:]
+            before = str(json.loads((capture_dir / "take_screen_ctx.json").read_text(encoding="utf-8")).get("before_caret") or "")[-200:]
         except (OSError, ValueError, AttributeError):
-            before = ""
-    elif (rt / "field_text.json").is_file():
-        try:
-            before = str(json.loads((rt / "field_text.json").read_text(encoding="utf-8")).get("before") or "")[-40:]
-        except (OSError, ValueError, AttributeError):
-            before = ""
-    if not before:
+            before = None
+        before = before or None
+    if before is None:
         return text
-    prev = before[-1]
-    if prev.isspace() or prev in "([{\"'`/-@#":
-        return text
-    if text[0].isspace() or text[0] in ".,;:!?)]}":
-        return text
-    if re.match(r"[a-z0-9,;:]$", prev):
-        parts = text.split(None, 1)
-        first = parts[0] if parts else ""
-        rest = text[len(first):]
-        lower = first.lower()
-        if lower in SMART_JOIN_LOWER and first == lower[:1].upper() + lower[1:]:
-            text = lower + rest
-    return " " + text
+    try:
+        import voxtype_pp_gate
+        vocab = voxtype_pp_gate.vocab_terms()
+    except Exception:  # noqa: BLE001 - spelling only helps the case decision
+        vocab = []
+    return shuush_format.join(text, before, after, vocab)
 
 
 def apply_smart_auto_submit(text: str, enabled: bool) -> tuple[str, bool]:

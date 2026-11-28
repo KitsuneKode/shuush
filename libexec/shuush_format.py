@@ -1,0 +1,1479 @@
+#!/usr/bin/env python3
+"""Deterministic formatting around the cleanup model, and where the text goes.
+
+Before the model (pre_llm), on the words as heard:
+
+  - spoken punctuation: "comma", "question mark", "new line", "new paragraph"
+    become the marks, only where they are clearly dictated as punctuation
+    ("add a comma here" and "the trial period" keep their words)
+  - self-corrections: "Friday no wait Monday", "Rahul sorry Priya not Rahul",
+    "scratch that", "I mean": the corrected words go, nothing else does
+  - emails, URLs, paths, flags: "john dot smith at gmail dot com",
+    "tilde slash dot config", "dash dash verbose"
+  - numbers: money, percent, units, times, dates, ordinals, decimals,
+    versions, and counts from 10 up; one to nine stay words in prose
+  - lists: "number one ... number two", "first ... second", "bullet point"
+
+The model then sees text that is already formatted, and the gate checks its
+answer against that text, so a model that cannot write "$25" for "twenty
+five dollars" (the gate used to put the words back) no longer has to.
+
+After the model (post_llm): the destination's last touches (a chat line has
+no closing period, a shell command is lowercase), entity spellings put back
+exactly, and the join into the text already in the field.
+
+Destination styles: resolve_style() picks a family (chat, email, docs, code,
+agent, default) from the app and its window title; each has a short guide
+and two or three examples for the model. ~/.config/voxtype/styles.toml
+overrides any of it (see docs/configuration.md).
+
+Every function here is pure and fast: the whole pre-model pass is well under
+a millisecond for a normal take.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
+
+# ── Number words ─────────────────────────────────────────────────────────
+
+ONES = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+SCALES = {"hundred": 100, "thousand": 1000, "million": 1_000_000, "billion": 1_000_000_000}
+ORD_ONES = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+    "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14,
+    "fifteenth": 15, "sixteenth": 16, "seventeenth": 17, "eighteenth": 18, "nineteenth": 19,
+}
+ORD_TENS = {"twentieth": 20, "thirtieth": 30, "fortieth": 40, "fiftieth": 50, "sixtieth": 60,
+            "seventieth": 70, "eightieth": 80, "ninetieth": 90}
+DIGIT_WORDS = {**{k: v for k, v in ONES.items() if v < 10}, "oh": 0, "o": 0}
+
+_NUM = "(?:" + "|".join(sorted(list(ONES) + list(TENS) + list(SCALES), key=len, reverse=True)) + ")"
+_ORD = ("(?:(?:" + "|".join(TENS) + r")[\s-]+(?:" + "|".join(k for k, v in ORD_ONES.items() if v < 10) + ")|"
+        + "|".join(sorted(list(ORD_ONES) + list(ORD_TENS), key=len, reverse=True)) + ")")
+# A run of number words: "two thousand five hundred", "twenty-five", "a hundred".
+_RUN = rf"(?:\b{_NUM}(?:(?:\s+|-)(?:and\s+)?{_NUM})*\b)"
+_DIGITS = r"(?:\d+(?:\.\d+)?)"
+_QTY = rf"(?:{_DIGITS}|{_RUN})"
+
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
+          "october", "november", "december"]
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+# Months that are also ordinary words are capitalised only next to a day.
+_PLAIN_MONTHS = [m for m in MONTHS if m not in ("march", "may")]
+
+
+def parse_cardinal(words: list[str]) -> int | None:
+    """'three hundred twenty five' -> 325; None when it is not one number."""
+    toks = [w for w in words if w != "and"]
+    if not toks:
+        return None
+    if toks[0] == "a" and len(toks) > 1 and toks[1] in SCALES:
+        toks = ["one"] + toks[1:]
+    total = current = 0
+    seen = False
+    for w in toks:
+        if w in ONES:
+            # "two fifty" and "twenty five six" are not one number.
+            if current % 10 or 10 <= current % 100 < 20:
+                return None
+            current += ONES[w]
+        elif w in TENS:
+            if current % 100:
+                return None
+            current += TENS[w]
+        elif w == "hundred":
+            if current >= 100 or current % 100 == 0 and current:
+                return None
+            current = (current or 1) * 100
+        elif w in SCALES:
+            total += (current or 1) * SCALES[w]
+            current = 0
+        else:
+            return None
+        seen = True
+    return total + current if seen else None
+
+
+def _words(run: str) -> list[str]:
+    return [w for w in re.split(r"[\s-]+", run.lower()) if w]
+
+
+def run_value(run: str) -> int | None:
+    if re.fullmatch(_DIGITS, run):
+        return None
+    return parse_cardinal(_words(run))
+
+
+def qty(run: str) -> str | None:
+    """Digits for a spoken or written quantity."""
+    if re.fullmatch(_DIGITS, run):
+        return run
+    v = run_value(run)
+    return None if v is None else group(v)
+
+
+def group(v: int) -> str:
+    # 2500 stays 2500 (it may be a year or a model); 25,000 gets its comma.
+    return f"{v:,}" if v >= 10000 else str(v)
+
+
+def ordinal_value(word: str) -> int | None:
+    w = re.split(r"[\s-]+", word.lower())
+    if len(w) == 2 and w[0] in TENS and w[1] in ORD_ONES:
+        return TENS[w[0]] + ORD_ONES[w[1]]
+    if len(w) == 1:
+        return ORD_ONES.get(w[0]) or ORD_TENS.get(w[0])
+    return None
+
+
+def suffix(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        return f"{n}th"
+    return f"{n}" + {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+
+
+# ── Spoken punctuation ───────────────────────────────────────────────────
+
+_PUNCT_WORDS = [
+    ("new paragraph", "\n\n"), ("next paragraph", "\n\n"),
+    ("new line", "\n"), ("newline", "\n"), ("next line", "\n"), ("line break", "\n"),
+    ("question mark", "?"), ("exclamation mark", "!"), ("exclamation point", "!"),
+    ("full stop", "."), ("period", "."), ("comma", ","), ("semicolon", ";"), ("colon", ":"),
+]
+_PUNCT_RE = re.compile(
+    r"(?<![\w'])(" + "|".join(re.escape(w).replace(r"\ ", r"\s+") for w, _ in _PUNCT_WORDS) + r")(?![\w'])",
+    re.I)
+# Words before a punctuation word that make it a noun: "add a comma",
+# "the trial period", "an extra new line".
+_NOUN_BEFORE = frozenset(
+    "a an the this that each every one no any another extra missing trailing leading of with without per "
+    "his her my your our their its what which oxford serial double single first last same blank empty "
+    "trial grace waiting cooling free probation notice billing rest time study lunch reporting "
+    "sample warm-up warmup cool-down cooldown add insert put remove delete type use need needs a".split())
+_NOUN_AFTER = frozenset(
+    "separated delimited separator key button sign character characters symbol of for ends ended is was "
+    "starts started when where after before at in on between instead".split())
+
+
+def _prev_word(text: str, i: int) -> str:
+    m = re.search(r"([\w'-]+)[^\w]*$", text[:i])
+    return m.group(1).lower() if m else ""
+
+
+def _next_word(text: str, j: int) -> str:
+    m = re.match(r"[^\w]*([\w'-]+)", text[j:])
+    return m.group(1).lower() if m else ""
+
+
+def spoken_punctuation(text: str) -> str:
+    hits = list(_PUNCT_RE.finditer(text))
+    if not hits:
+        return text
+    # Two or more marks, or a line break, and the take is being dictated
+    # with its punctuation; one lone "period" needs the end of the take.
+    dictating = len(hits) >= 2 or any("\n" in _sym(m.group(1)) for m in hits)
+    out = []
+    last = 0
+    for m in hits:
+        word = re.sub(r"\s+", " ", m.group(1).lower())
+        sym = _sym(word)
+        before, after = _prev_word(text, m.start()), _next_word(text, m.end())
+        if word == "colon" and after == "slash":
+            continue
+        if not before or before in _NOUN_BEFORE or after in _NOUN_AFTER:
+            continue
+        rest = text[m.end():].strip(" \t,.;:!?")
+        if word in ("period", "full stop") and rest and not dictating:
+            continue
+        if sym not in ("\n", "\n\n") and not dictating and word not in ("comma", "question mark",
+                                                                         "exclamation mark", "exclamation point"):
+            if rest:
+                continue
+        # The recogniser's own marks around the spoken one go: "John, comma, how".
+        head = re.sub(r"[\s,.;:!?]+$", "", text[last:m.start()])
+        out.append(head)
+        out.append(sym if sym in ("\n", "\n\n") else sym)
+        last = m.end()
+        tail = re.match(r"[\s,.;:!?]*", text[last:])
+        last += tail.end() if tail else 0
+        if sym not in ("\n", "\n\n") and last < len(text):
+            out.append(" ")
+    if not out:
+        return text
+    out.append(text[last:])
+    s = "".join(out)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n[ \t]+", "\n", s)
+    # A sentence that the speaker ended starts with a capital.
+    s = re.sub(r"(^|[.?!]\s+|\n)([a-z])", lambda x: x.group(1) + x.group(2).upper(), s)
+    return s.strip(" ")
+
+
+def _sym(word: str) -> str:
+    word = re.sub(r"\s+", " ", word.lower())
+    for w, s in _PUNCT_WORDS:
+        if w == word:
+            return s
+    return ""
+
+
+# ── Self-corrections ─────────────────────────────────────────────────────
+
+# Strong markers take the words back on their own; weak ones ("sorry", "I
+# mean") only when what follows lines up with what came before.
+_STRONG = ["no wait", "wait no", "oh wait", "no no wait", "scratch that", "strike that", "or rather",
+           "let me rephrase", "no actually", "actually no", "oh no i mean", "no i mean", "no sorry",
+           "sorry no", "no make it", "no make that", "make that", "correction"]
+_WEAK = ["i mean", "sorry", "i meant"]
+_MARK_RE = re.compile(
+    r"(?<![\w'])(" + "|".join(re.escape(m).replace(r"\ ", r"[\s,]+") for m in
+                              sorted(_STRONG + _WEAK, key=len, reverse=True)) + r")(?![\w'])[,.]?",
+    re.I)
+# "sorry" is an apology, not a correction, after these or before these.
+_SORRY_BEFORE = frozenset("i'm im am so very really be feel felt was were is are say said not".split())
+_SORRY_AFTER = frozenset("for about to that but i'm im if".split())
+_RESTART_LEADS = ("make it ", "make that ", "call it ", "let's say ", "lets say ", "it's ", "its ")
+_FUNCTION = frozenset(
+    "a an the to of in on at by for with from and or but so it is are was be this that these those "
+    "i we you they he she my our your their its let's lets do does did can could should would will "
+    "not no".split())
+_PREPS = frozenset("at on to in by for with from until till before after around about into".split())
+
+
+def _toks(s: str) -> list[tuple[str, int, int]]:
+    return [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[\w'’@./:~-]+", s)]
+
+
+def _key(w: str) -> str:
+    return re.sub(r"[^\w'@./:~-]", "", w.lower()).strip(".,").replace("’", "'")
+
+
+def _kind(w: str) -> str:
+    k = _key(w)
+    if re.fullmatch(r"\d+(?:[.:]\d+)?(?:st|nd|rd|th|%)?|\$\d+", k) or k in ONES or k in TENS or k in DIGIT_WORDS \
+            or ordinal_value(k) is not None:
+        return "num"
+    if k in WEEKDAYS:
+        return "day"
+    if k in MONTHS:
+        return "month"
+    return ""
+
+
+def backtrack(text: str) -> str:
+    """Resolve self-corrections; text without one comes back unchanged."""
+    for _ in range(4):
+        new = _backtrack_once(text)
+        if new == text:
+            return text
+        text = new
+    return text
+
+
+def _sentence_start(s: str, end: int) -> int:
+    m = None
+    for m in re.finditer(r"[.!?]+(?=\s|$)\s*|\n", s[:end]):
+        pass
+    return m.end() if m else 0
+
+
+def _backtrack_once(text: str) -> str:
+    for m in _MARK_RE.finditer(text):
+        marker = re.sub(r"[\s,.]+", " ", m.group(1).lower()).strip()
+        weak = marker in _WEAK
+        right_full = text[m.end():]
+        if marker == "sorry":
+            if _prev_word(text, m.start()) in _SORRY_BEFORE or _next_word(text, m.end()) in _SORRY_AFTER:
+                continue
+        if marker in ("i mean", "i meant") and _next_word(text, m.end()) in ("it", "that", "this", "what", "well"):
+            continue
+        # The clause being corrected: back to the sentence start; when the
+        # marker opens a sentence ("at 4. No, actually ..."), the one before.
+        start = _sentence_start(text, m.start())
+        if not text[start:m.start()].strip():
+            if start == 0:
+                continue
+            start = _sentence_start(text, len(text[:start].rstrip(" .!?\n")))
+        left = text[start:m.start()].rstrip(" ,.;")
+        if not left.strip():
+            continue
+        nxt = re.search(r"[.!?](?=\s|$)|\n", right_full)
+        right = right_full[:nxt.start()] if nxt else right_full
+        r_tail = right_full[len(right):]
+        right = right.strip(" ,")
+        if marker in ("scratch that", "strike that", "let me rephrase"):
+            keep = text[:start].rstrip()
+            rest = right_full.strip(" ,.")
+            if rest:
+                rest = rest[0].upper() + rest[1:] if not keep or keep.endswith((".", "!", "?")) else rest
+                return (keep + " " + rest).strip() if keep else rest
+            return keep
+        if not right:
+            continue
+        resolved = _resolve(left, right, weak, marker)
+        if resolved is None:
+            continue
+        if text[start:start + 1].isupper() and resolved[:1].islower():
+            resolved = resolved[0].upper() + resolved[1:]
+        return text[:start] + resolved + r_tail
+    return text
+
+
+def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
+    lt, rt = _toks(left), _toks(right)
+    if not lt or not rt:
+        return None
+    lk = [_key(t[0]) for t in lt]
+    rk = [_key(t[0]) for t in rt]
+    # "Rahul sorry Priya not Rahul": the right word replaces the wrong one.
+    if "not" in rk[1:4] and len(rk) - rk.index("not") - 1 <= 3:
+        n = rk.index("not")
+        new, old = rk[:n], rk[n + 1:]
+        if new and old:
+            for p in range(len(lk) - len(old), -1, -1):
+                if lk[p:p + len(old)] == old:
+                    return (left[:lt[p][1]] + right[:rt[n - 1][2]] + left[lt[p + len(old) - 1][2]:]).rstrip()
+            return None
+    # "no, make it ten seconds": the lead-in is the speaker's, not text.
+    rl = right.lower()
+    for lead in _RESTART_LEADS:
+        if rl.startswith(lead) and len(rt) > len(lead.split()):
+            cut = len(lead.split())
+            right = right[rt[cut][1]:]
+            rt, rk = _toks(right), rk[cut:]
+            break
+    # A slot said again: "a meeting at 4 ... let's do it at 3:30" keeps the
+    # meeting and changes the time.
+    for j in range(1, min(len(rk), 5)):
+        if rk[j] not in _PREPS:
+            continue
+        tail = rk[j + 1:]
+        if not tail or len(tail) > 4:
+            break
+        for q in range(len(lk) - 1, max(-1, len(lk) - 6), -1):
+            if lk[q] == rk[j] and 0 < len(lk) - q - 1 <= 4 and _kind(lt[q + 1][0]) == _kind(rt[j + 1][0]):
+                return left[:lt[q][1]] + right[rt[j][1]:]
+        break
+    # A restart: the right side opens with words the left side has.
+    for n in (3, 2, 1):
+        if len(rk) < n:
+            continue
+        for p in range(len(lk) - n, -1, -1):
+            if lk[p:p + n] != rk[:n]:
+                continue
+            if n == 1:
+                # One shared word restarts only a clause start or a
+                # preposition slot: "at 4 ... at 3:30", "Let's ... let's".
+                if not (p == 0 or rk[0] in _PREPS or rk[0] == "the"):
+                    continue
+                if rk[0] in _FUNCTION and rk[0] not in _PREPS and rk[0] != "the" and p != 0:
+                    continue
+            if len(lk) - p > 9:
+                continue
+            return left[:lt[p][1]] + right
+    # The same kind of thing again: a number, a weekday, a month.
+    kind = _kind(rt[0][0])
+    if kind:
+        for p in range(len(lk) - 1, max(-1, len(lk) - 6), -1):
+            if _kind(lt[p][0]) == kind:
+                q = p
+                while q > 0 and _kind(lt[q - 1][0]) == kind:
+                    q -= 1
+                return left[:lt[q][1]] + right
+    # "postgres I mean sqlite for the cache": the right side's head words
+    # replace as many words at the end of the left side.
+    head = 0
+    while head < len(rk) and rk[head] not in _FUNCTION:
+        head += 1
+    if 1 <= head <= 3 and len(lk) >= head and all(k not in _FUNCTION for k in lk[-head:]):
+        if weak and len(rk) > head and marker != "sorry" and head > 2:
+            return None
+        return left[:lt[len(lk) - head][1]] + right
+    return None
+
+
+# ── Emails, URLs, paths, flags ───────────────────────────────────────────
+
+TLDS = frozenset(
+    "com org net io in dev co ai app edu gov me uk de fr jp us ca au sh xyz tech info biz cloud page "
+    "site gg tv so to ly fm is it nl se ch es br ru cn kr".split())
+EXTS = frozenset(
+    "py js ts tsx jsx mjs cjs json toml yaml yml md txt sh bash zsh fish lua rs go rb java kt swift c h cpp "
+    "hpp cs php html htm css scss sass vue svelte astro sql env conf cfg ini lock log csv xml svg png jpg "
+    "jpeg gif webp pdf qml nix service desktop patch diff zip gz tar".split())
+_SYMS = {"dot": ".", "slash": "/", "underscore": "_", "dash": "-", "hyphen": "-", "tilde": "~",
+         "backslash": "\\", "at": "@"}
+def entities(text: str) -> str:
+    """Spoken emails, URLs, paths and flags, written as they are typed."""
+    if not re.search(r"(?i)\b(?:dot|slash|underscore|tilde|backslash|dash|hyphen|colon)\b", text):
+        return text
+    text = re.sub(r"(?i)\b(https?)\s+colon\s+slash\s+slash\s+", lambda m: m.group(1).lower() + "://", text)
+    words = text.split(" ")
+    toks = []
+    for w in words:
+        lead, core, trail = _bare(w)
+        k = core.lower()
+        if k in _SYMS and not lead and not trail:
+            toks.append(("s", _SYMS[k], w))
+        else:
+            toks.append(("w", core, w, lead, trail))
+    out: list[str] = []
+    i = 0
+    while i < len(toks):
+        hit = _entity_at(toks, i, out)
+        if hit:
+            i, piece = hit
+            out.append(piece)
+        else:
+            out.append(toks[i][2])
+            i += 1
+    return _flags(" ".join(out))
+
+
+def _bare(w: str) -> tuple[str, str, str]:
+    m = re.match(r"^([\"'(\[]*)(.*?)([.,;:!?\"')\]]*)$", w)
+    return (m.group(1), m.group(2), m.group(3)) if m else ("", w, "")
+
+
+def _entity_at(toks: list, i: int, out: list[str]) -> tuple[int, str] | None:
+    """The longest entity that starts at toks[i]: (next index, its text)."""
+    pieces: list[tuple[str, str]] = []
+    j = i
+    lead = ""
+    if toks[j][0] == "s":
+        if toks[j][1] not in ("~", "/"):
+            return None
+        pieces.append(("s", toks[j][1]))
+        j += 1
+    trail = ""
+    while j < len(toks):
+        t = toks[j]
+        if t[0] == "w":
+            if pieces and pieces[-1][0] == "w":
+                break
+            if t[3] and (pieces or t[3] not in ('"', "(")):
+                break
+            if not pieces:
+                lead = t[3]
+            pieces.append(("w", t[1]))
+            j += 1
+            if t[4]:
+                trail = t[4]
+                break
+        else:
+            if pieces and pieces[-1][0] == "s" and (pieces[-1][1], t[1]) not in (("/", "."), ("~", "/")):
+                break
+            if t[1] == "~" and pieces:
+                break
+            pieces.append(("s", t[1]))
+            j += 1
+    # Shrink from the end until the pieces read as one thing.
+    while pieces:
+        while pieces and pieces[-1][0] == "s":
+            pieces.pop()
+            j -= 1
+            trail = ""
+        words = [p for k, p in pieces if k == "w"]
+        if len(pieces) < 3 or len(words) < 1:
+            return None
+        kind, text = _classify(pieces, not out or out[-1].endswith((".", "!", "?")))
+        if kind:
+            return j, lead + text + trail
+        pieces.pop()
+        j -= 1
+        trail = ""
+    return None
+
+
+def _classify(pieces: list[tuple[str, str]], sentence_start: bool) -> tuple[str, str]:
+    syms = [p for k, p in pieces if k == "s"]
+    raw = "".join(p for _, p in pieces)
+    low = raw.lower()
+    tld = "|".join(sorted(TLDS, key=len, reverse=True))
+    ext = "|".join(sorted(EXTS, key=len, reverse=True))
+    if re.fullmatch(rf"[a-z0-9][a-z0-9._-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{tld})", low):
+        local = low.split("@")[0]
+        # "the docs are at shuush dot in": a verb before "at" is not an address.
+        if local in _FUNCTION or local in _NOT_LOCAL:
+            return "", ""
+        return "email", low
+    if "@" in syms:
+        return "", ""
+    if re.fullmatch(rf"(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{tld})(?:/[\w.~-]*)*", low) \
+            or low.startswith(("http://", "https://")) and "." in low:
+        return "url", low
+    if "/" in syms or "~" in syms or "_" in syms or "\\" in syms or re.search(rf"\.(?:{ext})$", low):
+        if "-" in syms and not ({"/", ".", "_"} & set(syms)):
+            return "", ""
+        # A dot inside a path is a file's extension or a dotfile ("dot config").
+        for m in re.finditer(r"\.", raw):
+            k = m.start()
+            prev = raw[k - 1] if k else "/"
+            after = re.match(r"[\w-]+", raw[k + 1:])
+            seg_end = after and (k + 1 + after.end() == len(raw) or raw[k + 1 + after.end()] in "/.")
+            if not (prev in "/~" or (after and seg_end and after.group(0).lower() in EXTS)):
+                return "", ""
+        text = raw
+        first = pieces[0][1] if pieces[0][0] == "w" else ""
+        if first and re.fullmatch(r"[A-Z][a-z]+", first) and sentence_start:
+            text = first.lower() + raw[len(first):]
+        if syms and set(syms) == {"_"} and re.fullmatch(r"[A-Z0-9]{2,}", first or ""):
+            text = text.upper()
+        if re.fullmatch(r"[\w.-]+", text) and "_" in syms and not re.search(r"[A-Z]", first or "x"):
+            text = text.lower()
+        return "path", text.replace("~/.", "~/.")
+    return "", ""
+
+
+_NOT_LOCAL = frozenset(
+    "are is was were be been am look looking looked meet meeting arrive arrived stay staying stayed available "
+    "live lives living located based work works working hosted host up down here there now everything "
+    "anything something nothing this site page docs available online".split())
+_FLAG_NOT_AFTER = frozenset("a an the one em en this that".split())
+
+
+def _flags(s: str) -> str:
+    """"dash dash verbose" -> --verbose; "up dash d" -> up -d; "ls dash la" -> ls -la."""
+    s = re.sub(r"(?i)(?<![\w-])(?:dash|hyphen)\s+(?:dash|hyphen)\s+([a-z][\w-]*)", r"--\1", s)
+
+    def short(m):
+        if m.group(1).lower() in _FLAG_NOT_AFTER or m.group(3).lower() in ("of", "and", "or", "to"):
+            return m.group(0)
+        return f"{m.group(1)} -{m.group(3)}"
+    return re.sub(r"(?i)\b([a-z0-9][\w-]*) (dash|hyphen)\s+([a-z]{1,3})(?![\w'])", short, s)
+
+
+# ── Numbers ──────────────────────────────────────────────────────────────
+
+_CURRENCY = [(r"dollars?|bucks|usd", "$"), (r"rupees?|rs|inr", "₹"), (r"euros?", "€")]
+_UNITS = {
+    "megabytes": "MB", "megabyte": "MB", "gigabytes": "GB", "gigabyte": "GB", "kilobytes": "KB",
+    "kilobyte": "KB", "terabytes": "TB", "terabyte": "TB", "milliseconds": "ms", "millisecond": "ms",
+    "megabits": "Mb", "gigahertz": "GHz", "megahertz": "MHz",
+}
+_PLAIN_UNITS = ("seconds?|minutes?|hours?|days?|weeks?|months?|years?|mins?|secs?|hrs?|"
+                "kilometers?|kilometres?|km|meters?|metres?|miles?|kg|kilograms?|grams?|pounds?|"
+                "cores?|threads?|gb|mb|kb|tb|ms|fps|px|pixels?|rem|percent|lines?|tokens?|words?|"
+                "requests?|users?|times|x|k|points?|people|items?|steps?|commits?|files?|tests?|calls?")
+_VERSIONED = ("version|v|opus|sonnet|haiku|fable|gpt|gemini|claude|llama|qwen|python|node|ios|android|"
+              "ubuntu|fedora|macos|windows|java|php|ruby|rust|kotlin|swift|react|vue|angular|next|nextjs|"
+              "svelte|tailwind|bun|deno|postgres|postgresql|mysql|debian|hyprland|kde|gnome|gtk|qt|es")
+_TIME_PREP = "at|by|until|till|around|from|before|after|to|between"
+_MINUTES = r"(?:oh\s+(?:one|two|three|four|five|six|seven|eight|nine)|ten|eleven|twelve|thirteen|fourteen|" \
+           r"fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty)(?:[\s-]+(?:one|two|" \
+           r"three|four|five|six|seven|eight|nine))?)"
+_HOUR = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})"
+_AMPM = r"(?:a\.?\s?m\.?|p\.?\s?m\.?)(?![\w])"
+
+
+def _minutes(w: str) -> str:
+    ws = _words(w)
+    if ws[0] == "oh":
+        return "0" + str(ONES[ws[1]])
+    v = parse_cardinal(ws)
+    return f"{v:02d}"
+
+
+def _hour(w: str) -> str:
+    return w if w.isdigit() else str(ONES[w.lower()])
+
+
+def _ampm(s: str) -> str:
+    return "AM" if s.lower().startswith("a") else "PM"
+
+
+_NUMWORDS = frozenset(ONES) | frozenset(TENS) | frozenset(SCALES)
+_BIGWORDS = frozenset(k for k, v in ONES.items() if v >= 10) | frozenset(TENS) | frozenset(SCALES)
+_ORDWORDS = frozenset(ORD_ONES) | frozenset(ORD_TENS)
+_UNITWORDS = frozenset(_UNITS) | frozenset(re.sub(r"[?()]", "", u).rstrip("s") for u in _PLAIN_UNITS.split("|")) \
+    | frozenset(re.sub(r"[?()]", "", u) for u in _PLAIN_UNITS.split("|")) | {"seconds", "minutes", "hours", "times"}
+_VERSIONWORDS = frozenset(_VERSIONED.split("|"))
+_CODEWORDS = frozenset("room pr issue ticket port extension flight bus gate line build order pin code number".split())
+
+
+def numbers(text: str) -> str:
+    """Money, percent, units, times, dates, ordinals, versions and counts.
+    Each step runs only when its words are in the take: a regular
+    expression is compiled on first use in every process, and most takes
+    have no numbers at all."""
+    low = text.lower()
+    ws = set(re.findall(r"[a-z']+", low))
+    digit = any(c.isdigit() for c in text)
+    num = digit or bool(ws & _NUMWORDS)
+    months = ws & set(MONTHS)
+    if not (num or months or ws & set(WEEKDAYS) or ws & _ORDWORDS):
+        return text
+    t = text
+    if num and "point" in ws:
+        # Decimals: "one point five" -> 1.5 (each digit after the point said alone).
+        t = re.sub(rf"(?i)\b({_RUN}|\d+)\s+point\s+((?:(?:{'|'.join(DIGIT_WORDS)}|\d)(?:\s+|$))+)",
+                   lambda m: _decimal(m), t)
+    if num and ws & _VERSIONWORDS:
+        # Versions: "Opus five five" -> 5.5, "Python three twelve" -> 3.12, "node twenty two" -> 22.
+        t = re.sub(rf"(?i)\b({_VERSIONED})\s+(one|two|three|four|five|six|seven|eight|nine)\s+({_RUN})\b",
+                   lambda m: _version(m), t)
+        t = re.sub(rf"(?i)\b({_VERSIONED})\s+({_RUN})\b",
+                   lambda m: f"{m.group(1)} {qty(m.group(2))}" if qty(m.group(2)) else m.group(0), t)
+    if num and ws & {"am", "pm", "a", "p", "m", "o'clock", "oclock"}:
+        # Times with am/pm: "five thirty pm" -> 5:30 PM, "nine am" -> 9 AM.
+        t = re.sub(rf"(?i)\b({_HOUR})(?:\s+({_MINUTES}|o'?clock)|:(\d\d))?\s+({_AMPM})",
+                   lambda m: _time(m), t)
+    if num and ws & set(_TIME_PREP.split("|")):
+        # "at five thirty" (a clock time after a time word), "at 3.30" -> 3:30.
+        t = re.sub(rf"(?i)\b({_TIME_PREP})\s+({_HOUR})\s+({_MINUTES})\b(?!\s+(?:{_PLAIN_UNITS})\b)",
+                   lambda m: f"{m.group(1)} {_hour(m.group(2))}:{_minutes(m.group(3))}"
+                   if m.group(2).isdigit() or m.group(2).lower() in ONES else m.group(0), t)
+        t = re.sub(rf"(?i)\b({_TIME_PREP})\s+(\d{{1,2}})\.([0-5]\d)\b(?!\.\d)", r"\1 \2:\3", t)
+    if num and ws & {"o'clock", "oclock"}:
+        t = re.sub(rf"(?i)\b({_HOUR})\s+o'?clock\b", lambda m: f"{_hour(m.group(1))} o'clock", t)
+    if num and ws & {"dollar", "dollars", "bucks", "usd", "rupee", "rupees", "rs", "inr", "euro", "euros"}:
+        # Money: "twenty five dollars" -> $25, "fifteen rupees" -> ₹15.
+        for words, sym in _CURRENCY:
+            t = re.sub(rf"(?i)\b({_QTY})\s+(?:{words})\b(?:\s+and\s+({_RUN}|\d+)\s+cents?\b)?",
+                       lambda m, sym=sym: _money(m, sym), t)
+    if num and ws & {"percent", "per"}:
+        # Percent.
+        t = re.sub(rf"(?i)\b({_QTY})\s+(?:percent|per\s+cent)\b",
+                   lambda m: f"{qty(m.group(1))}%" if qty(m.group(1)) else m.group(0), t)
+    if num and ws & _UNITWORDS:
+        # Units: "three hundred megabytes" -> 300 MB, "three hours" -> 3 hours.
+        t = re.sub(rf"(?i)\b({_QTY})\s+({'|'.join(_UNITS)})\b",
+                   lambda m: f"{qty(m.group(1))} {_UNITS[m.group(2).lower()]}" if qty(m.group(1)) else m.group(0), t)
+        t = re.sub(rf"(?i)(?<![\w'-])({_RUN})\s+((?:{_PLAIN_UNITS}))\b",
+                   lambda m: _unit(m), t)
+    if months:
+        # Dates: "march twenty first" -> March 21, "the third of december" -> the 3rd of December.
+        month = "|".join(MONTHS)
+        t = re.sub(rf"(?i)\b({month})\s+(the\s+)?({_ORD}|{_RUN}|\d{{1,2}}(?:st|nd|rd|th)?)\b",
+                   lambda m: _month_day(m), t)
+        t = re.sub(rf"(?i)\b(the\s+)?({_ORD}|\d{{1,2}}(?:st|nd|rd|th))\s+of\s+({month})\b",
+                   lambda m: _day_of_month(m), t)
+    if ws & (set(WEEKDAYS) | set(_PLAIN_MONTHS)):
+        t = re.sub(rf"(?i)\b({'|'.join(WEEKDAYS)}|{'|'.join(_PLAIN_MONTHS)})\b", lambda m: m.group(1).capitalize(), t)
+    if ws & {"march", "may"}:
+        # "until march", "in may", "next march": the month, not the verb.
+        t = re.sub(r"(?i)\b(in|by|until|till|since|through|early|late|mid|next|last|this|of|before|after)\s+(march|may)"
+                   r"(?=\s*(?:$|[.,;:!?\n]|\d|and\b|or\b|next\b|this\b|last\b))",
+                   lambda m: f"{m.group(1)} {m.group(2).capitalize()}", t)
+    if ws & _ORDWORDS:
+        # Ordinals from 10 up: "the twenty third attempt" -> 23rd.
+        t = re.sub(rf"(?i)(?<![\w'-])({_ORD})(?![\w'-])",
+                   lambda m: suffix(ordinal_value(m.group(1))) if (ordinal_value(m.group(1)) or 0) >= 10 else m.group(0), t)
+    if ws & _CODEWORDS and ws & set(DIGIT_WORDS):
+        # Codes said digit by digit after a word that names one: "room four oh three".
+        t = re.sub(rf"(?i)\b(room|pr|issue|ticket|port|extension|flight|bus|gate|line|build|order|pin|code|"
+                   rf"number|#)\s+((?:(?:{'|'.join(DIGIT_WORDS)})(?:\s+|$)){{2,}})",
+                   lambda m: _digits(m), t)
+    if ws & _BIGWORDS:
+        # Counts from ten up; one to nine stay words in prose.
+        t = re.sub(rf"(?<![\w'-]){_RUN}(?![\w'-])", lambda m: _count(m, t), t)
+    return t
+
+
+def _decimal(m) -> str:
+    whole = qty(m.group(1))
+    frac = "".join(str(DIGIT_WORDS[w.lower()]) if not w.isdigit() else w for w in m.group(2).split())
+    if whole is None:
+        return m.group(0)
+    return f"{whole}.{frac}" + (" " if m.group(0).endswith(" ") else "")
+
+
+def _version(m) -> str:
+    major = ONES[m.group(2).lower()]
+    minor = run_value(m.group(3))
+    if minor is None or minor > 99:
+        return m.group(0)
+    return f"{m.group(1)} {major}.{minor}"
+
+
+def _time(m) -> str:
+    h, mm, mm2, ap = m.group(1), m.group(2), m.group(3), m.group(4)
+    if h.isdigit() and int(h) > 12:
+        return m.group(0)
+    hour = _hour(h)
+    if mm2:
+        return f"{hour}:{mm2} {_ampm(ap)}"
+    if mm and "clock" not in mm.lower():
+        return f"{hour}:{_minutes(mm)} {_ampm(ap)}"
+    return f"{hour} {_ampm(ap)}"
+
+
+def _money(m, sym: str) -> str:
+    v = qty(m.group(1))
+    if v is None:
+        return m.group(0)
+    if m.group(2):
+        c = qty(m.group(2))
+        if c and int(c) < 100:
+            return f"{sym}{v}.{int(c):02d}"
+    return f"{sym}{v}"
+
+
+def _unit(m) -> str:
+    v = run_value(m.group(1))
+    if v is None or _words(m.group(1))[0] in SCALES:
+        return m.group(0)
+    unit = m.group(2)
+    # "a hundred times", "one of": small counts of things stay words unless
+    # they are measurements.
+    measure = re.fullmatch(r"(?i)km|kg|cores?|threads?|gb|mb|kb|tb|ms|fps|px|pixels?|rem|k", unit)
+    if v < 10 and not measure:
+        return m.group(0)
+    if v < 10 and unit.lower() in ("x",):
+        return m.group(0)
+    return f"{group(v)} {unit}"
+
+
+def _month_day(m) -> str:
+    month, day = m.group(1), m.group(3)
+    d = ordinal_value(day)
+    if d is None:
+        dm = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?", day)
+        d = int(dm.group(1)) if dm else run_value(day)
+    if d is None or not 1 <= d <= 31:
+        if month.lower() in ("march", "may"):
+            return m.group(0)
+        return month.capitalize() + m.group(0)[len(month):]
+    return f"{month.capitalize()} {d}"
+
+
+def _day_of_month(m) -> str:
+    the, day, month = m.group(1) or "", m.group(2), m.group(3)
+    d = ordinal_value(day)
+    if d is None:
+        d = int(re.match(r"\d+", day).group(0))
+    if not 1 <= d <= 31:
+        return m.group(0)
+    return f"{the}{suffix(d)} of {month.capitalize()}"
+
+
+def _digits(m) -> str:
+    ws = m.group(2).split()
+    return f"{m.group(1)} " + "".join(str(DIGIT_WORDS[w.lower()]) for w in ws) + (" " if m.group(2).endswith(" ") else "")
+
+
+def _count(m, whole: str) -> str:
+    v = run_value(m.group(0))
+    if v is None or v < 10:
+        return m.group(0)
+    ws = _words(m.group(0))
+    # "a hundred", "hundreds", "thousand" alone: words.
+    if ws[0] in SCALES or ws[0] == "a":
+        return m.group(0)
+    return group(v)
+
+
+# ── Lists ────────────────────────────────────────────────────────────────
+
+_LIST_ORD = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+_LIST_ORDLY = ["firstly", "secondly", "thirdly", "fourthly", "fifthly"]
+_LIST_NUM = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+
+
+_LIST_WORDS = frozenset("number point item step first firstly bullet bullets one".split())
+
+
+def lists(text: str) -> str:
+    if "\n" in text or not set(re.findall(r"[a-z]+", text.lower())) & _LIST_WORDS:
+        return text
+    for finder in (_numbered_markers, _ordinal_markers, _bare_markers):
+        found = finder(text)
+        if found:
+            return _render_list(text, found, numbered=True)
+    found = _bullet_markers(text)
+    if found:
+        return _render_list(text, found, numbered=False)
+    return text
+
+
+def _numbered_markers(text: str) -> list[tuple[int, int]]:
+    out = []
+    want = 1
+    for m in re.finditer(r"(?i)(?<![\w'])(?:number|point|item|step)\s+(one|two|three|four|five|six|seven|eight|nine|"
+                         r"ten|[1-9])\b[,.:]?", text):
+        v = int(m.group(1)) if m.group(1).isdigit() else ONES[m.group(1).lower()]
+        if v == want:
+            out.append((m.start(), m.end()))
+            want += 1
+    return out if len(out) >= 2 else []
+
+
+def _ordinal_markers(text: str) -> list[tuple[int, int]]:
+    for names in (_LIST_ORDLY, _LIST_ORD):
+        out = []
+        want = 0
+        for m in re.finditer(r"(?i)(?<![\w'])(" + "|".join(names) + r")\b,?", text):
+            if want < len(names) and m.group(1).lower() == names[want]:
+                # "second place", "first time": an ordinal before its noun is not a marker.
+                nxt = _next_word(text, m.end())
+                if nxt in ("place", "time", "one", "of", "half", "hand", "class", "floor", "person", "round",
+                           "thing", "things", "step", "steps", "item", "draft", "version", "attempt", "try"):
+                    continue
+                out.append((m.start(), m.end()))
+                want += 1
+        if len(out) >= 2:
+            # "first sentence ... second sentence": ordinals on the same noun
+            # are words in the sentence, not list markers.
+            nxt = {_next_word(text, e) for _, e in out}
+            if len(nxt) == 1 and not nxt & _FUNCTION:
+                continue
+            return out
+    return []
+
+
+def _bare_markers(text: str) -> list[tuple[int, int]]:
+    """'the steps are one X two Y three Z', 'two things one X and two Y'."""
+    lead = re.search(r"(?i)\b(?:(two|three|four|five)\s+(?:things|items|steps|points|issues|problems|questions|"
+                     r"changes|bugs|reasons|options|ideas)|(?:steps|things|items|points)\s+(?:are|is))\b[:,]?", text)
+    if not lead:
+        return []
+    n_said = ONES.get((lead.group(1) or "").lower(), 0)
+    out = []
+    want = 0
+    for m in re.finditer(r"(?i)(?<![\w'])(one|two|three|four|five|six|seven|eight|nine)\b,?", text[lead.end():]):
+        if m.group(1).lower() == _LIST_NUM[want]:
+            s, e = m.start() + lead.end(), m.end() + lead.end()
+            out.append((s, e))
+            want += 1
+    if len(out) >= 2 and (not n_said or len(out) == n_said) and (n_said or len(out) >= 3):
+        return out
+    return []
+
+
+def _bullet_markers(text: str) -> list[tuple[int, int]]:
+    out = [(m.start(), m.end()) for m in
+           re.finditer(r"(?i)(?<![\w'])(?:new\s+)?bullet(?:\s+point)?s?\b[,.:]?", text)]
+    return out if len(out) >= 2 else []
+
+
+def _render_list(text: str, marks: list[tuple[int, int]], numbered: bool) -> str:
+    lead = text[:marks[0][0]].rstrip(" ,;")
+    lead = re.sub(r"(?i)\s+(?:and|so)$", "", lead)
+    items = []
+    for k, (s, e) in enumerate(marks):
+        end = marks[k + 1][0] if k + 1 < len(marks) else len(text)
+        item = text[e:end].strip(" ,;")
+        item = re.sub(r"(?i)\s+(?:and|then|and then)$", "", item).strip(" ,;")
+        if not item:
+            return text
+        items.append(item[0].upper() + item[1:])
+    if lead.endswith((".", "!", "?")):
+        lead = lead[:-1]
+    out = (lead + ":\n") if lead else ""
+    for k, item in enumerate(items):
+        out += (f"{k + 1}. " if numbered else "- ") + item + ("\n" if k + 1 < len(items) else "")
+    return out
+
+
+# ── The whole pass ───────────────────────────────────────────────────────
+
+
+# Spoken quotes come only in pairs: "open quote ... close quote" and
+# "quote ... unquote" (Hex's spoken formatting has both).
+_QUOTES = [re.compile(r"(?i)(?<![\w'])open\s+quote[,.]?\s+(.{1,200}?)[,.]?\s+close\s+quote(?![\w'])"),
+           re.compile(r"(?i)(?<![\w'])quote[,.]?\s+(.{1,120}?)[,.]?\s+unquote(?![\w'])")]
+
+
+def spoken_quotes(text: str) -> str:
+    if "quote" not in text.lower():
+        return text
+    for pat in _QUOTES:
+        text = pat.sub(lambda m: '"' + m.group(1).strip() + '"', text)
+    return text
+
+
+# Standalone hesitation sounds, never words in English: um, uh, erm, ah, hmm,
+# mm. Taken out before the model too, so a take the model never sees (a
+# style with the model off, a provider down) has none.
+_FILLERS = re.compile(r"(?i)(?:,\s*)?(?<![\w'-])(?:u+m+|u+h+|e+r+m+|a+h+|h+m+|m{2,})(?![\w'-])(?:\s*,)?")
+
+
+def fillers(text: str) -> str:
+    if not _FILLERS.search(text):
+        return text
+    t = _FILLERS.sub(" ", text)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"[ \t]+([,.!?;:])", r"\1", t)
+    t = re.sub(r"^[\s,]+", "", t)
+    return t.strip(" ")
+
+
+def replace_words(text: str, table: dict[str, str]) -> str:
+    """A style's own word replacements: whole words, any case."""
+    for heard in sorted(table, key=len, reverse=True):
+        if heard.strip():
+            text = re.sub(r"(?i)(?<![\w'])" + re.escape(heard.strip()).replace(r"\ ", r"\s+") + r"(?![\w'])",
+                          lambda _m, typed=table[heard]: typed, text)
+    return text
+
+
+# The deterministic steps before the model, in their default order. A style
+# in styles.toml can list its own (steps = ["punctuation", "numbers"]).
+STEPS = {
+    "punctuation": lambda t: spoken_quotes(spoken_punctuation(t)),
+    "fillers": fillers,
+    "backtrack": backtrack,
+    "entities": entities,
+    "lists": lists,
+    "numbers": numbers,
+}
+DEFAULT_STEPS = ("punctuation", "fillers", "backtrack", "entities", "lists", "numbers")
+
+
+def pre_llm(text: str, steps: list[str] | tuple[str, ...] | None = None,
+            replacements: dict[str, str] | None = None) -> str:
+    """The heard words, formatted the way they would be typed. Text that has
+    none of what this looks for comes back unchanged."""
+    if not text or not text.strip():
+        return text
+    t = text
+    for step in DEFAULT_STEPS if steps is None else steps:
+        fn = STEPS.get(step)
+        if fn:
+            t = fn(t)
+    if replacements:
+        t = replace_words(t, replacements)
+    return t
+
+
+# ── Destination styles ───────────────────────────────────────────────────
+
+STYLES: dict[str, dict] = {
+    "chat": {
+        "guide": "A chat message. Keep the speaker's casual tone and their lowercase start (names and I keep "
+                 "their capitals); light punctuation; "
+                 "no greeting or sign-off they did not say; a one-line message ends without a period.",
+        "shots": [["yeah that works for me see you at 8", "yeah that works for me, see you at 8"],
+                  ["are you free tonight", "are you free tonight?"]],
+        "final_period": False,
+    },
+    "email": {
+        "guide": "An email. A greeting goes on its own line ending with a comma, then a blank line; the body in "
+                 "full sentences; a sign-off on its own line ending with a comma and the name under it.",
+        "shots": [["hi sam thanks for the notes I'll send the draft tomorrow best priya",
+                   "Hi Sam,\n\nThanks for the notes. I'll send the draft tomorrow.\n\nBest,\nPriya"]],
+    },
+    "docs": {
+        "guide": "A document. Complete sentences with standard punctuation and capitalization; a new "
+                 "paragraph where the topic changes.",
+        "shots": [["the goal this quarter is to cut churn we will start with onboarding",
+                   "The goal this quarter is to cut churn. We will start with onboarding."]],
+    },
+    "code": {
+        "guide": "A terminal or code editor. Commands, flags, paths and identifiers exactly as written; a "
+                 "dictation that is one shell command stays lowercase with no closing period; prose as "
+                 "normal sentences.",
+        "shots": [["git checkout -b feat/login", "git checkout -b feat/login"],
+                  ["erase a pr for the get hub action fix", "Raise a PR for the GitHub Action fix."]],
+        "command_case": True,
+    },
+    "agent": {
+        "guide": "A prompt to an AI assistant or coding agent. Clear sentences, one request per sentence; a "
+                 "question ends with a question mark; code identifiers, file names and commands verbatim; "
+                 "list items one per line.",
+        "shots": [["can you refactor the use auth hook so it doesn't re render on every key press",
+                   "Can you refactor the useAuth hook so it doesn't re-render on every keypress?"],
+                  ["these are the things we need to fix in different prs pr three four three number one fix "
+                   "ux issues keyboard stuck number two redesign the composer for a more premium look",
+                   "These are the things we need to fix in different PRs.\nPR 343:\n1. Fix UX issues: keyboard "
+                   "stuck.\n2. Redesign the composer for a more premium look."]],
+    },
+    "default": {
+        "guide": "A text field: often a prompt to an AI agent, a message or a document. Full sentences; a "
+                 "question ends with a question mark.",
+        "shots": [],
+    },
+}
+
+_TERMINALS = r"ghostty|kitty|alacritty|foot|wezterm|konsole|xterm|.*terminal.*|tilix|terminator|st|urxvt"
+_EDITORS = r"neovide|cursor|code|code-oss|vscodium|zed|dev\.zed.*|jetbrains-.*|sublime_text|gvim|emacs|helix"
+_AGENT_APPS = r"com\.t3tools\.t3code|devin-desktop.*|claude|chatgpt|cursor-agent|warp"
+_CHAT_APPS = (r"zapzap|slack|discord|vesktop|webcord|telegram.*|whatsapp.*|signal.*|beeper.*|ferdium.*|franz.*|"
+              r"element|fractal|nheko|teams.*|zulip|mattermost.*|caprine|.*messenger.*")
+_MAIL_APPS = r"thunderbird|betterbird|geary|evolution|mailspring|kmail|claws-mail|evolution-mail"
+_DOC_APPS = r"libreoffice.*|soffice|abiword|obsidian|logseq|joplin|notion.*|anytype|appflowy|gnome-text-editor|org\.gnome\.texteditor"
+_BROWSERS = r"zen.*|firefox.*|librewolf.*|chromium.*|google-chrome.*|brave.*|vivaldi.*|microsoft-edge.*|thorium.*|floorp|waterfox"
+
+_SITE_RULES = [
+    ("agent", r"chatgpt|claude|gemini|perplexity|t3\.chat|v0 by vercel|bolt\.new|lovable|grok|deepseek|mistral|copilot"),
+    ("email", r"gmail|outlook|proton ?mail|fastmail|yahoo mail|hey\.com|zoho mail|\bmail\b|inbox"),
+    ("chat", r"whatsapp|slack|discord|telegram|messenger| / x|instagram|direct messages|teams|linkedin messaging"),
+    ("docs", r"google docs|notion|confluence|dropbox paper|coda|quip|hackmd|word|overleaf|medium|substack|"
+             r"github|gitlab|linear|jira|reddit|stack overflow"),
+    ("code", r"localhost|codepen|codesandbox|stackblitz|replit"),
+]
+_AGENT_TITLE = r"claude|codex|aider|gemini|opencode|crush|\bamp\b|goose|cursor-agent|✳|copilot"
+
+
+def load_style_config(path: Path | None = None) -> dict:
+    """~/.config/voxtype/styles.toml, or {} (no file, or a broken one)."""
+    p = path or (CONF / "styles.toml")
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return {}
+    try:
+        import tomllib
+        return tomllib.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - a broken file is the same as none
+        return {}
+
+
+def _fullmatch(pattern: str, text: str) -> bool:
+    try:
+        return re.fullmatch(pattern, text) is not None
+    except re.error:
+        return False
+
+
+def resolve_style(cls: str, title: str, mode: str, cfg: dict | None = None) -> str:
+    """The destination family for this take."""
+    cfg = cfg if cfg is not None else load_style_config()
+    c = (cls or "").strip().lower()
+    t = (title or "").strip().lower()
+    for fam, spec in cfg.items():
+        if not isinstance(spec, dict):
+            continue
+        for a in spec.get("apps", []) or []:
+            if isinstance(a, str) and a.lower() and (c == a.lower() or _fullmatch(a.lower(), c or "-")):
+                return fam if fam in STYLES or "guide" in spec else "default"
+        for s in spec.get("sites", []) or []:
+            if isinstance(s, str) and s.lower() and s.lower() in t and re.fullmatch(_BROWSERS, c or "-"):
+                return fam if fam in STYLES or "guide" in spec else "default"
+    if mode == "chat":
+        return "chat"
+    if re.fullmatch(_TERMINALS, c or "-"):
+        return "agent" if re.search(_AGENT_TITLE, t) else "code"
+    if re.fullmatch(_AGENT_APPS, c or "-"):
+        return "agent"
+    if re.fullmatch(_EDITORS, c or "-"):
+        return "code"
+    if re.fullmatch(_CHAT_APPS, c or "-"):
+        return "chat"
+    if re.fullmatch(_MAIL_APPS, c or "-"):
+        return "email"
+    if re.fullmatch(_DOC_APPS, c or "-"):
+        return "docs"
+    if re.fullmatch(_BROWSERS, c or "-"):
+        for fam, pat in _SITE_RULES:
+            if re.search(pat, t):
+                return fam
+    if mode == "agent":
+        return "agent"
+    if mode == "terminal":
+        return "code"
+    return "default"
+
+
+def style_spec(family: str, cfg: dict | None = None) -> dict:
+    cfg = cfg if cfg is not None else load_style_config()
+    base = dict(STYLES.get(family, STYLES["default"]))
+    base.setdefault("polish", family not in ("chat", "code"))
+    base.setdefault("model", True)
+    over = cfg.get(family)
+    if isinstance(over, dict):
+        if isinstance(over.get("guide"), str) and over["guide"].strip():
+            base["guide"] = over["guide"].strip()
+        shots = over.get("shots")
+        if isinstance(shots, list):
+            base["shots"] = [s for s in shots if isinstance(s, list) and len(s) == 2
+                             and all(isinstance(x, str) for x in s)][:4]
+        for flag in ("final_period", "command_case", "model", "polish"):
+            if isinstance(over.get(flag), bool):
+                base[flag] = over[flag]
+        steps = over.get("steps")
+        if isinstance(steps, list) and all(isinstance(x, str) for x in steps):
+            base["steps"] = [x for x in steps if x in STEPS]
+        table = over.get("replacements")
+        if isinstance(table, dict):
+            base["replacements"] = {k: v for k, v in table.items() if isinstance(k, str) and isinstance(v, str)}
+    return base
+
+
+def styles_table(cfg: dict | None = None) -> list[dict]:
+    """For `shuush doctor`: each family, its guide's first words and examples."""
+    cfg = cfg if cfg is not None else load_style_config()
+    rows = []
+    for fam in STYLES:
+        spec = style_spec(fam, cfg)
+        rows.append({"style": fam, "guide": spec["guide"], "examples": len(spec.get("shots", [])),
+                     "custom": isinstance(cfg.get(fam), dict), "model": spec["model"],
+                     "steps": list(spec.get("steps", DEFAULT_STEPS)),
+                     "replacements": len(spec.get("replacements", {}))})
+    for fam, spec in cfg.items():
+        if fam not in STYLES and isinstance(spec, dict) and isinstance(spec.get("guide"), str):
+            rows.append({"style": fam, "guide": spec["guide"], "examples": len(spec.get("shots") or []),
+                         "custom": True})
+    return rows
+
+
+# ── After the model ──────────────────────────────────────────────────────
+
+# A one-line dictation is a shell command when it starts with one and has
+# a command's shape: a flag, a path, or a known subcommand ("git status").
+_SUBCOMMANDS = frozenset(
+    "status add commit push pull checkout switch branch log diff stash rebase merge clone fetch reset restore "
+    "init install i run build test start stop restart reload up down ps logs exec compose update upgrade "
+    "remove rm enable disable list ls info version help dev lint format publish show tag cherry-pick "
+    "bisect blame worktree remote config login logout pr issue repo watch serve deploy -S -Syu".split())
+_AMBIGUOUS_CMDS = frozenset("find make kill man free head tail sort touch source which less patch diff clear "
+                            "history exit code top watch open file".split())
+
+
+def is_command(text: str) -> bool:
+    s = text.strip()
+    words = s.split()
+    if not words or len(words) > 12 or re.search(r"[.!?]\s+\S", s) or "," in s:
+        return False
+    first = words[0].lower()
+    if first not in _SHELL:
+        return False
+    argish = any(re.match(r"^(?:-{1,2}\w|~|/|\./|\w+[/.=]\w)", w) for w in words[1:])
+    if argish:
+        return True
+    return first not in _AMBIGUOUS_CMDS and len(words) >= 2 and words[1].lower().rstrip(".") in _SUBCOMMANDS
+
+
+_SHELL = frozenset(
+    "git cd ls ll la cat less grep rg fd find docker podman kubectl npm npx pnpm yarn bun bunx deno node python "
+    "python3 pip uv cargo rustup make cmake go sudo systemctl journalctl ssh scp rsync curl wget mkdir rm mv cp "
+    "touch chmod chown echo export source tar unzip vim nvim nano code htop btop top ps kill pkill man which "
+    "brew pacman yay paru apt dnf flatpak hyprctl kitten tmux zellij gh shuush voxtype jq sed awk head tail "
+    "wc sort uniq diff patch ln du df free ip ping exit clear history".split())
+
+
+_GREETING = re.compile(r"^((?:Hi|Hello|Hey|Dear|Good (?:morning|afternoon|evening))\b[^,\n]{0,40}),[ \t]*\n?[ \t]*(?=\S)")
+_SIGNOFF = re.compile(r"(?:(?<=[.!?])\s+|\n+|^)((?:Best|Thanks|Thank you|Cheers|Regards|Best regards|Kind regards|"
+                      r"Warm regards|Many thanks|Sincerely|Talk soon|Take care)),?\s+([A-Za-z][a-z]+(?: [A-Z][a-z]+)?)\.?\s*$")
+_QUESTION_START = re.compile(
+    r"(?i)^(?:can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|had|may|might|"
+    r"what|why|how|when|where|who|whom|whose|which|isn't|aren't|don't|doesn't|didn't|can't|won't|"
+    r"shouldn't|wouldn't|couldn't)\b")
+
+
+def email_layout(t: str) -> str:
+    """Greeting on its own line and a blank one after it; the sign-off and
+    the name on their own lines."""
+    g = _GREETING.match(t)
+    if g and len(t) > g.end():
+        rest = t[g.end():]
+        t = g.group(1) + ",\n\n" + rest[0].upper() + rest[1:]
+    m = _SIGNOFF.search(t)
+    if m and m.start() > 0:
+        name = m.group(2)
+        if name[0].islower() and (name.lower() in _common() or name.lower() in _JOIN_LOWER):
+            return t
+        name = " ".join(w.capitalize() for w in name.split())
+        t = t[:m.start()].rstrip() + "\n\n" + m.group(1) + ",\n" + name
+    return t
+
+
+def polish(text: str) -> str:
+    """Spacing before punctuation, a capital at each sentence start, and the
+    pronoun I: the same every time, whatever the model did."""
+    t = re.sub(r"[ \t]+([,.!?;:])(?=\s|$)", r"\1", text)
+    t = re.sub(r"(?<![\w'’/.~@-])i(?=(?:['’](?:m|ve|ll|d))?(?![\w'’/@-]|\.\w))", "I", t)
+    t = re.sub(r"(^|[.!?][ \t]+|\n)([a-z])(?=[a-z']*(?:[\s,!?;:]|\.(?!\w)|$))",
+               lambda m: m.group(1) + m.group(2).upper(), t)
+    return t
+
+
+def finalize_fallback(text: str, style: str) -> str:
+    """No model answered: the heard words still end the way a sentence ends
+    (a question mark after "can you ...", a period elsewhere), except in a
+    chat or a terminal."""
+    t = text.rstrip()
+    if not t or "\n" in t or len(t.split()) < 3 or style in ("chat", "code") or not t[-1].isalnum():
+        return text
+    last = re.split(r"(?<=[.!?])\s+", t)[-1]
+    return t + ("?" if _QUESTION_START.match(last) else ".")
+
+
+def restore_breaks(text: str, heard: str) -> str:
+    """A line break the speaker dictated ("new line", "new paragraph") that
+    the model ran into a sentence goes back where it was."""
+    if "\n" not in heard or "\n" in text.strip():
+        return text
+    t = text
+    pos = 0
+    for brk, nxt in re.findall(r"(\n+)[ \t]*([^\n]+)", heard):
+        words = re.findall(r"[\w'’]+", nxt)[:2]
+        if not words:
+            continue
+        pat = re.compile(r"[ \t]+(" + r"\W+".join(re.escape(w) for w in words) + r")(?![\w'’])", re.I)
+        m = pat.search(t, pos)
+        if not m:
+            continue
+        t = t[:m.start()] + brk + t[m.start(1):]
+        pos = m.start() + len(brk)
+    return t
+
+
+def recase_names(text: str, names: list[str]) -> str:
+    """Names from the window title and the field ("Ishaan Verma - WhatsApp")
+    keep their capitals even in a lowercase chat message. Ordinary English
+    words among them ("Inbox", "Review") are left alone."""
+    common = _common()
+    for name in names:
+        if len(name) >= 3 and name[0].isupper() and name.lower() not in common and name.lower() not in _JOIN_LOWER:
+            text = re.sub(r"(?<![\w'’])" + re.escape(name.lower()) + r"(?![\w'’])", name, text)
+    return text
+
+
+def names_from(*texts: str) -> list[str]:
+    """Capitalised words in a title or the field: candidates for the names
+    recase_names keeps (it drops the ordinary words, after the model)."""
+    out: list[str] = []
+    for t in texts:
+        for w in re.findall(r"(?<![\w@./])[A-Z][a-z]{2,}(?![\w@])", t or ""):
+            if w not in out:
+                out.append(w)
+    return out[-24:]
+
+
+def post_llm(text: str, heard: str, style: str = "default", cfg: dict | None = None, fallback: bool = False,
+             names: list[str] | None = None) -> str:
+    """The destination's last touches on the text about to be typed."""
+    if not text.strip():
+        return text
+    spec = style_spec(style, cfg) if style in STYLES or cfg else STYLES.get(style, STYLES["default"])
+    t = restore_breaks(restore_entities(text, heard), heard)
+    if names:
+        t = recase_names(t, names)
+    if fallback:
+        t = finalize_fallback(t, style)
+    if spec.get("polish"):
+        t = restore_entities(polish(t), heard)
+    if style == "email":
+        t = email_layout(t)
+    one_line = "\n" not in t.strip()
+    if spec.get("command_case") and one_line and is_command(t):
+        s0 = t.strip()
+        first = s0.split()[0]
+        s0 = first.lower() + s0[len(first):]
+        if s0.endswith(".") and not s0.endswith(".."):
+            s0 = s0[:-1]
+        t = s0
+    if spec.get("final_period") is False and one_line:
+        s = t.rstrip()
+        if s.endswith(".") and not s.endswith("..") \
+                and not re.search(r"(?:\b[A-Za-z]\.){2,}$|\b(?:etc|vs|e\.g|i\.e)\.$", s):
+            t = s[:-1] + t[len(s):]
+        # A chat question the model left bare still asks.
+        s = t.rstrip()
+        last = re.split(r"(?<=[.!?])\s+", s)[-1]
+        if s and s[-1].isalnum() and len(last.split()) >= 3 and _QUESTION_START.match(last):
+            t = s + "?" + t[len(s):]
+    return t
+
+
+_ENTITY = re.compile(r"(?i)(?:https?://)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:https?://|www\.)\S+|"
+                     r"\b[\w-]+(?:\.[\w-]+)*\.(?:" + "|".join(sorted(TLDS)) + r")(?:/[\w.~/-]*)?\b|"
+                     r"(?:~|\.{1,2})?/[\w.~-]+(?:/[\w.~-]+)+|\b[\w-]+/[\w.-]+(?:/[\w.-]+)*")
+
+
+def entity_spans(text: str) -> list[tuple[int, int]]:
+    return [(m.start(), m.end()) for m in _ENTITY.finditer(text or "")]
+
+
+def restore_entities(text: str, heard: str) -> str:
+    """An email, URL or path from the heard text, re-cased by the model or
+    the vocabulary ("GitHub.com/…"), goes back exactly as it was."""
+    for m in _ENTITY.finditer(heard or ""):
+        e = m.group(0).rstrip(".,;:!?")
+        if len(e) < 4 or e in text:
+            continue
+        pat = re.compile(re.escape(e), re.I)
+        text = pat.sub(lambda _: e, text, count=1)
+    return text
+
+
+# ── The field ────────────────────────────────────────────────────────────
+
+FIELD_BEFORE = 600
+FIELD_AFTER = 200
+FIELD_MAX_AGE_S = 900
+
+
+def read_field(path: str, max_age_s: int = FIELD_MAX_AGE_S) -> tuple[str, str] | None:
+    """(before, after) from the input method's field_text.json, or None when
+    it is missing, old, too big or malformed."""
+    if not path:
+        return None
+    try:
+        p = Path(path)
+        st = p.stat()
+        if st.st_size > 256 * 1024:
+            return None
+        import time
+        if time.time() - st.st_mtime > max_age_s:
+            return None
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    before = doc.get("before") if isinstance(doc.get("before"), str) else ""
+    after = doc.get("after") if isinstance(doc.get("after"), str) else ""
+    return before[-4096:], after[:2048]
+
+
+def field_block(before: str, after: str, redact) -> str:
+    """The text around the cursor for the model: bounded, redacted, and the
+    cursor marked with ‸. Empty when the field is empty."""
+    b = before[-FIELD_BEFORE:]
+    a = after[:FIELD_AFTER]
+    if not (b.strip() or a.strip()):
+        return ""
+    if len(before) > FIELD_BEFORE:
+        b = "…" + b[b.find(" ") + 1:] if " " in b else "…" + b
+    if len(after) > FIELD_AFTER:
+        a = (a[:a.rfind(" ")] if " " in a else a) + "…"
+    return redact(b) + "‸" + redact(a)
+
+
+_SENT_END = re.compile(r"[.!?…:]['\")\]]*\s*$")
+_LIST_LINE = re.compile(r"(?:^|\n)[ \t]*(?:[-*•]|\d+[.)])[ \t]+([^\n]*)$")
+
+
+def _proper(word: str, vocab: list[str] | None = None) -> bool:
+    w = word.strip("\"'([{")
+    if not w:
+        return True
+    if w in ("I", "I'm", "I'd", "I'll", "I've") or w.isupper() and len(w) > 1:
+        return True
+    if any(c.isupper() for c in w[1:]) or any(c.isdigit() for c in w):
+        return True
+    if vocab and any(v.lower() == w.lower() and v[:1].isupper() for v in vocab):
+        return True
+    common = _common()
+    if not common:
+        return w.lower() not in _JOIN_LOWER
+    return w.lower().strip(".,;:!?") not in common
+
+
+_JOIN_LOWER = frozenset(
+    "and but so or then because which that the a an to of in on for with also just like when if as at by "
+    "from maybe plus it its this these those there their they we you he she my our your is are was were "
+    "will would can could should".split())
+_COMMON: set[str] | None = None
+
+
+def _common() -> set[str]:
+    global _COMMON
+    if _COMMON is None:
+        _COMMON = set()
+        for p in ("/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/share/dict/british-english",
+                  "/usr/share/dict/cracklib-small"):
+            try:
+                with open(p, encoding="utf-8", errors="ignore") as f:
+                    _COMMON = {w.strip().lower() for w in f if w.strip()}
+                if _COMMON:
+                    break
+            except OSError:
+                continue
+    return _COMMON
+
+
+def join(text: str, before: str, after: str = "", vocab: list[str] | None = None) -> str:
+    """Fit a dictation into the text around the cursor: the space before it,
+    the case of its first word, and its closing period."""
+    t = text.strip()
+    if not t:
+        return text
+    if before is None:
+        return t
+    item = _LIST_LINE.search(before)
+    mid = bool(before.strip()) and not before.endswith("\n") and not _SENT_END.search(before) \
+        and not (item and not item.group(1).strip())
+    if item and not item.group(1).strip():
+        # The field already has this item's marker: the model's goes.
+        t = re.sub(r"^(?:[-*•]|\d+[.)])[ \t]+", "", t)
+    first = t.split(None, 1)[0]
+    if item and not item.group(1).strip():
+        # A new list item: written like the item above it.
+        prev = re.findall(r"(?:^|\n)[ \t]*(?:[-*•]|\d+[.)])[ \t]+([^\n]+)", before[:item.start()] + "\n")
+        if prev:
+            p = prev[-1].strip()
+            if p[:1].islower() and not _proper(first, vocab):
+                t = t[0].lower() + t[1:]
+            if not p.endswith(".") and t.endswith(".") and "\n" not in t:
+                t = t[:-1]
+    elif mid:
+        if t[0].isupper() and not _proper(first, vocab):
+            t = t[0].lower() + t[1:]
+    elif t[0].islower() and (not before.strip() or before.endswith("\n") or _SENT_END.search(before)):
+        t = t[0].upper() + t[1:]
+    # Text right after the cursor on the same line: this is the middle of a
+    # sentence, so no closing period.
+    a = after.split("\n", 1)[0]
+    if a.strip():
+        nxt = a.lstrip()[:1]
+        if nxt.islower() or nxt in ",;:)" or nxt.isdigit():
+            t = re.sub(r"[.]$", "", t)
+        if a[:1].isalnum():
+            t = t + " "
+    if before and not before[-1].isspace() and before[-1] not in "([{\"'`/-@#\n" and t[0] not in ".,;:!?)]}":
+        t = " " + t
+    return t
+
+
+def _env_flag(name: str) -> bool:
+    """A 0/1 setting from the environment, else postprocess.env; on by default."""
+    v = os.environ.get(name)
+    if v is None:
+        try:
+            for line in (CONF / "postprocess.env").read_text(encoding="utf-8").splitlines():
+                m = re.match(rf"\s*{name}=\"?([01])", line)
+                if m:
+                    v = m.group(1)
+        except OSError:
+            pass
+    return v != "0"
+
+
+def main(argv: list[str]) -> int:
+    import sys
+    cmd = argv[1] if len(argv) > 1 else ""
+    data = "" if cmd == "styles" else sys.stdin.read()
+    if cmd == "pre":
+        sys.stdout.write(pre_llm(data))
+    elif cmd == "post":
+        sys.stdout.write(post_llm(data, os.environ.get("PP_HEARD", ""), os.environ.get("PP_STYLE", "default")))
+    elif cmd == "style":
+        sys.stdout.write(resolve_style(argv[2] if len(argv) > 2 else "", data, argv[3] if len(argv) > 3 else "default"))
+    elif cmd == "styles":
+        cfg = load_style_config()
+        rows = styles_table(cfg)
+        if "--json" in argv:
+            sys.stdout.write(json.dumps({"styles_on": _env_flag("PP_STYLES"), "format_on": _env_flag("PP_FORMAT"),
+                                         "config": str(CONF / "styles.toml") if cfg else "", "styles": rows}))
+        else:
+            src = f"{CONF / 'styles.toml'}" if cfg else "built in (add ~/.config/voxtype/styles.toml to change)"
+            print(f"styles {'on' if _env_flag('PP_STYLES') else 'off (PP_STYLES=0)'}, formatting "
+                  f"{'on' if _env_flag('PP_FORMAT') else 'off (PP_FORMAT=0)'}; {src}")
+            for r in rows:
+                guide = r["guide"] if len(r["guide"]) <= 70 else r["guide"][:69].rsplit(" ", 1)[0] + "…"
+                print(f"{r['style']:<8} {r['examples']} ex{'  custom' if r['custom'] else '        '}  {guide}")
+                if r["custom"]:
+                    print(f"{'':<8} steps: {' '.join(r['steps']) or 'none'}; model {'on' if r['model'] else 'off'}"
+                          + (f"; {r['replacements']} replacement(s)" if r["replacements"] else ""))
+    else:
+        print("usage: shuush_format.py pre|post|style|styles [--json]", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(sys.argv))

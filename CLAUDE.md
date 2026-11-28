@@ -16,6 +16,7 @@ Shuush is an MIT-licensed Linux/Wayland intelligence, context, safety, and UI la
   - `voxtype-toggle.sh` — Push-to-talk / tap-for-handsfree / command-mode launcher; captures target window, primary selection, clipboard baseline, and background AT-SPI/kitty screen+draft context at record start
   - `voxtype-postprocess.sh` — Cleanup pipeline (`[output.post_process]`), DATA-framed prompt, failover chain (`local`, `groq`, `groq2`, `cerebras`, `opencode`, `openrouter`), budget control, streaming support, clipboard leak guard, and history/review dispatch
   - `voxtype_pp_gate.py` — Single-call deterministic `prepare` batch (privacy guard, hallucination strip, snippets, sure-name `hard_apply`, secret redaction, XML tag neutralization, screen terms, hints), anti-paraphrase span gate (`constrain` / `constrain-check` with negation, digit, numeric-value, and first-person invariants), vocabulary `finish`, and `fallback_clean`
+  - `shuush_format.py` — Deterministic formatting around the model (`pre_llm`: spoken punctuation, self-corrections, emails/URLs/paths/flags, numbers/dates/times/money, lists; `post_llm`: destination touches, entity spellings), destination styles (`resolve_style`, `~/.config/voxtype/styles.toml`), the field (`read_field`, `field_block`, `join`). Pure and fast; called from the gate's `prepare` and last step, and from `shuush_deliver.apply_smart_join`
   - `voxtype_pp_stream.py` — Sentence-level SSE streaming aligner + span gate + invariant guard
   - `voxtype_screen_ctx.py` — Bounded AT-SPI2 reader for focused draft text, text before the caret (smart join), visible screen text, the focused field (edit watcher), and `password-text` privacy detection
   - `voxtype-llm-proxy.py` — Persistent warm-TLS HTTP proxy with multi-key 429 failover
@@ -26,6 +27,7 @@ Shuush is an MIT-licensed Linux/Wayland intelligence, context, safety, and UI la
   - `voxtype-live-osd.sh` / `voxtype-outline.sh` / `voxtype-waybar.sh` / `voxtype-cancel.sh` — OSD watcher, Hyprland border indicator, Waybar widget, cancel helper
 - `osd/kitsune-hud/` — Quickshell HUD pill (`KitsuneHud.qml`, `voxtype-osd.toml`)
 - `config/` — `postprocess.env.example` and starter config templates
+- `tests/eval/shuush_eval.py` — Formatting/context evaluation on the owner's own cases (`tests/eval/cases.local.jsonl`, gitignored; copy in `~/.local/state/shuush/eval/`): `run` (offline, or `--live` with the owner's providers, paced and budgeted via `results/calls.log`), `score [--judge]`, `compare BEFORE AFTER`, `bench` (pre-model latency). See `docs/evaluation.md`
 - `tests/test_sandbox.sh` — Isolated multi-environment sandbox test suite (never touches live `~/.config/voxtype`)
 - `packaging/aur/shuush-git/` — AUR `PKGBUILD`, `.SRCINFO`, install script
 - `web/` — Astro marketing & documentation site (`https://shuush.kitsunekode.in`, deployed on Cloudflare Pages)

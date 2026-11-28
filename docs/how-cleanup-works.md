@@ -2,6 +2,40 @@
 
 voxtype turns your speech into text. Shuush then cleans that text with a language model and types the result. The model is fast and good with names, but models also paraphrase, "improve" wording and occasionally flip a meaning. So every change the model makes is checked before anything is typed.
 
+## Before the model: formatting
+
+Some things are better done by rules than by a model, and the gate would put a model's version back anyway ("twenty five dollars" written as "$25" is not a word-for-word repair). So the words as heard are formatted first (`libexec/shuush_format.py`), the model sees the formatted text, and the gate checks the model against that:
+
+- **Spoken punctuation:** "comma", "period", "question mark", "exclamation mark", "colon", "new line", "line break", "new paragraph" become the marks when you are clearly dictating them, and "quote … unquote" / "open quote … close quote" put quotation marks around the words between. "Add a comma here", "the trial period", "put it on a new line" and "send me a quote" keep their words.
+- **Hesitations:** "um", "uh", "erm", "ah", "hmm" go before the model sees the text, so a take typed without a model has none either.
+- **Self-corrections:** "Friday no wait Monday" → "Monday", "assign it to Rahul, sorry, Priya, not Rahul" → "Priya", "use Postgres, I mean SQLite, for the cache" → "SQLite for the cache", "at 4. No, actually, let's do it at 3:30" → "at 3:30", "… scratch that, push it to main" → "push it to main". Only the corrected words go, and only inside the sentence being corrected; "I mean it", "sorry for the late reply" and "can you actually check" are left alone.
+- **Emails, URLs, paths, flags:** "john dot smith at gmail dot com", "github dot com slash …", "tilde slash dot config slash …", "voxtype underscore pp underscore gate dot py", "dash dash verbose", "up dash d".
+- **Numbers:** money ($25, ₹15, €50), percent (95%), units (300 MB, 200 ms, 10 seconds), times (5:30 PM, at 3:30), dates (March 21, the 3rd of December), ordinals from 10 up (23rd), decimals (1.5), versions (Opus 5.5, Node 22), codes said digit by digit after a word that names one (room 403, PR 343), and counts from 10 up. One to nine stay words in prose ("three things"), and "two fifty" stays in words.
+- **Lists:** "number one … number two", "first … second …", "firstly …", "the steps are one … two … three …", "two things: one … and two …" become numbered lines; "bullet point … bullet point …" becomes "- " lines. "First I need to fix the build" and "first sentence … second sentence" stay prose.
+
+`PP_FORMAT=0` in `postprocess.env` turns this off; a style can run its own list of these steps, add its own word replacements, or skip the model altogether (see [configuration](configuration.md#destination-styles)).
+
+## Where the text goes: destination styles
+
+The app and its window title choose a style (`shuush doctor` lists them):
+
+| Style | Where | What it asks for |
+|---|---|---|
+| `chat` | WhatsApp, Slack, Discord, Telegram, Signal (apps or browser tabs) | Casual: your lowercase start, light punctuation, no closing period on a one-line message |
+| `email` | Gmail, Outlook, Proton Mail, Thunderbird, Geary | Greeting on its own line, full sentences, sign-off and name on their own lines |
+| `docs` | Google Docs, Notion, Obsidian, LibreOffice, GitHub, Linear, Jira | Complete sentences, paragraphs |
+| `code` | A terminal shell, VS Code, Zed, Neovide | Commands, flags, paths and identifiers literal; a one-line shell command lowercase with no period |
+| `agent` | Claude Code or Codex in a terminal (by window title), T3 Code, ChatGPT, Claude, Gemini | Clear sentences, one request each; questions end with "?"; identifiers verbatim |
+| `default` | Anything else | Full sentences |
+
+Each style is a short guide and two or three examples for the model; the system prompt is the same for every take (the style rides in the message), so a provider's prompt cache keeps the long shared part. A few touches are deterministic after the model: outside a chat and a terminal, no space before punctuation, a capital at each sentence start and "I" for "i"; a chat line loses its closing period, a shell command its capital, an email gets its greeting and sign-off lines, and an email, URL or path is put back exactly as formatted. `~/.config/voxtype/styles.toml` changes any of it (see [configuration](configuration.md#destination-styles)); `PP_STYLES=0` goes back to the profile-only prompt.
+
+## The field you type into
+
+When the input method can read the focused field (`field_text.json`, from the fork's `read_field` / `preedit` or `shuush-ime`), the text around the cursor goes to the model as `<field>`: up to 600 characters before the cursor and 200 after, secrets redacted, the cursor marked ‸. That is how a reply spells the name in the message above it, and how it continues what is there. The same text decides the join: a space before the dictation when it continues a line, lowercase when it continues a sentence (names and "I" keep their capitals), no closing period when more text follows on the line, a new list item written like the one above it. Without the input method, the record-start AT-SPI text before the caret decides the join. The window title (addresses, long numbers and your home directory taken out) goes in `<app>` too, so a chat named "Ishaan Verma - WhatsApp" spells Ishaan.
+
+Never for a private take: a password field, a password manager, a sign-in page or a `sudo` prompt still skips the model, and after one the field is not read for five minutes (`field_text.off`). `PP_SCREEN_CONTEXT=0` (or `PP_APP_CONTEXT=0`) sends none of it.
+
 ## What changes
 
 - **Fillers and stutters go:** "um", "uh", "you know", "the the", "fast fast fast fetch".
@@ -25,12 +59,12 @@ When the model's whole answer breaks one of these rules, it is thrown away and y
 
 ## When there is no model
 
-No key, no network, a provider down, or the time budget used up: your words are typed as heard, with only filler sounds ("um", "uh") removed and the first letter capitalised. A one-word take, or one that is only numbers, skips the model entirely.
+No key, no network, a provider down, or the time budget used up: your words are typed as heard, formatted as above, with filler sounds ("um", "uh") removed, the first letter capitalised and a closing "." or "?" (not in a chat or a terminal). A one-word take, or one that is only numbers, skips the model entirely.
 
 ## Privacy
 
 - Password fields, password managers, sign-in pages and `sudo` prompts: the take is typed exactly as heard and never sent to a model, saved to history or put on the clipboard (`PP_PRIVATE_GUARD`).
-- Context sent to the model (screen text, the field you type into, highlighted and recently copied text) has secrets redacted first. A password manager's clipboard copy is never used.
+- Context sent to the model (screen text, the field you type into, the window title, highlighted and recently copied text) has secrets redacted first. A password manager's clipboard copy is never used.
 - `PP_ORDER="local"` keeps everything on your machine with Ollama.
 
 ## Learning

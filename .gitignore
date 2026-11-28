@@ -8,3 +8,7 @@ web/.astro/
 web/.vercel/
 .worktrees/
 ime/target/
+
+# Formatting eval: the owner-derived cases and every run stay on this machine.
+tests/eval/*.local.jsonl
+tests/eval/results/

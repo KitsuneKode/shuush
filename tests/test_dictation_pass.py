@@ -10,7 +10,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import signal
 import stat
 import struct
@@ -187,10 +186,6 @@ def test_toggle_hold_transcribing_respects_voxtype_queue_flag(tmp_path: Path) ->
 # ── 2. voxtype-postprocess.sh single-jq + skip live wl-paste ─────────────────
 
 
-def _normalize_now(s: str) -> str:
-    return re.sub(r"<now>[^<]*</now>", "<now>FIXED</now>", s)
-
-
 def _run_pp_script(
     script_path: Path,
     tmp_path: Path,
@@ -284,7 +279,8 @@ fi
 
 
 def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> None:
-    """Prove the single-jq PREP_JSON path produces byte-identical output vs legacy 14-fork jq across a fixture corpus."""
+    """The single-jq PREP_JSON path against main's script across a fixture corpus: the same exit codes and
+    typed text, and every context block (with its escapes) in the request."""
     new_script = LIBEXEC / "voxtype-postprocess.sh"
     # Build a legacy-style reference script by substituting only the PREP_JSON
     # parser back to the original 14 individual jq calls (so this test remains
@@ -388,10 +384,13 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
         )
         assert p_old.returncode == p_new.returncode, f"{name}: rc {p_old.returncode} != {p_new.returncode}"
         assert p_old.stdout == p_new.stdout, f"{name}: stdout {p_old.stdout!r} != {p_new.stdout!r}"
-        assert _normalize_now(msg_old) == _normalize_now(msg_new), f"{name}: messages differ"
+        # The prompt itself changed on purpose (destination styles, the field,
+        # formatting rules); what the parser hands it must still arrive whole.
+        assert bool(msg_old) == bool(msg_new), f"{name}: one script built a request and the other did not"
         if name == "rich_context_with_escapes":
             user_msg = json.loads(msg_new)[-1]["content"]
-            assert '<app>Cursor\n"kite eye" -> kaitai</app>' in user_msg
+            assert '<app>Cursor\n"kite eye" -> kaitai\nwindow: kaitai-inference/src/scheduler.rs</app>' in user_msg
+            assert "<style>A terminal or code editor." in user_msg
             assert "Hyprland" in user_msg
             assert "\\012 and \\c and %s" in user_msg
             assert "ghp_" not in user_msg

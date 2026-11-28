@@ -38,6 +38,12 @@ import re
 import sys
 from pathlib import Path
 
+# shuush_format sits next to this file; python3 -I leaves the script's own
+# directory off sys.path.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 TSV = CONF / "corrections.tsv"
 
@@ -780,6 +786,11 @@ def replace_ok(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str
         return True
     if _number_ok(raw_keys, model_keys) or _list_ok(raw_keys, model_keys):
         return True
+    # The heard text was formatted before the model saw it ("1." for
+    # "first"): the model writing the spoken word back is the speaker's word.
+    if len(raw_keys) == 1 and len(model_keys) == 1 and raw_keys[0].isdigit() and \
+            str(_LONE_ORDINAL.get(model_keys[0], "")) == raw_keys[0]:
+        return True
     if _screen_or_vocab_ok(raw_keys, model_keys):
         return True
     return _sound_ok(raw_keys, model_keys)
@@ -1070,7 +1081,7 @@ def title_hint(raw: str, title: str) -> tuple[str, str] | None:
     return best[3], best[4]
 
 
-def app_fields(raw: str, cls: str, title: str) -> tuple[str, str]:
+def app_fields(raw: str, cls: str, title: str, with_title: bool = False) -> tuple[str, str]:
     """(PP_TITLE_PAIR value, text that goes inside <app>)."""
     hint = title_hint(raw, title)
     pair = f"{hint[0]}\t{hint[1]}" if hint else ""
@@ -1079,7 +1090,39 @@ def app_fields(raw: str, cls: str, title: str) -> tuple[str, str]:
         lines.append(cls.strip())
     if hint:
         lines.append(f'"{hint[0]}" -> {hint[1]}')
+    win = window_title(title) if with_title else ""
+    if win:
+        lines.append(f"window: {win}")
     return pair, "\n".join(lines)
+
+
+# The window title names the chat, the thread, the document or the person
+# ("Ishaan Verma - WhatsApp"): worth sending for names. Addresses, long
+# numbers (phone numbers, one-time codes), secrets and the home directory
+# are taken out first, and it is kept short.
+_TITLE_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_TITLE_DIGITS = re.compile(r"\+?\d[\d ()-]{5,}\d")
+
+
+def window_title(title: str, limit: int = 100) -> str:
+    t = re.sub(r"\s+", " ", title or "").strip()
+    if not t:
+        return ""
+    t = t.replace(str(Path.home()), "~")
+    t = _TITLE_EMAIL.sub("[address]", t)
+    t = _TITLE_DIGITS.sub("[number]", t)
+    for pat, rep_ in _SECRET:
+        t = pat.sub(rep_, t)
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0] + "…"
+    return neutralize_tags(t)
+
+
+def redact(text: str) -> str:
+    """Secrets out, prompt tags defused; whitespace kept (the field's text)."""
+    for pat, rep_ in _SECRET:
+        text = pat.sub(rep_, text)
+    return neutralize_tags(text)
 
 
 def _read_stdin() -> str:
@@ -1196,8 +1239,19 @@ def finish(text: str, terms: list[str] | None = None, mode: str | None = None, c
                 if got.lower() in _common_words() or (got[:1].isupper() and term[:1].islower()):
                     return got
             return term
-        text = pat.sub(fix, text)
+        spans = _entity_spans(text)
+        if spans:
+            text = pat.sub(lambda m: m.group(0) if any(a <= m.start() < b for a, b in spans) else fix(m), text)
+        else:
+            text = pat.sub(fix, text)
     return text
+
+
+def _entity_spans(text: str) -> list[tuple[int, int]]:
+    if not re.search(r"[@/]|\.\w", text):
+        return []
+    import shuush_format
+    return shuush_format.entity_spans(text)
 
 
 # When every model failed, the raw transcript is typed: take out the sounds
@@ -1477,7 +1531,19 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         if snip is not None:
             return {"private_why": "", "stripped": stripped, "snippet": snip}
 
+    import shuush_format as fmt
     heard = stripped
+    style = ""
+    style_spec: dict = {}
+    if mode != "command" and req.get("styles", fmt._env_flag("PP_STYLES")):
+        cfg = fmt.load_style_config()
+        style = fmt.resolve_style(cls, title if app_ctx else "", req.get("profile") or mode, cfg)
+        style_spec = fmt.style_spec(style, cfg)
+    # Spoken punctuation, fillers, self-corrections, emails, paths, lists and
+    # numbers, formatted before the model sees them (shuush_format.py); a
+    # style may list its own steps and word replacements.
+    if mode != "command" and req.get("format", fmt._env_flag("PP_FORMAT")):
+        heard = fmt.pre_llm(stripped, style_spec.get("steps"), style_spec.get("replacements"))
     hard = hard_apply(heard, mode=mode, cls=cls)
 
     title_pair = ""
@@ -1487,9 +1553,22 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     sel_str = ""
     clip_str = ""
     screen_terms = ""
+    field_str = ""
+    join_before: str | None = None
+    join_after = ""
     if app_ctx:
-        title_pair, app_str = app_fields(heard, cls, title)
+        title_pair, app_str = app_fields(heard, cls, title, with_title=bool(req.get("window_title", True)))
         if screen_ctx:
+            # The focused field from the input method: names, the message
+            # being replied to, and how this take joins what is there.
+            got = fmt.read_field(req.get("field_path") or "")
+            if got is not None:
+                join_before, join_after = got[0][-200:], got[1][:200]
+                field_str = fmt.field_block(got[0], got[1], redact)
+                if field_str:
+                    draft_raw = ""
+            elif (req.get("before_caret") or "").strip():
+                join_before = str(req.get("before_caret"))[-200:]
             if screen_raw.strip():
                 screen_str = screen_block(screen_raw)
             if draft_raw.strip():
@@ -1498,7 +1577,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
                 sel_str = screen_block(sel_raw)[:450]
             if clip_raw.strip() and not looks_like_password(clip_raw):
                 clip_str = screen_block(clip_raw)[:500]
-            combined = "\n".join(x for x in (title, screen_str, draft_str, sel_str, clip_str) if x)
+            combined = "\n".join(x for x in (title, screen_str, draft_str, sel_str, clip_str, field_str) if x)
             if combined:
                 screen_terms = extract_screen_terms(combined)
 
@@ -1520,7 +1599,39 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "clipboard": clip_str,
         "screen_terms": screen_terms,
         "hints": neutralize_tags(hints),
+        "style": style,
+        "style_guide": style_spec.get("guide", ""),
+        "style_shots": style_spec.get("shots", []),
+        # A style with the model off is typed from these steps alone.
+        "model": style_spec.get("model", True),
+        # Names in the window title and the field, kept capitalised after the
+        # model (local only: they never go into the request on their own).
+        "names": ",".join(fmt.names_from(window_title(title) if app_ctx else "", join_before or ""))
+        if style else "",
+        "field": field_str,
+        # PP_SMART_JOIN=0: the text is typed as it is, wherever the cursor is.
+        "join": join_before is not None and fmt._env_flag("PP_SMART_JOIN"),
+        "join_before": join_before or "",
+        "join_after": join_after,
     }
+
+
+def last_touch(text: str, heard: str, fallback: bool = False) -> str:
+    """The destination's style (PP_STYLE) and, when the field is known
+    (PP_JOIN=1), the join into it. Both are no-ops without their variables."""
+    style = os.environ.get("PP_STYLE", "")
+    join_on = os.environ.get("PP_JOIN") == "1"
+    if not style and not join_on:
+        return text
+    import shuush_format as fmt
+    if style:
+        names = [n for n in os.environ.get("PP_NAMES", "").split(",") if n]
+        text = fmt.post_llm(text, heard, style, fallback=fallback, names=names)
+    if join_on:
+        text = fmt.join(text, os.environ.get("PP_JOIN_BEFORE", ""), os.environ.get("PP_JOIN_AFTER", ""),
+                        vocab_terms(mode=os.environ.get("PP_MODE") or None,
+                                    cls=os.environ.get("PP_APP_CLASS") or None))
+    return text
 
 
 def main(argv: list[str]) -> int:
@@ -1544,7 +1655,7 @@ def main(argv: list[str]) -> int:
         out = constrain(heard, _read_stdin())
         if not output_invariants_ok(heard, out):
             return 1
-        sys.stdout.write(expand_inline(finish(out)))
+        sys.stdout.write(last_touch(expand_inline(finish(out)), heard))
     elif cmd == "constrain-check" and len(argv) == 3:
         # "-": the transcript is in PP_HEARD, kept off the command line.
         heard = os.environ.get("PP_HEARD", "") if argv[2] == "-" else argv[2]
@@ -1560,13 +1671,16 @@ def main(argv: list[str]) -> int:
         pair, block = app_fields(_read_stdin(), argv[2], argv[3])
         sys.stdout.write(pair + "\x1e" + block)
     elif cmd == "finish":
-        sys.stdout.write(expand_inline(finish(_read_stdin())))
+        text = _read_stdin()
+        sys.stdout.write(last_touch(expand_inline(finish(text)), os.environ.get("PP_HEARD", "") or text))
     elif cmd == "vocab":
         m = argv[2] if len(argv) > 2 else os.environ.get("PP_MODE", "")
         c = argv[3] if len(argv) > 3 else os.environ.get("PP_APP_CLASS", "")
         sys.stdout.write(", ".join(vocab_terms(mode=m, cls=c, min_alnum=1)))
     elif cmd == "fallback":
-        sys.stdout.write(expand_inline(fallback_clean(_read_stdin())))
+        text = _read_stdin()
+        sys.stdout.write(last_touch(expand_inline(fallback_clean(text)), os.environ.get("PP_HEARD", "") or text,
+                                    fallback=True))
     elif cmd == "screen":
         sys.stdout.write(screen_block(_read_stdin()))
     elif cmd == "terms":

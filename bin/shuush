@@ -187,11 +187,12 @@ doctor() {
   caps_json="$(python3 -I "$LIBEXEC/shuush_caps.py" 2>/dev/null || echo '{}')"
 
   if [ "$json" = 1 ]; then
-    printf '{"libexec":%s,"voxtype":%s,"delivery":%s,"capabilities":%s,"gpu":%s,"compositor":%s,"ok":%d,"warnings":%d,"checks":[%s]}\n' \
+    printf '{"libexec":%s,"voxtype":%s,"delivery":%s,"capabilities":%s,"formatting":%s,"gpu":%s,"compositor":%s,"ok":%d,"warnings":%d,"checks":[%s]}\n' \
       "$(jq -Rn --arg s "$LIBEXEC" '$s')" \
       "$(jq -Rn --arg s "$vver" '$s')" \
       "$(jq -c . <<<"$deliv_json" 2>/dev/null || echo '{}')" \
       "$(jq -c . <<<"$caps_json" 2>/dev/null || echo '{}')" \
+      "$(python3 -I "$LIBEXEC/shuush_format.py" styles --json 2>/dev/null || echo '{}')" \
       "$(jq -Rn --arg s "$gpu" '$s')" \
       "$(jq -Rn --arg s "$comp" '$s')" \
       "$ok" "$warn" "$(IFS=,; echo "${items[*]}")"
@@ -203,6 +204,8 @@ doctor() {
       "$(jq -r '(.version // "unknown") + (if .fork then ", fork" else ", stock" end)' <<<"$caps_json" 2>/dev/null)" "$r"
     python3 -I "$LIBEXEC/shuush_caps.py" list 2>/dev/null | sed 's/^/  /'
     printf '%s  off = Shuush works around it; see docs/voxtype-fork.md%s\n' "$d" "$r"
+    printf '\n%sDestination styles%s %s(chosen from the app and its window title)%s\n' "$b" "$r" "$d" "$r"
+    python3 -I "$LIBEXEC/shuush_format.py" styles 2>/dev/null | sed 's/^/  /'
   fi
 }
 

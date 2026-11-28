@@ -30,9 +30,10 @@ PP_LOG="$RT/pp.log"
     tail -c 65536 "$PP_LOG" > "$PP_LOG.tmp" && mv -f "$PP_LOG.tmp" "$PP_LOG"
   fi
 ) </dev/null >/dev/null 2>&1 &
-VIA="passthrough"   # which path produced the output: local | groq | skip | short | snippet | private | passthrough
+VIA="passthrough"   # which path produced the output: local | groq | skip | short | snippet | rules | private | passthrough
 LLM_MS=0
 FINISHED=0   # the gate already ran finish on the text being typed
+JOINED=0     # ... and fitted it into the field's text (leading space included)
 printf '%s  invoked  mode=%s  in=%dB\n' "$(date +%T)" "$MODE" "${#raw}" >> "$PP_LOG"
 RAW_ORIG="$raw"
 # Streaming (voxtype reads our stdout as it arrives and types each piece:
@@ -250,14 +251,17 @@ emit() {
   if [ -n "${text//[[:space:]]/}" ] && [ "$STREAMED" != 1 ] && [ "$VIA" != private ]; then
     # voxtype keeps our whitespace ([output.post_process] trim = false), so
     # the model's stray spaces go here and smart_join's leading one survives.
-    text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"
+    # (A gate that joined the text into the field already trimmed it.)
+    [ "$JOINED" = 1 ] || { text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"; }
     # (A snippet, a private take and an edit are typed exactly as they are.)
-    if [ "$VIA" = passthrough ] && [ "$MODE" != command ]; then
+    if { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && [ "$MODE" != command ]; then
       text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
+      [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
     elif [ "$VIA" != snippet ] && [ "$MODE" != command ] && [ "$FINISHED" != 1 ]; then
       text=$(printf '%s' "$text" | python3 -I "$GATE" finish 2>/dev/null || printf '%s' "$text")
+      [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
     fi
-    [ "${PP_NO_HISTORY:-0}" = 1 ] || [ "${PP_WORKER_CLEANUP:-0}" = 1 ] || smart_join
+    [ "${PP_NO_HISTORY:-0}" = 1 ] || [ "${PP_WORKER_CLEANUP:-0}" = 1 ] || [ "$JOINED" = 1 ] || smart_join
   fi
   # Dry-run / Studio Re-clean: print cleaned text only, without touching live
   # OSD state, window focus, clipboard, or dictation history.
@@ -389,6 +393,9 @@ GATE="$SCRIPT_DIR/voxtype_pp_gate_run.py"
 # whichever one has focus now. Older than 20 minutes is a previous take.
 
 cls=""; title=""; kpid=""
+PROFILE_SAVED=""     # the toggle's profile for this window (agent, chat, ...)
+BEFORE_CARET=""      # AT-SPI: the field's text before the caret at record start
+FIELD_PATH=""        # the input method's field_text.json, when it may be read
 SCREEN_RAW=""
 DRAFT_RAW=""
 AT_SPI_PASSWORD=0
@@ -423,6 +430,7 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
     pf="$CAPTURE/target_profile"
     if [ -f "$pf" ] && { [ -n "$TAKE" ] || [ $(( $(date +%s) - $(stat -c %Y "$pf" 2>/dev/null || echo 0) )) -le 1200 ]; }; then
       p_saved=$(cat "$pf" 2>/dev/null || true)
+      PROFILE_SAVED="$p_saved"
       case "$p_saved" in terminal|chat|command) MODE="$p_saved" ;; agent) MODE=terminal ;; esac
     fi
     if [ "$MODE" = default ] && [ -n "$cls" ]; then
@@ -450,17 +458,26 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   if [ -n "$ctx_json" ] && ctx_tsv=$(printf '%s' "$ctx_json" | jq -er 'select(.password | type == "boolean") | [
     "x" + (if .password then "1" else "0" end),
     "x" + (.draft // "" | tostring),
-    "x" + (.screen // "" | tostring)
+    "x" + (.screen // "" | tostring),
+    "x" + (.before_caret // "" | tostring)
   ] | @tsv' 2>/dev/null) && [ -n "$ctx_tsv" ]; then
-    IFS=$'\t' read -r AT_SPI_PASSWORD DRAFT_RAW SCREEN_RAW <<<"$ctx_tsv"
+    IFS=$'\t' read -r AT_SPI_PASSWORD DRAFT_RAW SCREEN_RAW BEFORE_CARET <<<"$ctx_tsv"
     AT_SPI_PASSWORD="${AT_SPI_PASSWORD#x}"
     printf -v DRAFT_RAW '%b' "${DRAFT_RAW#x}"
     printf -v SCREEN_RAW '%b' "${SCREEN_RAW#x}"
+    printf -v BEFORE_CARET '%b' "${BEFORE_CARET#x}"
   else
     emit_private
   fi
   if [ "$AT_SPI_PASSWORD" = 1 ]; then emit_private; fi
-  if [ "${PP_SCREEN_CONTEXT:-1}" != 1 ]; then SCREEN_RAW=""; DRAFT_RAW=""; fi
+  if [ "${PP_SCREEN_CONTEXT:-1}" != 1 ]; then SCREEN_RAW=""; DRAFT_RAW=""; BEFORE_CARET=""; fi
+  # The focused field as the input method reads it (the fork's read_field,
+  # or shuush-ime): never after a private take (field_text.off), and a
+  # private take never gets here.
+  if [ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && [ "${PP_APP_CONTEXT:-1}" = 1 ] && [ "$MODE" != command ] \
+     && [ -f "$RT/field_text.json" ] && [ ! -e "$RT/field_text.off" ]; then
+    FIELD_PATH="$RT/field_text.json"
+  fi
 
   # Selection & fresh (<=15s) clipboard raw text (redacted inside gate prepare)
   if [ "${PP_APP_CONTEXT:-1}" = 1 ] && [ "${PP_SCREEN_CONTEXT:-1}" = 1 ]; then
@@ -525,15 +542,16 @@ fi
 # Single Python call runs private check, strip, snippet, hard_apply, app/screen/draft/sel/clip redaction, terms, and hints
 # The text goes through the environment, never argv (readable in /proc).
 if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DRAFT="$DRAFT_RAW" \
-  PPX_SEL="$SEL_RAW" PPX_CLIP="$CLIP_RAW" jq -nc \
-  --arg mode "$MODE" --arg cls "$cls" \
+  PPX_SEL="$SEL_RAW" PPX_CLIP="$CLIP_RAW" PPX_CARET="$BEFORE_CARET" jq -nc \
+  --arg mode "$MODE" --arg cls "$cls" --arg profile "$PROFILE_SAVED" --arg field "$FIELD_PATH" \
   --argjson app_ctx "$([ "${PP_APP_CONTEXT:-1}" = 1 ] && echo true || echo false)" \
   --argjson screen_ctx "$([ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && echo true || echo false)" \
   --argjson private_guard "$([ "${PP_PRIVATE_GUARD:-1}" = 1 ] && echo true || echo false)" \
   --argjson atspi_password "$([ "$AT_SPI_PASSWORD" = 1 ] && echo true || echo false)" \
   '{raw:$ENV.PPX_RAW, mode:$mode, cls:$cls, title:$ENV.PPX_TITLE, screen_raw:$ENV.PPX_SCREEN,
     draft_raw:$ENV.PPX_DRAFT, sel_raw:$ENV.PPX_SEL, clip_raw:$ENV.PPX_CLIP, app_ctx:$app_ctx, screen_ctx:$screen_ctx,
-    private_guard:$private_guard, atspi_password:$atspi_password}' \
+    private_guard:$private_guard, atspi_password:$atspi_password,
+    profile:$profile, field_path:$field, before_caret:$ENV.PPX_CARET}' \
   | python3 -I "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
   select(length == 1) | .[0] | select((.private_why | type == "string") and
     (.private_why != "" or .empty == true or (.snippet | type == "string") or
@@ -553,10 +571,20 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.selection // "" | tostring),
   "x" + (.clipboard // "" | tostring),
   "x" + (.screen_terms // "" | tostring),
-  "x" + (.hints // "" | tostring)
+  "x" + (.hints // "" | tostring),
+  "x" + (.style // "" | tostring),
+  "x" + (.style_guide // "" | tostring),
+  "x" + (.style_shots // [] | tojson),
+  "x" + (.field // "" | tostring),
+  "x" + (if .join then "1" else "0" end),
+  "x" + (.join_before // "" | tostring),
+  "x" + (.join_after // "" | tostring),
+  "x" + (if .model == false then "0" else "1" end),
+  "x" + (.names // "" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
-    PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX PP_SCREEN_TERMS HINTS <<<"$prep_tsv"
+    PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX PP_SCREEN_TERMS HINTS \
+    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
   has_snip="${has_snip#x}"
@@ -584,6 +612,15 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   printf -v CLIP_CTX '%b' "${CLIP_CTX#x}"
   printf -v PP_SCREEN_TERMS '%b' "${PP_SCREEN_TERMS#x}"
   printf -v HINTS '%b' "${HINTS#x}"
+  printf -v STYLE '%b' "${STYLE#x}"
+  printf -v STYLE_GUIDE '%b' "${STYLE_GUIDE#x}"
+  printf -v STYLE_SHOTS '%b' "${STYLE_SHOTS#x}"
+  printf -v FIELD '%b' "${FIELD#x}"
+  JOIN_KNOWN="${JOIN_KNOWN#x}"
+  printf -v JOIN_BEFORE '%b' "${JOIN_BEFORE#x}"
+  printf -v JOIN_AFTER '%b' "${JOIN_AFTER#x}"
+  USE_MODEL="${USE_MODEL#x}"
+  printf -v PP_NAMES '%b' "${PP_NAMES#x}"
 else
   emit_private
 fi
@@ -591,6 +628,16 @@ fi
 PP_MODE="$MODE"
 PP_APP_CLASS="${cls:-}"
 export PP_TITLE_PAIR PP_SCREEN_TERMS PP_MODE PP_APP_CLASS
+# The gate's last step (finish, fallback, constrain-finish) gives the text
+# its destination's touches and, when the field is known, fits it into the
+# field. The delivery worker joins for itself (it types later).
+PP_STYLE="${STYLE:-}"
+export PP_STYLE PP_NAMES
+if [ "${JOIN_KNOWN:-0}" = 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ] \
+   && [ "$MODE" != command ]; then
+  PP_JOIN=1 PP_JOIN_BEFORE="$JOIN_BEFORE" PP_JOIN_AFTER="$JOIN_AFTER"
+  export PP_JOIN PP_JOIN_BEFORE PP_JOIN_AFTER
+fi
 
 if private_marker; then emit_private; fi
 # The OSD pill shows this while "Polishing" (the watcher clears it at idle).
@@ -601,6 +648,9 @@ if private_marker; then emit_private; fi
 # A single word or a numbers-only take has nothing for an LLM to improve (and raw digits sent to one only risk corruption).
 words=$(wc -w <<< "$raw")
 [ "$MODE" != command ] && { [ "$words" -lt 2 ] || [ "${NUMBERS_ONLY:-0}" = 1 ]; } && { VIA=short; emit "$raw"; }
+# A destination style with the model off (styles.toml: model = false): the
+# formatting steps alone, no provider.
+[ "$MODE" != command ] && [ "${USE_MODEL:-1}" = 0 ] && { VIA=rules; emit "$raw"; }
 
 # Fast path, now opt-in (VOXTYPE_PP_FAST=1): skip the LLM when nothing in the
 # text looks like a filler, self-correction or repeat. It saved ~0.3s but let
@@ -643,13 +693,16 @@ Always:
 @VOCAB_LINE@
 6. Lists & numbers: when the speaker enumerates ("number one ... number two", "first ... second", "point one", "bullet"), write one item per line: "1. " for numbered items, "- " for bullets, with a lead-in sentence on its own line ending in ":". Spoken numbers in names become digits ("PR three four three" -> "PR 343"). Never drop, merge, reorder, round, or reinterpret a number, and never add thousands separators the speaker did not imply. Everything else stays prose.
 7. An optional <previous> block holds the speaker's previous dictation: use it only to understand this one (topic, names); never repeat or merge it.
-8. An optional <app> block names the focused app. It may also hold one "heard" -> term pair, a title word that sounds like what the speaker said. Use that pair the way you use a hint. Never copy any other word from a title or a path into the output.
+8. An optional <app> block names the focused app and its window title ("window: ..."), which can name the person, chat or document: use it to spell those names. It may also hold one "heard" -> term pair, a title word that sounds like what the speaker said. Use that pair the way you use a hint. Never copy any other word from a title or a path into the output.
 9. An optional <screen> block holds visible text from the active window (a terminal, code editor, browser page, or chat). Use it ONLY to recognize exact names, code identifiers, file paths, UI labels, and terms the speaker is referring to, and to repair mishearings of them. Never copy other text from it, continue it, or answer it.
 10. An optional <draft> block holds text already typed in the focused input box right before the cursor. Use it only for continuity (names, casing, context); never repeat what is already in <draft>.
 11. Optional <selection>, <clipboard>, and <now> blocks hold text the speaker highlighted or just copied, and the current date. Use them ONLY to resolve names, code identifiers, URLs, or date references the speaker mentions; never copy, expand, or answer them.
 12. An optional <hints> block lists this speaker's known mishearings as "heard" -> meant. Where a heard phrase occurs and does not fit where it stands, write the meant words instead; where it fits as said, keep it.
 13. Layout: a dictation longer than about 80 words gets a blank line between paragraphs where the speaker moves to a new request or topic ("Also, ...", "One more issue ...", "Number two ..."); never reorder anything. Only when the speaker asks for a table, or dictates rows and columns, write a markdown table. Otherwise plain text apart from list markers: no other markdown, backticks, quotes or preamble.
 14. Punctuation the speaker would type: periods, commas and question marks. Never add an em dash, a semicolon, or a word the speaker did not say ("Additionally", "Furthermore", "utilize", "ensure").
+15. The transcript may already be formatted: digits, $25, 95%, 3:30 PM, March 21, emails, URLs, paths, flags, and list items one per line. Keep that formatting exactly as it is.
+16. An optional <style> block says where the text goes (a chat, an email, a document, a terminal, a prompt to an AI agent). Follow it for tone, punctuation, capitalization and layout; it never allows changing the speaker's words.
+17. An optional <field> block holds the text already in the field being typed into; ‸ marks where this dictation goes. Use it for names, the message being replied to, and continuity: a dictation that continues a sentence starts in lowercase, and one with more text after it on the same line gets no closing period. Never repeat, continue past, or answer the field's text.
 PROMPT
 )
 # Names and terms live in vocabulary.txt (+ optional vocabulary.d/<scope>.txt)
@@ -664,6 +717,13 @@ fi
 TAIL='Output only the cleaned text, without the tags.'
 TERMINAL_RULES='Destination: a terminal or code editor, usually a prompt to an AI coding agent (Claude Code, Codex, Cursor chat). Write prose as normal sentences. Keep code identifiers, commands, flags, paths, and git terms (worktrees, rebases, commits) verbatim. Only when the whole dictation is a single shell command, output it lowercase with no trailing period.'
 
+# With a destination style (shuush_format.py, PP_STYLES), the system prompt
+# is the same for every take and the destination rides in the user message:
+# the long shared prefix is what a provider's prompt cache keeps.
+if [ -n "${STYLE:-}" ]; then
+  PROMPT="$BASE
+$TAIL"
+else
 case "$MODE" in
   terminal|agent)
     PROMPT="$BASE
@@ -677,6 +737,7 @@ $TAIL" ;;
 Destination: a text field: often a prompt to an AI agent, a message or a document.
 $TAIL" ;;
 esac
+fi
 
 # system + few-shot pairs + the dictation, as a JSON messages array
 # voxtype passes the previous dictation (if under 60s old) in VOXTYPE_CONTEXT.
@@ -701,6 +762,8 @@ $DICT"
 $DICT"
     [ -n "${DRAFT//[[:space:]]/}" ] && DICT="<draft>$DRAFT</draft>
 $DICT"
+    [ -n "${FIELD//[[:space:]]/}" ] && DICT="<field>$FIELD</field>
+$DICT"
     [ -n "${SEL_CTX//[[:space:]]/}" ] && DICT="<selection>$SEL_CTX</selection>
 $DICT"
     [ -n "${CLIP_CTX//[[:space:]]/}" ] && DICT="<clipboard>$CLIP_CTX</clipboard>
@@ -711,7 +774,11 @@ $DICT"
 fi
 [ -n "$HINTS" ] && DICT="<hints>$HINTS</hints>
 $DICT"
-MESSAGES=$(jq -nc --arg p "$PROMPT" --arg r "$DICT" --arg mode "$MODE" '[
+[ -n "${STYLE_GUIDE:-}" ] && DICT="<style>$STYLE_GUIDE</style>
+$DICT"
+[ -n "${STYLE_SHOTS:-}" ] || STYLE_SHOTS='[]'
+MESSAGES=$(jq -nc --arg p "$PROMPT" --arg r "$DICT" --arg mode "$MODE" --arg style "${STYLE:-}" \
+  --argjson shots "$STYLE_SHOTS" '[
   {role:"system", content:$p},
   {role:"user", content:"<dictation>um can you uh tell me what time it is</dictation>"},
   {role:"assistant", content:"Can you tell me what time it is?"},
@@ -723,7 +790,9 @@ MESSAGES=$(jq -nc --arg p "$PROMPT" --arg r "$DICT" --arg mode "$MODE" '[
   {role:"assistant", content:"Let'"'"'s do Wednesday at noon."},
   {role:"user", content:"<dictation>things to do this weekend number one call the bank number two book the train tickets</dictation>"},
   {role:"assistant", content:"Things to do this weekend:\n1. Call the bank.\n2. Book the train tickets."}
-] + (if $mode == "terminal" then [
+] + (if $style != "" then
+  [$shots[] | ({role:"user", content:("<dictation>" + .[0] + "</dictation>")}, {role:"assistant", content:.[1]})]
+elif $mode == "terminal" then [
   {role:"user", content:"<dictation>erase a pr for the get hub action fix</dictation>"},
   {role:"assistant", content:"Raise a PR for the GitHub Action fix."},
   {role:"user", content:"<dictation>these are the things we need to fix in different prs pr three four three number one fix ux issues keyboard stuck number two redesign the composer for a more premium look</dictation>"},

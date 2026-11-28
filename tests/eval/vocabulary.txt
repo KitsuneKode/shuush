@@ -1,0 +1,28 @@
+# The eval's vocabulary: public names only, so a run does not depend on
+# what the owner's own vocabulary.txt learned since.
+Hyprland
+Waybar
+Quickshell
+voxtype
+Parakeet
+Omarchy
+Ghostty
+kittymux
+kuwai
+PipeWire
+Wayland
+AT-SPI
+systemd
+Wispr Flow
+GitHub
+PR
+CI
+T3 Code
+Groq
+Claude Code
+Codex
+Next.js
+Shuush
+OpenRouter
+TypeScript
+shadcn

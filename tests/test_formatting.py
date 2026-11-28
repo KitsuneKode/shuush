@@ -1,0 +1,503 @@
+"""Formatting around the cleanup model: self-corrections, spoken
+punctuation, entities, numbers, lists, destination styles, the field."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "libexec"))
+sys.path.insert(0, str(ROOT / "tests/eval"))
+
+import shuush_format as fmt  # noqa: E402
+import voxtype_pp_gate as gate  # noqa: E402
+
+
+# ── Self-corrections ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("heard,want", [
+    ("Let's book a meeting at 4. No, actually let's do it at 3.30", "Let's book a meeting at 3:30"),
+    ("Let's get the cow no actually let's get the dog out", "Let's get the dog out"),
+    ("send the invoice on friday no wait monday morning", "send the invoice on Monday morning"),
+    ("the deadline is the fifteenth sorry the sixteenth of march", "the deadline is the 16th of March"),
+    ("assign the ticket to rahul sorry priya not rahul", "assign the ticket to priya"),
+    ("push it to the staging branch scratch that push it to main", "Push it to main"),
+    ("we should use postgres I mean sqlite for the local cache", "we should use sqlite for the local cache"),
+    ("set the timeout to five seconds no make it ten seconds", "set the timeout to 10 seconds"),
+    ("the meeting is in room four oh two wait no four oh three", "the meeting is in room 403"),
+    ("I don't want the blue one no wait I want the green one", "I want the green one"),
+    ("rename it to load config actually no call it read config", "rename it to read config"),
+    ("What is the reason that T3 code or voxtype oh no I mean T3 code or browsers like Zen are slow",
+     "What is the reason that T3 code or browsers like Zen are slow"),
+    ("it is not blue no wait green", "it is not green"),
+    ("Fix the header. Fix the footer. Scratch that", "Fix the header."),
+])
+def test_self_corrections_keep_the_final_version(heard, want):
+    assert fmt.pre_llm(heard) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "I mean it when I say the onboarding flow needs work",
+    "sorry for the late reply I was traveling all week",
+    "I'm sorry, I can't make it today",
+    "it's fine, I mean, we could ship it",
+    "Is it actually no longer supported",
+    "Can you actually check if the build passes on CI",
+    "we should make that faster",
+    "the correction is applied on save",
+    "No wait, that is wrong",
+    "send it to John not Jane",
+])
+def test_words_that_only_look_like_corrections_stay(heard):
+    assert fmt.backtrack(heard) == heard
+
+
+def test_a_correction_never_reaches_past_its_sentence():
+    heard = "We shipped the parser yesterday. The docs are late. Use the blue theme no wait the dark theme"
+    out = fmt.backtrack(heard)
+    assert out == "We shipped the parser yesterday. The docs are late. Use the dark theme"
+
+
+# ── Spoken punctuation ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("heard,want", [
+    ("hey john comma how are you question mark", "Hey john, how are you?"),
+    ("first line new line second line", "First line\nSecond line"),
+    ("the intro is done new paragraph now the details", "The intro is done\n\nNow the details"),
+    ("that's amazing exclamation mark", "That's amazing!"),
+    ("the options are red comma green comma and blue period", "The options are red, green, and blue."),
+    ("Hey John, comma, how are you", "Hey John, how are you"),
+])
+def test_spoken_punctuation_becomes_marks(heard, want):
+    assert fmt.spoken_punctuation(heard) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "add a comma after the greeting",
+    "the trial period ends next week",
+    "use a comma separated list",
+    "put each item on a new line",
+    "I need a new line of credit",
+    "is there a question mark at the end",
+    "the colon is part of the large intestine",
+    "the grace period is over and we start again",
+])
+def test_punctuation_words_used_as_words_stay(heard):
+    assert fmt.spoken_punctuation(heard) == heard
+
+
+# ── Emails, URLs, paths, flags ───────────────────────────────────────────
+
+@pytest.mark.parametrize("heard,want", [
+    ("send it to john dot smith at gmail dot com", "send it to john.smith@gmail.com"),
+    ("you can reach the team at dev at example dot org", "you can reach the team at dev@example.org"),
+    ("the docs are at shuush dot kitsunekode dot in slash docs", "the docs are at shuush.kitsunekode.in/docs"),
+    ("open github dot com slash kitsunekode slash shuush", "open github.com/kitsunekode/shuush"),
+    ("go to https colon slash slash example dot com slash pricing", "go to https://example.com/pricing"),
+    ("edit tilde slash dot config slash voxtype slash config dot toml", "edit ~/.config/voxtype/config.toml"),
+    ("check libexec slash voxtype underscore pp underscore gate dot py", "check libexec/voxtype_pp_gate.py"),
+    ("the scripts live in package dot json", "the scripts live in package.json"),
+    ("the setting is PP underscore screen underscore context", "the setting is PP_SCREEN_CONTEXT"),
+    ("run git checkout dash b feat slash formatting", "run git checkout -b feat/formatting"),
+    ("docker compose up dash d", "docker compose up -d"),
+    ("ls dash la", "ls -la"),
+    ("run it with dash dash verbose", "run it with --verbose"),
+    ("cd tilde slash projects slash shuush", "cd ~/projects/shuush"),
+])
+def test_spoken_entities_are_written_out(heard, want):
+    assert fmt.entities(heard) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "meet me at noon",
+    "look at the dot product",
+    "add a dash of salt",
+    "the docs are at the usual place",
+    "connect the dots slash lines later",
+])
+def test_ordinary_words_are_not_entities(heard):
+    out = fmt.entities(heard)
+    assert "@" not in out and ".product" not in out and "-of" not in out
+
+
+# ── Numbers ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("heard,want", [
+    ("it costs twenty five dollars a month", "it costs $25 a month"),
+    ("we're at ninety five percent coverage", "we're at 95% coverage"),
+    ("the file is about three hundred megabytes", "the file is about 300 MB"),
+    ("call me at five thirty pm", "call me at 5:30 PM"),
+    ("the standup is at nine am", "the standup is at 9 AM"),
+    ("let's meet at five thirty", "let's meet at 5:30"),
+    ("the release is on march twenty first", "the release is on March 21"),
+    ("the meeting is on the third of december at four pm", "the meeting is on the 3rd of December at 4 PM"),
+    ("it was the twenty third attempt", "it was the 23rd attempt"),
+    ("set the timeout to one point five seconds", "set the timeout to 1.5 seconds"),
+    ("upgrade node to version twenty two", "upgrade node to version 22"),
+    ("use Opus five five for the review", "use Opus 5.5 for the review"),
+    ("the price went up by fifteen rupees", "the price went up by ₹15"),
+    ("it costs ten dollars and fifty cents", "it costs $10.50"),
+    ("she came second out of twelve", "she came second out of 12"),
+    ("we need two thousand five hundred requests", "we need 2500 requests"),
+    ("about forty thousand users", "about 40,000 users"),
+    ("open PR three four three", "open PR 343"),
+    ("the release slipped to next march", "the release slipped to next March"),
+    ("see you on friday", "see you on Friday"),
+])
+def test_numbers_are_written_as_typed(heard, want):
+    assert fmt.numbers(heard) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "I have three things to say",
+    "one of them is broken",
+    "it runs twenty four seven",
+    "a hundred times better",
+    "it's two fifty",
+    "we march on",
+    "may I ask a question",
+    "give me a second",
+    "I spent three hours on it",
+])
+def test_numbers_that_read_as_words_stay(heard):
+    assert fmt.numbers(heard) == heard
+
+
+# ── Lists ────────────────────────────────────────────────────────────────
+
+def test_numbered_list_with_a_lead_in():
+    heard = "for tomorrow I want to cover three things number one the budget number two hiring number three the launch"
+    assert fmt.lists(heard) == ("for tomorrow I want to cover three things:\n1. The budget\n2. Hiring\n"
+                                "3. The launch")
+
+
+def test_ordinal_and_bullet_lists():
+    assert fmt.lists("things to pack first the charger second the passport") == \
+        "things to pack:\n1. The charger\n2. The passport"
+    assert fmt.lists("bullet point fix the login bug bullet point update the docs") == \
+        "- Fix the login bug\n- Update the docs"
+    assert fmt.lists("two things one the pill flickers and two the history doesn't save") == \
+        "two things:\n1. The pill flickers\n2. The history doesn't save"
+
+
+@pytest.mark.parametrize("heard", [
+    "first I need to fix the build and then we can talk about the release",
+    "first sentence arrives now second sentence follows quickly third sentence finishes",
+    "she came second in the first round",
+    "one more thing two people asked about it",
+])
+def test_prose_with_ordinals_is_not_a_list(heard):
+    assert fmt.lists(heard) == heard
+
+
+def test_the_gate_accepts_the_spoken_ordinal_back_over_its_digit():
+    assert gate.replace_ok(["1"], ["first"], [])
+
+
+# ── Destination styles ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("cls,title,mode,want", [
+    ("ZapZap", "ZapZap", "chat", "chat"),
+    ("zen", "Ishaan Verma - WhatsApp — Zen Browser", "default", "chat"),
+    ("zen", "Inbox - Gmail — Zen Browser", "default", "email"),
+    ("thunderbird", "Write: Re: invoice", "default", "email"),
+    ("zen", "Q3 planning - Google Docs — Zen Browser", "default", "docs"),
+    ("zen", "New chat - Claude — Zen Browser", "default", "agent"),
+    ("kitty", "✳ Claude Code", "terminal", "agent"),
+    ("kitty", "~/Projects/shuush", "terminal", "code"),
+    ("com.t3tools.t3code", "T3 Code", "agent", "agent"),
+    ("code", "main.py - shuush", "terminal", "code"),
+    ("", "", "default", "default"),
+])
+def test_resolve_style(cls, title, mode, want):
+    assert fmt.resolve_style(cls, title, mode, cfg={}) == want
+
+
+def test_styles_toml_adds_apps_sites_and_overrides(tmp_path):
+    toml = tmp_path / "styles.toml"
+    toml.write_text('[chat]\nsites = ["mattermost"]\nguide = "Short and lowercase."\n'
+                    'shots = [["ok cool", "ok cool"]]\n\n[email]\napps = ["mymail"]\n', encoding="utf-8")
+    cfg = fmt.load_style_config(toml)
+    assert fmt.resolve_style("firefox", "Town Square | Mattermost", "default", cfg) == "chat"
+    assert fmt.resolve_style("mymail", "", "default", cfg) == "email"
+    spec = fmt.style_spec("chat", cfg)
+    assert spec["guide"] == "Short and lowercase." and spec["shots"] == [["ok cool", "ok cool"]]
+    assert any(r["style"] == "chat" and r["custom"] for r in fmt.styles_table(cfg))
+    assert fmt.resolve_style("x", "", "default", {"chat": {"apps": ["(unclosed"]}}) == "default"
+    (tmp_path / "broken.toml").write_text("[chat\nguide=", encoding="utf-8")
+    assert fmt.load_style_config(tmp_path / "broken.toml") == {}
+
+
+def test_every_style_has_a_guide_and_short_examples():
+    for name, spec in fmt.STYLES.items():
+        assert spec["guide"].strip(), name
+        assert len(spec["shots"]) <= 3, name
+        assert all(len(s) == 2 for s in spec["shots"]), name
+
+
+@pytest.mark.parametrize("style,text,want", [
+    ("chat", "Yeah that works for me, see you at 8.", "Yeah that works for me, see you at 8"),
+    ("chat", "Are you coming?", "Are you coming?"),
+    ("code", "Git status.", "git status"),
+    ("code", "Docker compose up -d", "docker compose up -d"),
+    ("code", "Git is broken again.", "Git is broken again."),
+    ("code", "Find the bug and fix it.", "Find the bug and fix it."),
+    ("email", "Hey team, just a quick update. Thanks, Alex.",
+     "Hey team,\n\nJust a quick update.\n\nThanks,\nAlex"),
+    ("email", "Let me know if that works, thanks again.", "Let me know if that works, thanks again."),
+])
+def test_post_llm_destination_touches(style, text, want):
+    assert fmt.post_llm(text, text, style, cfg={}) == want
+
+
+def test_fallback_ends_sentences_except_in_chat_and_terminal():
+    assert fmt.finalize_fallback("Can you check why the build is failing", "agent") == \
+        "Can you check why the build is failing?"
+    assert fmt.finalize_fallback("We decided to postpone the launch", "docs") == "We decided to postpone the launch."
+    assert fmt.finalize_fallback("see you at 8", "chat") == "see you at 8"
+    assert fmt.finalize_fallback("git status now", "code") == "git status now"
+
+
+def test_entities_keep_their_spelling_through_the_model_and_the_vocabulary():
+    heard = "open github.com/kitsunekode/shuush"
+    assert fmt.restore_entities("Open GitHub.com/kitsunekode/Shuush.", heard) == "Open github.com/kitsunekode/shuush."
+    assert gate.finish("see github.com/kitsunekode and github", ["GitHub"]) == "see github.com/kitsunekode and GitHub"
+
+
+# ── The field ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,before,after,want", [
+    ("And it still crashes.", "I tried restarting the service ", "", "and it still crashes."),
+    ("But the tests are flaky.", "The build passed", "", " but the tests are flaky."),
+    ("let's sync tomorrow.", "Thanks for the update.", "", " Let's sync tomorrow."),
+    ("The deploy logs.", "Can you also check", " before Friday?", " the deploy logs"),
+    ("Kubernetes experts about this.", "We should ask ", "", "Kubernetes experts about this."),
+    ("thanks for the review.", "Hi Anirudh,\n\n", "", "Thanks for the review."),
+    ("Hiring plan delayed to March.", "Notes:\n- budget approved\n- ", "", "hiring plan delayed to March"),
+    ("I think so.", "Well", "", " I think so."),
+    ("First words.", "", "", "First words."),
+])
+def test_join_fits_the_text_into_the_field(text, before, after, want):
+    assert fmt.join(text, before, after) == want
+
+
+def test_read_field_refuses_old_big_or_odd_files(tmp_path):
+    f = tmp_path / "field_text.json"
+    f.write_text(json.dumps({"before": "Hello there", "after": "!"}))
+    assert fmt.read_field(str(f)) == ("Hello there", "!")
+    old = time.time() - 3600
+    os.utime(f, (old, old))
+    assert fmt.read_field(str(f)) is None
+    f.write_text("[1, 2]")
+    assert fmt.read_field(str(f)) is None
+    assert fmt.read_field(str(tmp_path / "missing.json")) is None
+
+
+def _prep(tmp_path, field: dict | None, **extra) -> dict:
+    req = {"raw": "anirud can you check the second commit", "mode": "chat", "cls": "zen",
+           "title": "Review - Slack", "app_ctx": True, "screen_ctx": True}
+    if field is not None:
+        p = tmp_path / "field_text.json"
+        p.write_text(json.dumps(field))
+        req["field_path"] = str(p)
+    req.update(extra)
+    return gate.prepare_payload(req, clipboard_reader=lambda: None)
+
+
+def test_prepare_sends_the_field_bounded_and_redacted(tmp_path):
+    secret = "sk-" + "a" * 30
+    got = _prep(tmp_path, {"before": "x " * 600 + f"token {secret} Thanks @Anirudh\n", "after": "more " * 100})
+    assert "‸" in got["field"] and "Anirudh" in got["field"]
+    assert secret not in got["field"] and len(got["field"]) < 900
+    assert got["join"] is True and got["join_before"].endswith("Anirudh\n")
+    assert got["style"] == "chat" and got["style_guide"].startswith("A chat message")
+    assert "window: Review - Slack" in got["app"]
+
+
+def test_private_takes_never_read_the_field(tmp_path):
+    got = _prep(tmp_path, {"before": "hunter2", "after": ""}, atspi_password=True)
+    assert set(got) == {"private_why"}
+    got = _prep(tmp_path, {"before": "hunter2", "after": ""}, cls="org.keepassxc.KeePassXC")
+    assert set(got) == {"private_why"}
+
+
+def test_no_screen_context_means_no_field(tmp_path):
+    got = _prep(tmp_path, {"before": "Thanks @Anirudh", "after": ""}, screen_ctx=False)
+    assert got["field"] == "" and got["join"] is False
+    got = _prep(tmp_path, {"before": "Thanks @Anirudh", "after": ""}, app_ctx=False)
+    assert got["field"] == "" and "window:" not in got["app"]
+
+
+def test_window_title_loses_addresses_numbers_and_home():
+    t = gate.window_title(f"Inbox (3) - me@example.com - call +91 98765 43210 - {Path.home()}/notes")
+    assert "me@example.com" not in t and "98765" not in t and str(Path.home()) not in t
+    assert "Inbox" in t
+
+
+def test_formatting_and_styles_can_be_turned_off(tmp_path):
+    got = _prep(tmp_path, None, raw="it costs twenty five dollars", format=False, styles=False)
+    assert got["hard"] == "it costs twenty five dollars" and got["style"] == ""
+
+
+# ── Cost ─────────────────────────────────────────────────────────────────
+
+def test_the_pre_model_pass_is_cheap():
+    takes = [
+        "so um we need to fix the login bug and also the signup page is broken okay no wait the settings page",
+        "send it to john dot smith at gmail dot com by five thirty pm on march twenty first",
+        "the steps are one install the package two run shuush wire three restart voxtype",
+        "Can you actually audit the project to find out what's missing here and also how can we improve " * 3,
+    ]
+    fmt.pre_llm("warm up")
+    t0 = time.perf_counter()
+    for _ in range(50):
+        for t in takes:
+            fmt.pre_llm(t)
+    per_take_ms = (time.perf_counter() - t0) * 1000 / (50 * len(takes))
+    assert per_take_ms < 5, per_take_ms
+
+
+# ── The evaluation's scorer ──────────────────────────────────────────────
+
+def test_eval_checks_and_summary():
+    import shuush_eval as ev
+    cases = ev.load_cases(ROOT / "tests/eval/cases.example.jsonl")
+    assert len(cases) >= 5 and len({c["cat"] for c in cases}) >= 4
+    c = {"id": "x", "cat": "numbers", "raw": "", "expect": "It costs $25.", "must": ["$25", "re:^It"],
+         "must_not": ["twenty"]}
+    assert ev.check(c, "It costs $25.")["pass"] and ev.check(c, "It costs $25.")["exact"]
+    bad = ev.check(c, "it costs twenty five dollars")
+    assert not bad["pass"] and bad["missing"] == ["$25", "re:^It"] and bad["present"] == ["twenty"]
+    s = ev.summary([{"cat": "numbers", **ev.check(c, "It costs $25.")}, {"cat": "lists", **bad}])
+    assert s["ALL"]["pass"] == 1 and s["numbers"]["pass"] == 1 and s["lists"]["pass"] == 0
+
+
+def test_eval_runs_the_real_pipeline_offline_on_the_example_cases(tmp_path):
+    out = tmp_path / "res.jsonl"
+    import subprocess
+    p = subprocess.run([sys.executable, str(ROOT / "tests/eval/shuush_eval.py"), "run", "--cases",
+                        str(ROOT / "tests/eval/cases.example.jsonl"), "--out", str(out)],
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert rows and all(r["via"] in ("passthrough", "short") for r in rows)
+    assert sum(r["pass"] for r in rows) >= len(rows) - 1
+
+
+def _daemon_run(tmp_path, raw: str, field: dict | None, env_lines: str = "", styles: str = "") -> str:
+    """voxtype-postprocess.sh as the daemon runs it, with no provider."""
+    import subprocess
+    shim = tmp_path / "shim"
+    shim.mkdir(parents=True)
+    for c in ("wl-paste", "wl-copy", "hyprctl", "niri", "swaymsg", "notify-send", "kitten"):
+        (shim / c).write_text("#!/bin/sh\nexit 1\n")
+        (shim / c).chmod(0o755)
+    conf = tmp_path / "config/voxtype"
+    conf.mkdir(parents=True)
+    (conf / "postprocess.env").write_text('PP_ORDER="offline"\nPP_KEEP_ON_CLIPBOARD=0\n' + env_lines)
+    if styles:
+        (conf / "styles.toml").write_text(styles)
+    rt = tmp_path / "rt/voxtype"
+    rt.mkdir(parents=True)
+    (rt / "take_screen_ctx.json").write_text('{"password": false, "draft": "", "screen": ""}')
+    if field is not None:
+        (rt / "field_text.json").write_text(json.dumps(field))
+    env = {"PATH": f"{shim}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config"),
+           "XDG_RUNTIME_DIR": str(tmp_path / "rt"), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "SHUUSH_VOXTYPE_BIN": str(ROOT / "tests/fixtures/fake-voxtype")}
+    p = subprocess.run(["bash", str(ROOT / "libexec/voxtype-postprocess.sh")], input=raw, text=True,
+                       capture_output=True, env=env, timeout=30)
+    return p.stdout
+
+
+def test_the_daemon_path_formats_and_joins_into_the_field(tmp_path):
+    out = _daemon_run(tmp_path, "But the tests cost twenty five dollars", {"before": "The build passed", "after": ""})
+    assert out == " but the tests cost $25."
+    assert _daemon_run(tmp_path / "b", "the deploy logs", {"before": "Check", "after": " before Friday?"}) == \
+        " the deploy logs"
+
+
+def test_switches_turn_formatting_and_the_join_off(tmp_path):
+    (tmp_path / "a").mkdir()
+    out = _daemon_run(tmp_path / "a", "it costs twenty five dollars", None, "PP_FORMAT=0\n")
+    assert "twenty five dollars" in out
+    (tmp_path / "b").mkdir()
+    out = _daemon_run(tmp_path / "b", "But it works", {"before": "The build passed", "after": ""}, "PP_SMART_JOIN=0\n")
+    assert out == "But it works."
+
+
+def test_doctor_lists_the_styles():
+    import subprocess
+    p = subprocess.run([sys.executable, "-I", str(ROOT / "libexec/shuush_format.py"), "styles", "--json"],
+                       capture_output=True, text=True, timeout=20)
+    doc = json.loads(p.stdout)
+    assert {r["style"] for r in doc["styles"]} >= {"chat", "email", "docs", "code", "agent", "default"}
+
+
+def test_a_style_can_list_its_steps_replace_words_and_turn_the_model_off(tmp_path):
+    styles = ('[default]\nmodel = false\nsteps = ["fillers", "numbers"]\n'
+              'replacements = { "shoosh" = "Shuush" }\n')
+    # PP_ORDER names a provider that would answer if asked: model = false never asks.
+    out = _daemon_run(tmp_path, "um shoosh costs twenty five dollars no wait thirty dollars", None,
+                      'PP_ORDER="groq"\n', styles)
+    assert out == "Shuush costs $25 no wait $30."
+    assert (tmp_path / "rt/voxtype/pp_result").read_text().split()[1] == "rules"
+
+
+def test_fillers_quotes_and_polish():
+    assert fmt.fillers("um so uh we need, erm, to fix it") == "so we need to fix it"
+    assert fmt.fillers("uh-huh, the umbrella and hummus") == "uh-huh, the umbrella and hummus"
+    assert fmt.spoken_quotes("he said quote ship it unquote and left") == 'he said "ship it" and left'
+    assert fmt.spoken_quotes("open quote hello close quote she wrote") == '"hello" she wrote'
+    assert fmt.spoken_quotes("send me a quote for the job") == "send me a quote for the job"
+    assert fmt.polish("i think so . what do i do ? ok") == "I think so. What do I do? Ok"
+    assert fmt.polish("see github.com/x and ~/.config/i.txt. then i'm done") == \
+        "See github.com/x and ~/.config/i.txt. Then I'm done"
+    assert fmt.post_llm("i'm in.", "i'm in", "chat", cfg={}) == "i'm in"
+    assert fmt.post_llm("i'm in", "i'm in", "docs", cfg={}) == "I'm in"
+
+
+def test_the_judge_asks_once_and_reads_a_grade(monkeypatch):
+    import http.server
+    import threading
+    import shuush_eval as ev
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"content": "4"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("PP_JUDGE_URL", f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions")
+    case = {"raw": "it costs twenty five dollars", "expect": "It costs $25.", "mode": "default", "app": {}}
+    assert ev.judge_one(case, "It costs $25") == 4
+    srv.shutdown()
+    assert len(seen) == 1 and "IDEAL: It costs $25." in seen[0]["messages"][1]["content"]
+
+
+def test_after_the_model_names_breaks_list_markers_and_chat_questions():
+    names = fmt.names_from("Ishaan Verma - WhatsApp — Zen Browser", "Thanks @Anirudh for the Review")
+    assert "Ishaan" in names and "Anirudh" not in names  # "@Anirudh" is a handle, left as typed
+    assert fmt.post_llm("hey ishaan, the review is done", "", "chat", cfg={}, names=names) == \
+        "hey Ishaan, the review is done"
+    assert fmt.post_llm("The intro is done. Now the details.", "The intro is done\n\nNow the details", "docs",
+                        cfg={}) == "The intro is done.\n\nNow the details."
+    assert fmt.join("- Hiring plan delayed to March", "Notes:\n- budget approved\n- ", "") == \
+        "hiring plan delayed to March"
+    assert fmt.post_llm("are you coming to the party tonight", "", "chat", cfg={}) == \
+        "are you coming to the party tonight?"
+    assert fmt.post_llm("see you there", "", "chat", cfg={}) == "see you there"
