@@ -400,6 +400,16 @@ def test_stop_with_everything_reused_asks_no_model(tmp_path, box, model):
     assert result(tmp_path) == ("spec", one_shot(final))
 
 
+def test_an_already_clean_take_asks_no_model(tmp_path, box, model):
+    _, requests = model
+    rt, take = make_take(tmp_path)
+    r = run_final(box, "Let me know when you are ready.", take)
+    assert r.stdout.strip() == "Let me know when you are ready." and requests == []
+    assert result(tmp_path)[0] == "short"
+    r = run_final(box, "Let me know when you are ready.", take, PP_SKIP_CLEAN="0")
+    assert len(requests) == 1
+
+
 def test_stop_ignores_speculation_when_off_or_private(tmp_path, box, model):
     _, requests = model
     rt, take = make_take(tmp_path)

@@ -38,9 +38,6 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shuush_speed import skip_clean  # noqa: E402  (shuush_speed hook: already-clean takes skip the model)
-
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 TSV = CONF / "corrections.tsv"
 
@@ -806,6 +803,16 @@ def is_trivial(text: str, hints: str = "", title_pair: str = "") -> bool:
     if any(_filler_word(k) or k in DISCOURSE for k in keys) or _contains_marker(keys):
         return False
     return all(a != b for a, b in zip(keys, keys[1:]))
+
+
+def skip_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
+    """shuush_speed hook: a take that is already clean skips the model."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import shuush_speed
+
+    return shuush_speed.skip_clean(text, hints, title_pair, mode)
 
 
 def is_numbers_only(text: str) -> bool:
