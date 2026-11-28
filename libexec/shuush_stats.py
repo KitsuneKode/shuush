@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """shuush stats latency — p50/p90/p95 latency breakdowns from history.jsonl.
 
+Plain `shuush stats` starts with the voice share (shuush_voice.py); `shuush stats
+voice` explains it, `shuush stats reliability` counts how takes ended.
+
 Prints latency percentiles overall and grouped by:
   - delivery method (type, paste, stream_type, ime, daemon, recovered, legacy)
   - text length band (short <80c, medium 80-299c, long >=300c)
@@ -203,7 +206,7 @@ def format_report(report: dict, path: Path) -> str:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="shuush-stats")
-    ap.add_argument("topic", nargs="?", default="latency", choices=("latency", "reliability"))
+    ap.add_argument("topic", nargs="?", default="latency", choices=("latency", "reliability", "voice"))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--history", default="", help="path to history.jsonl")
     ap.add_argument("--days", type=float, default=7.0, help="reliability: how many days back")
@@ -219,6 +222,10 @@ def main(argv: list[str]) -> int:
         if a.outcomes:
             args += ["--outcomes", a.outcomes]
         return shuush_reliability.main(args)
+    if a.topic == "voice":
+        import shuush_voice
+        args = ["--days", str(a.days)] + (["--json"] if a.json else []) + (["--history", a.history] if a.history else [])
+        return shuush_voice.main(args)
 
     path = Path(a.history) if a.history else default_history_path()
     rows = load_rows(path)
@@ -226,6 +233,12 @@ def main(argv: list[str]) -> int:
     if a.json:
         print(json.dumps({"history": str(path), **report}, indent=2))
         return 0
+    if not a.history:
+        try:
+            import shuush_voice
+            print(shuush_voice.headline(shuush_voice.report(a.days)) + "  (shuush stats voice)\n")
+        except Exception:
+            pass
     print(format_report(report, path))
     if report["total"] > 0:
         _print_group_table("By delivery method", report["by_delivery_method"])

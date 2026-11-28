@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>READY</title>
+<textarea id="t" autofocus style="width:90vw;height:60vh"></textarea>
+<script>
+let n = 0;
+const t = document.getElementById('t');
+addEventListener('load', () => t.focus());
+t.addEventListener('keydown', e => { if (e.key === 'Enter') { n++; document.title = 'ENTER ' + n; e.preventDefault(); } });
+</script>

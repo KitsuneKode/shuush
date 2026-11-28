@@ -50,6 +50,16 @@ mark_timing() {  # event [event ...]
         9>&- </dev/null >/dev/null 2>&1 &
 }
 
+# A stopped take always ends in a receipt: this waits (in the background) for
+# the daemon's, and writes one when the daemon goes idle without a word
+# (nothing heard, a silent microphone, the daemon gone).
+settle_take() {
+    local cur
+    cur=$(cat "$rt/current_capture" 2>/dev/null || true)
+    [[ "$cur" =~ ^[0-9]+$ ]] || return 0
+    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" settle "$cur" ) 9>&- </dev/null >/dev/null 2>&1 &
+}
+
 # Shuush's own input method (PP_IME=shuush in postprocess.env or the
 # environment; off by default): shuush-ime binds for the take, shows the live
 # words as preedit, takes the final text in one commit and reads the field.
@@ -251,6 +261,8 @@ start() {  # [profile]
     printf '%s' "${profile:-default}" > "$dir/target_profile" || exit 1
     ln -s "$dir/target_profile" "$dir/profile.link" && mv -Tf "$dir/profile.link" "$rt/target_profile" || exit 1
     printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/current_capture" || exit 1
+    # The durable journal's first line for this take (no text, no wait).
+    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
     if cap take_identity; then
         printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/take_id" || exit 1
     else
@@ -286,6 +298,7 @@ case "$verb" in
             *)
                 rm -f "$rt/handsfree"
                 mark_timing key_release daemon_stop
+                settle_take
                 exec voxtype record toggle ;;
         esac ;;
 
@@ -310,6 +323,7 @@ case "$verb" in
                 : > "$rt/hold_ignore_release"
                 rm -f "$rt/handsfree"
                 mark_timing key_release daemon_stop
+                settle_take
                 exec voxtype record stop ;;
             *)
                 : > "$rt/hold_ignore_release"
@@ -361,6 +375,7 @@ case "$verb" in
         else
             mark_timing key_release daemon_stop
         fi
+        settle_take
         exec voxtype record stop ;;
 
     command)
@@ -369,6 +384,7 @@ case "$verb" in
             idle|"") ;;
             *)
                 mark_timing key_release daemon_stop
+                settle_take
                 exec voxtype record stop ;;
         esac
         start command ;;
