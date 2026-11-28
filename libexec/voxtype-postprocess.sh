@@ -15,9 +15,13 @@ RT="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
 mkdir -p "$RT" 2>/dev/null || true
 chmod 700 "$RT" 2>/dev/null || true
 MONO_T0="${PP_MONO_T0:-}"
-if [ -z "$MONO_T0" ] && [ "${PP_NO_HISTORY:-0}" != 1 ]; then
-  MONO_T0=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now 2>/dev/null || echo "")
-fi
+# Timing marks run in the background from wall-clock stamps (shuush_timing
+# --wall-ms): a Python start each was ~50 ms on the way to the field.
+T0_WALL=${EPOCHREALTIME//[!0-9]/}; T0_WALL=$(( T0_WALL / 1000 ))
+mark_bg() {  # DIR WALL_MS EVENT...
+  local d="$1" w="$2"; shift 2
+  python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$d" "$@" --wall-ms "$w" --take-id "$TAKE" </dev/null >/dev/null 2>&1 &
+}
 CLEANUP_FIRST_MS=""
 CLEANUP_LAST_MS=""
 PP_LOG="$RT/pp.log"
@@ -104,8 +108,8 @@ TARGET="$CAPTURE/target_window"
 if [ "${PP_ALLOW_STREAM_WITH_TAKE:-0}" != 1 ] && { [ -n "$TAKE" ] || [ -f "$TARGET" ]; }; then STREAM=0; fi
 
 # Record monotonic transcript_ready into the take directory (Step 0 timing).
-if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] && [ -n "$MONO_T0" ]; then
-  python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$CAPTURE" transcript_ready --ts "$MONO_T0" --take-id "$TAKE" >/dev/null 2>&1 || true
+if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
+  mark_bg "$CAPTURE" "$T0_WALL" transcript_ready
 fi
 
 # Step 2: PP_DELIVERY=shuush handoff (default: daemon).
@@ -122,6 +126,7 @@ if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ]; then
       _prof=$(cat "$CAPTURE/target_profile" 2>/dev/null || true)
       _hargs=(enqueue --take-id "$TAKE" --mode "$MODE" --profile "$_prof" --session-id "$_sid")
       [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] && _hargs+=(--capture-dir "$CAPTURE")
+      [ -n "$MONO_T0" ] || MONO_T0=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$T0_WALL" 2>/dev/null || echo "")
       [ -n "$MONO_T0" ] && _hargs+=(--transcript-ready-ms "$MONO_T0")
       [ "$BAD_ID" = 1 ] && _hargs+=(--bad-id)
       [ -n "${VOXTYPE_TAKE_ID:-}" ] && _hargs+=(--tagged)
@@ -269,13 +274,18 @@ emit() {
     exit 0
   fi
   if [ "$VIA" != private ] && [ -z "$CLEANUP_LAST_MS" ]; then
-    CLEANUP_LAST_MS=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now 2>/dev/null || echo "")
-    [ -n "$CLEANUP_FIRST_MS" ] || CLEANUP_FIRST_MS="$CLEANUP_LAST_MS"
-    if [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] && [ -n "$CLEANUP_LAST_MS" ]; then
-      if [ "$CLEANUP_FIRST_MS" = "$CLEANUP_LAST_MS" ]; then
-        python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$CAPTURE" cleanup_first_byte cleanup_last_byte --ts "$CLEANUP_LAST_MS" --take-id "$TAKE" >/dev/null 2>&1 || true
+    local wall=${EPOCHREALTIME//[!0-9]/}
+    wall=$(( wall / 1000 ))
+    if [ "${PP_WORKER_CLEANUP:-0}" = 1 ]; then
+      # The delivery worker reads these back (monotonic) from the meta file.
+      CLEANUP_LAST_MS=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$wall" 2>/dev/null || echo "")
+      [ -n "$CLEANUP_FIRST_MS" ] || CLEANUP_FIRST_MS="$CLEANUP_LAST_MS"
+    fi
+    if [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
+      if [ -z "$CLEANUP_FIRST_MS" ] || [ "$CLEANUP_FIRST_MS" = "$CLEANUP_LAST_MS" ]; then
+        mark_bg "$CAPTURE" "$wall" cleanup_first_byte cleanup_last_byte
       else
-        python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$CAPTURE" cleanup_last_byte --ts "$CLEANUP_LAST_MS" --take-id "$TAKE" >/dev/null 2>&1 || true
+        mark_bg "$CAPTURE" "$wall" cleanup_last_byte
       fi
     fi
   fi
@@ -324,7 +334,7 @@ emit() {
     if [ -n "$message" ] && { [ -z "${VOXTYPE_TAKE_ID:-}" ] || ! current_take; }; then notify-send -a Voxtype "$message" </dev/null >/dev/null 2>&1 & fi
   else
     if [ "$VIA" != private ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
-      python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$CAPTURE" delivery_start --take-id "$TAKE" >/dev/null 2>&1 || true
+      mark_bg "$CAPTURE" "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" delivery_start
     fi
     [ "$STREAMED" = 1 ] || deliver "$text"
   fi
@@ -525,6 +535,8 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   fi
 fi
 
+# The vocabulary line is asked alongside prepare (each is a Python start).
+exec {VOCAB_FD}< <(python3 -I "$GATE" vocab "$MODE" "${cls:-}" 2>/dev/null)
 # Single Python call runs private check, strip, snippet, hard_apply, app/screen/draft/sel/clip redaction, terms, and hints
 # The text goes through the environment, never argv (readable in /proc).
 if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DRAFT="$DRAFT_RAW" \
@@ -658,7 +670,8 @@ PROMPT
 )
 # Names and terms live in vocabulary.txt (+ optional vocabulary.d/<scope>.txt)
 # so they can be edited without touching this script.
-VOCAB=$(python3 -I "$GATE" vocab "$MODE" "${cls:-}" 2>/dev/null || sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' "$CONF/vocabulary.txt" 2>/dev/null | paste -sd, - | sed 's/,/, /g')
+VOCAB=$(cat <&"$VOCAB_FD" 2>/dev/null); exec {VOCAB_FD}<&-
+[ -n "$VOCAB" ] || VOCAB=$(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' "$CONF/vocabulary.txt" 2>/dev/null | paste -sd, - | sed 's/,/, /g')
 BASE=${BASE//@SPEAKER_BIO@/$SPEAKER_BIO}
 if [ -n "$VOCAB" ]; then
   BASE=${BASE//@VOCAB_LINE@/5. Spell these exactly: $VOCAB.}

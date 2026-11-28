@@ -11,8 +11,8 @@ SPEC_PREFIX=""     # cleaned while the speaker talked; typed before the tail
 SPEC_PRINTED=0     # ... and already on stdout (a streaming consumer)
 
 speed_setting() {  # NAME DEFAULT: the environment, else postprocess.env
-  local v
-  v=$(printenv "$1" 2>/dev/null) || v=$(sed -n "s/^$1=\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$CONF/postprocess.env" 2>/dev/null | tail -1)
+  local v="${!1:-}"
+  [ -n "$v" ] || v=$(sed -n "s/^$1=\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$CONF/postprocess.env" 2>/dev/null | tail -1)
   printf '%s' "${v:-$2}"
 }
 
@@ -65,13 +65,12 @@ speed_providers() {
     # Best effort: the first provider only (local stays local), no
     # fallbacks spent on it.
     PP_ORDER="${PP_ORDER%% *}"
-    PP_BUDGET_MS=$(speed_setting PP_SPEC_BUDGET_MS 4000)
+    PP_BUDGET_MS="${PP_SPEC_BUDGET_MS:-4000}"
     return 0
   fi
   # A faster model for short takes, only where the eval holds (off unless set).
-  local fast max
-  fast=$(speed_setting PP_FAST_MODEL "")
-  max=$(speed_setting PP_FAST_MAX_WORDS 12)
+  # postprocess.env is sourced by now: its settings are shell variables.
+  local fast="${PP_FAST_MODEL:-}" max="${PP_FAST_MAX_WORDS:-12}"
   if [ -n "$fast" ] && [ "$MODE" != command ] && [ -z "$SPEC_PREFIX" ] \
      && [ "$(printf '%s' "$raw" | wc -w)" -le "${max:-12}" ]; then
     PP_GROQ_MODEL="$fast"

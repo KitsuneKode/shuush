@@ -70,6 +70,32 @@ Cost: on long takes, about 4.6 extra calls, each with the full ~2K-token prompt.
 
 With `PP_DELIVERY=shuush`, a long take now streams too, as two pastes: the first piece at once (with speculation, the reused text is ready at stop), then the rest. Each paste has a focus check before it, a take that turned private is never pasted, and undo takes two steps. On with `PP_SPECULATIVE=1`; set with `PP_STREAM_PASTE`.
 
+## Real takes (2026-11-28, per-stage timing)
+
+The first six timed takes show the script costing more than the model. In a short take into kitty, `llm_ms` was 412 ms, but transcript → cleanup done was 753 ms and cleanup done → delivery start was 148 ms. In a 36 s take into T3, `llm_ms` was 478 ms, against 1255 ms and 460 ms (Python start-ups are slow while the daemon's 8 s final pass runs). A trace of the script (`bash -x` with `$EPOCHREALTIME`, the owner's vocabulary and corrections, and a 400 ms fake model) found most of it in Python start-ups on the path. Each `shuush_timing.py` call is ~45–60 ms, because it runs as a script.
+
+| Where | Before | Now |
+|---|---|---|
+| Release (toggle): caps probe + timing mark before `voxtype record stop` | ~90 ms | ~1 ms: caps asked at record start (`<take>/native_tail`), the mark runs in the background |
+| Script start: `shuush_timing now` + `mark transcript_ready` | ~90 ms | 0: a background mark from the wall-clock stamp (`--wall-ms`) |
+| `vocab` then `prepare` | ~35 + ~35 ms | ~35 ms: `vocab` runs alongside `prepare` |
+| emit: `now` + `mark cleanup_*` | ~90 ms | 0 (background) |
+| emit: `mark delivery_start` | ~45 ms | 0 (background) |
+| Whole script around a 400 ms model | 1040 ms | 650–710 ms |
+
+The marks keep their exact time: `shuush_timing.py mark --wall-ms` converts the caller's stamp to the monotonic clock. In the sandbox, cleanup done → delivery start went from ~120 ms to ~20 ms. After the script prints the text, it exits in ~14 ms; the daemon types only after the script exits (`wait_with_output`).
+
+Still on the path: the caps check for the take id (~38 ms), `prepare` (~35 ms) and `constrain-finish` (~35 ms).
+
+## From Hex (github.com/anomalyco/hex, MIT)
+
+Hex pastes the instant you let go because recognition streams and its default cleanup is deterministic and in process. Its Linux output path (`src/linux/paste.rs`, `src/dictation/modes/output.rs`):
+
+1. **Paste the moment the clipboard is set.** It runs `wl-copy`, whose parent exits only once the selection is installed, waits for the shortcut's modifiers to be released, then sends `wtype` Ctrl+V with no sleep before it. The 100 ms settle comes *after* the paste (so a queued transcript does not replace the selection before the app reads it). The fork sleeps 100 ms *before* the keystroke (`src/output/paste.rs`, `pre_type_delay_ms` defaulting to 100). That is a fork change to make: up to 100 ms off every paste. Shuush's own `paste_text` already pastes right after `wl-copy` returns.
+2. **Insert first, then the rest.** History, "paste last" memory and the clipboard restore all run after the insert. The clipboard comes back 500 ms later on a background thread, and only if nothing newer replaced it. Taken: `paste_text` now restores in a background thread instead of sleeping 200 ms before returning. It uses Hex's generation rule (`ClipboardRestore`): a paste inside an earlier one's wait keeps that one's original, and only the latest restore runs. That rule also covers the two-part paste.
+3. **Live typing as preedit, then one commit.** Shuush already has this: the fork's `preedit` and `shuush-ime`.
+4. **Deterministic cleanup by default.** This is not taken as a default: a model fixes misheard words our users depend on. The nearest step is the already-clean skip above, which keeps the model for everything a deterministic pass cannot vouch for.
+
 ## Settings
 
 | Setting | Default | Meaning |

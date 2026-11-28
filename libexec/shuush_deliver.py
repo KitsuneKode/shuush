@@ -519,7 +519,9 @@ def paste_text(
     saved_bytes: bytes | None = None
     saved_mime: str | None = None
     if not keep_on_clipboard:
-        saved_status, saved_bytes, saved_mime = snapshot_clipboard()
+        with _RESTORE_LOCK:
+            pending = _RESTORE["original"]
+        saved_status, saved_bytes, saved_mime = pending or snapshot_clipboard()
         if saved_status == "secret":
             # Never clobber or read a password manager clipboard when user opted out of clipboard writes.
             ok, err = type_text(text, env)
@@ -534,9 +536,34 @@ def paste_text(
     ok, err = send_paste_keys(combo, env)
 
     if not keep_on_clipboard:
-        delay_ms = _int_opt(env, "PP_RESTORE_CLIPBOARD_DELAY_MS", DEFAULT_RESTORE_DELAY_MS)
-        if delay_ms > 0:
-            time.sleep(min(delay_ms, 5000) / 1000.0)
+        # After the paste, off its path (as Hex does): the text is in the
+        # field once the keystroke is sent; the clipboard comes back later.
+        # The worker is a service, so the thread outlives this call.
+        with _RESTORE_LOCK:
+            _RESTORE["generation"] += 1
+            _RESTORE["original"] = (saved_status, saved_bytes, saved_mime)
+            generation = _RESTORE["generation"]
+        threading.Thread(target=_restore_clipboard, daemon=False, args=(text, env, generation)).start()
+
+    return ok, ("paste" if ok else "failed"), err
+
+
+# The clipboard a paste replaced, waiting to come back (Hex's ClipboardRestore,
+# MIT): a paste inside an earlier one's wait keeps that one's original, and
+# only the latest paste's restore runs.
+_RESTORE_LOCK = threading.Lock()
+_RESTORE: dict = {"generation": 0, "original": None}
+
+
+def _restore_clipboard(text: str, env: dict[str, str], generation: int) -> None:
+    delay_ms = _int_opt(env, "PP_RESTORE_CLIPBOARD_DELAY_MS", DEFAULT_RESTORE_DELAY_MS)
+    if delay_ms > 0:
+        time.sleep(min(delay_ms, 5000) / 1000.0)
+    with _RESTORE_LOCK:
+        if _RESTORE["generation"] != generation or _RESTORE["original"] is None:
+            return   # a later paste owns the restore
+        saved_status, saved_bytes, saved_mime = _RESTORE["original"]
+        _RESTORE["original"] = None
         # Only restore if the clipboard still holds our pasted text (user didn't copy something newer).
         still_ours = True
         if shutil.which("wl-paste"):
@@ -551,8 +578,6 @@ def paste_text(
                 wl_copy_bytes(saved_bytes, saved_mime)
             elif saved_status == "empty":
                 wl_clear()
-
-    return ok, ("paste" if ok else "failed"), err
 
 
 # ── Runtime state updates & notifications ─────────────────────────────────────

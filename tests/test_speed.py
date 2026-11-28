@@ -576,3 +576,63 @@ def test_long_streamed_take_is_pasted_in_two_parts(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ── Off the path to the field: timing marks, the clipboard restore ──────────
+
+
+def test_a_mark_from_a_wall_clock_stamp_keeps_its_time(tmp_path):
+    timing = _load_module("shuush_timing_t", LIBEXEC / "shuush_timing.py")
+    take = tmp_path / "123"
+    take.mkdir()
+    wall = time.time_ns() // 1_000_000 - 250   # it happened 250 ms ago
+    mono_then = timing.mono_ms() - 250
+    subprocess.run(["python3", "-I", str(LIBEXEC / "shuush_timing.py"), "mark", str(take), "delivery_start",
+                    "--wall-ms", str(wall), "--take-id", "123"], check=True, capture_output=True)
+    rec = json.loads((take / "timing.jsonl").read_text())
+    assert rec["event"] == "delivery_start" and abs(rec["mono_ms"] - mono_then) <= 15
+
+
+def test_the_script_still_marks_every_stage(tmp_path, box, model):
+    rt, take = make_take(tmp_path)
+    run_final(box, "we need to fix the login page today and the button too", take, PP_SPECULATIVE="0")
+    deadline = time.monotonic() + 5
+    want = {"transcript_ready", "cleanup_first_byte", "cleanup_last_byte", "delivery_start"}
+    seen = {}
+    while time.monotonic() < deadline:
+        if (take / "timing.jsonl").exists():
+            seen = {json.loads(line)["event"]: json.loads(line)["mono_ms"]
+                    for line in (take / "timing.jsonl").read_text().splitlines()}
+        if want <= set(seen):
+            break
+        time.sleep(0.05)
+    assert want <= set(seen)
+    assert seen["transcript_ready"] <= seen["cleanup_last_byte"] <= seen["delivery_start"]
+
+
+def test_two_quick_pastes_give_back_the_users_clipboard(tmp_path, monkeypatch):
+    import shuush_deliver as deliver
+    clip = {"text": "user copied value"}
+    monkeypatch.setattr(deliver.shutil, "which", lambda name: "/bin/" + name)
+    monkeypatch.setattr(deliver, "snapshot_clipboard", lambda: ("ok", clip["text"].encode(), "text/plain"))
+    monkeypatch.setattr(deliver, "wl_copy_text", lambda t: clip.update(text=t) or True)
+    monkeypatch.setattr(deliver, "wl_copy_bytes", lambda b, m=None: clip.update(text=b.decode()) or True)
+    monkeypatch.setattr(deliver, "send_paste_keys", lambda combo, env: (True, ""))
+    monkeypatch.setattr(deliver, "record_self_clipboard_hash", lambda rt, t: None)
+
+    class Done:
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = clip["text"]
+
+    monkeypatch.setattr(deliver.subprocess, "run", lambda *a, **k: Done())
+    env = {"PP_RESTORE_CLIPBOARD_DELAY_MS": "150"}
+    t0 = time.monotonic()
+    assert deliver.paste_text("First part.", tmp_path, env, app_family="other", toml_doc={},
+                              keep_on_clipboard=False)[0]
+    assert time.monotonic() - t0 < 0.1          # the restore does not hold up the paste
+    deliver.paste_text(" Second part.", tmp_path, env, app_family="other", toml_doc={}, keep_on_clipboard=False)
+    assert clip["text"] == " Second part."
+    time.sleep(0.4)
+    assert clip["text"] == "user copied value"   # the original, not the first part
