@@ -636,7 +636,24 @@ def press(rt: Path | None = None, ad=None, arm=None) -> int:
     return 0
 
 
-def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None) -> int:
+def field_known(d: Path, win: dict) -> None:
+    """The heard words of a command take are kept (do.json, do-misses.jsonl) only
+    over a field known not to be private: the take starts private, and this
+    lifts it when the probe (voxtype_screen_ctx.py) knows the field."""
+    try:
+        p = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("voxtype_screen_ctx.py")),
+                            str(win.get("pid") or 0), str(win.get("class") or ""), str(win.get("title") or ""),
+                            "--sensitivity-only"], capture_output=True, text=True, timeout=1.0)
+        doc = json.loads(p.stdout or "null")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if isinstance(doc, dict) and doc.get("private") is False and doc.get("password") is False \
+            and not (d.parent.parent / "sensitive_field").exists():
+        with contextlib.suppress(OSError):
+            (d / "command_private").unlink()
+
+
+def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None, ask_field=None) -> int:
     rt = rt or runtime()
     wait = int(os.environ.get("SHUUSH_DO_ARM_MS", ARM_MS) or 0) - (now_ms() - int(stamp) if stamp.isdigit() else 0)
     if wait > 0:
@@ -661,8 +678,7 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
             d.mkdir(parents=True)
             (d / "command").write_text("1")
             (d / "target_window").write_text(json.dumps(win))
-            if (rt / "sensitive_field").exists():
-                (d / "command_private").write_text("1")
+            (d / "command_private").write_text("1")
             _write(rt / "do_take", json.dumps({"stamp": stamp, "take": take, "at_ms": now_ms()}))
             if cap("take_identity"):
                 _write(rt / "take_id", take)
@@ -681,6 +697,8 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
                 (rt / "do_take").unlink()
             emit("failed", take, cls, "the command take did not start", rt=rt, verb="listen", say="Couldn’t listen for a command")
             return 0
+    if ask_field is not None or start is None:
+        (ask_field or field_known)(d, win)
     if snap is not None or start is None:
         listen_for_agents(rt, d, take, win, snap or shuush_agents.snapshot)
     return 0
@@ -813,7 +831,8 @@ def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=ti
         (rt / "do_take").unlink()
     if text is None:
         return emit("failed", take, cls, "no words came back", rt=rt, verb="listen", say="Couldn’t hear that")
-    private = (d / "command_private").exists() or (d / "pp_private").exists()
+    private = ((d / "command_private").exists() or (d / "pp_private").exists()
+               or (rt / "sensitive_field").exists())
     return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock)
 
 
