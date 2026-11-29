@@ -217,6 +217,7 @@ def idle_world(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     t = take_id()
     take_dir(rt, t, cls="com.t3tools.T3Code")
+    (rt / "takes" / t / "disposition").write_text("delivered\n")
     (rt / "current_capture").write_text(t)
     (rt / "state").write_text("idle")
     return rt, t
@@ -282,6 +283,7 @@ def test_a_quick_release_is_a_tap(tmp_path, monkeypatch):
 
 def test_a_tap_in_a_hands_free_take_finishes_it_and_sends_once_it_is_typed(tmp_path, monkeypatch):
     rt, t = idle_world(tmp_path, monkeypatch)
+    (rt / "takes" / t / "disposition").unlink()
     (rt / "state").write_text("recording")
     stops = []
 
@@ -319,6 +321,94 @@ def test_a_second_tap_while_waiting_does_not_send_twice(tmp_path, monkeypatch):
     (rt / "takes" / t / "send_after").write_text("")
     monkeypatch.setattr(do, "finish_take", lambda _rt: (_ for _ in ()).throw(AssertionError("stopped twice")))
     assert do.tap(rt, Fake())["result"] == "waiting"
+
+
+def test_a_tap_sends_once_per_take(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    ad = Fake()
+    assert do.tap(rt, ad)["result"] == "sent"
+    r = do.tap(rt, ad)
+    assert r["result"] == "none" and r["why"] == "already sent" and ad.sent == ["0xabc"]
+
+
+def test_a_tap_long_after_the_take_sends_nothing(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    old = time.time() - do.SEND_FOR_S - 5
+    os.utime(rt / "takes" / t / "disposition", (old, old))
+    ad = Fake()
+    r = do.tap(rt, ad)
+    assert r["result"] == "none" and r["why"] == "the take is too old to send" and ad.sent == []
+
+
+def test_a_tap_needs_the_takes_receipt(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    (rt / "takes" / t / "disposition").unlink()
+    monkeypatch.setattr(do, "WAIT_S", 0)
+    ad = Fake()
+    assert do.tap(rt, ad)["result"] == "unsent" and ad.sent == []
+
+
+def test_a_tap_finds_the_takes_receipt_in_the_journal_once_outcome_json_moved_on(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    (rt / "takes" / t / "disposition").unlink()
+    (rt / "outcome.json").write_text(json.dumps({"take_id": "1", "outcome": "ok"}))
+    j = tmp_path / "state/shuush/outcomes.jsonl"
+    j.parent.mkdir(parents=True, exist_ok=True)
+    j.write_text(json.dumps({"take_id": t, "outcome": "started", "ts": rel._iso(time.time() - 3)}) + "\n"
+                 + json.dumps({"take_id": t, "outcome": "ok", "ts": rel._iso(time.time() - 2)}) + "\n")
+    ad = Fake()
+    assert do.tap(rt, ad)["result"] == "sent"
+    t2 = take_id()
+    take_dir(rt, t2, cls="com.t3tools.T3Code")
+    (rt / "current_capture").write_text(t2)
+    with j.open("a") as f:
+        f.write(json.dumps({"take_id": t2, "outcome": "ok", "ts": rel._iso(time.time() - 120)}) + "\n")
+    assert do.tap(rt, ad)["result"] == "none" and ad.sent == ["0xabc"]
+
+
+def test_in_kitty_a_tap_sends_only_into_the_takes_own_pane(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    d = rt / "takes" / t
+    (d / "target_window").write_text(json.dumps({"class": "kitty", "address": "0xabc", "pid": 7}))
+    focus, sent = {"pane": "4"}, []
+    monkeypatch.setattr(do, "_kitty_sock", lambda w: "/run/kitty")
+    monkeypatch.setattr(do, "kitty_focus", lambda w: focus["pane"])
+    monkeypatch.setattr(do, "kitty_enter", lambda w, pane: sent.append(pane) or True)
+    ad = Fake()
+    r = do.tap(rt, ad)
+    assert r["result"] == "moved" and sent == [] and ad.sent == []
+    (d / "kitty_pane").write_text("3")
+    assert do.tap(rt, ad)["result"] == "moved" and sent == []
+    focus["pane"] = "3"
+    r = do.tap(rt, ad)
+    assert r["result"] == "sent" and r.get("via") is None and sent == ["3"] and ad.sent == []
+    assert do.tap(rt, ad)["result"] == "none" and sent == ["3"]
+
+
+def test_a_command_take_never_released_stops_by_itself(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    rt = tmp_path / "voxtype"
+    stamp = str(do.now_ms() - do.HEAR_S * 1000 - 10)
+    take = "1800000000000000001"
+    (rt / "takes" / take).mkdir(parents=True)
+    (rt / "do_down").write_text(stamp)
+    (rt / "do_take").write_text(json.dumps({"stamp": stamp, "take": take, "at_ms": int(stamp)}))
+    stopped = []
+    assert do.watch(rt, stamp, take, sleep=lambda s: None, stop=lambda: stopped.append(1)) is True
+    assert stopped == [1] and json.loads((rt / "do.json").read_text())["say"] == "Stopped · Do was held too long"
+    ad = Fake()
+    r = do.release(rt, ad)
+    assert r["result"] == "cancelled" and ad.sent == []
+
+
+def test_a_released_command_take_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    rt = tmp_path / "voxtype"
+    rt.mkdir()
+    stamp, take = str(do.now_ms()), "1800000000000000002"
+    (rt / "do_take").write_text(json.dumps({"stamp": stamp, "take": take}))
+    stopped = []
+    assert do.watch(rt, stamp, take, sleep=lambda s: None, stop=lambda: stopped.append(1)) is False and stopped == []
 
 
 def test_hyprland_sends_by_window_and_only_a_checked_address(monkeypatch):

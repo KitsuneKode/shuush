@@ -4,9 +4,9 @@
 A grammar module the router asks before the core grammar (shuush_command.py,
 unchanged). It claims only its own heads; anything else is left to the core.
 
-    allow · allow always · deny          the pending approval (the only one, or the
-                                         one in the window Do was pressed over)
-    allow 2 · deny claude                one of several, by its number or its agent
+    allow · allow always · deny          the approval in the kitty pane Do was pressed over;
+                                         anywhere else a numbered "Allow which?" card
+    deny claude · allow kuwai            one of several, by its agent
     agent 3 · go to agent kuwai          an agent by the number the island shows, or
     go to kuwai claude                   by name (claimed from the core's "go to" only
                                          when it names an agent and no app)
@@ -24,8 +24,13 @@ never on a later listing that could hold a request that came after you spoke
 kuwai re-reads the request before it answers and refuses when the id no longer
 matches, so a prompt that changed while you spoke is never approved. "allow
 always" and a command that can destroy something raise a card answered only by
-voice ("yes" or "confirm"): a tap on Do never answers an agent. Receipts and the
-Do log carry the action and the ids, never what was asked or said.
+voice ("yes" or "confirm"): a tap on Do never answers an agent. Every "allow" and
+"allow always" raises that card, with the ask written out in full: an ask too long
+for the island, or an edit whose change it can't show, is never answered by voice
+("Can't read it all · go to it"). A number never answers by itself: "allow 2"
+raises the numbered card, so the numbers are on screen before one is said. Saying
+"allow" to an open Allow card answers it. Receipts and the Do log carry the action
+and the ids, never what was asked or said.
 """
 from __future__ import annotations
 
@@ -74,6 +79,8 @@ DESTROYS = re.compile(
     r"|>\s*/dev/(?:sd|nvme|disk)|\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b|\|\s*(?:ba|z)?sh\b",
     re.IGNORECASE)
 DECIDES = ("answer", "tell", "stop")
+EDITS = ("edit", "write", "multiedit", "notebookedit")
+SHOWN = 80
 MATCH = 0.75
 MARGIN = 0.1
 SAY_MAX = 44
@@ -294,27 +301,33 @@ def in_window(agents: list[dict], win: dict) -> list[dict]:
     return [a for a in agents if a.get("src") == "kitty" and pid and a.get("pid") == pid]
 
 
-def the_ask(agents: list[dict], win: dict) -> tuple[dict | None, list[dict]]:
-    """(the ask "allow" means, every pending ask): the only one in the window Do was pressed
-    over, else the only one anywhere, else none."""
+def the_ask(agents: list[dict], win: dict, focus: str = "") -> tuple[dict | None, list[dict]]:
+    """(the ask "allow" means, every pending ask): the one in the kitty pane that had focus when
+    Do went down (`focus`, its key), else none: anything else is chosen from a numbered card."""
     asks = pending(agents)
-    here = [a for a in asks if a in in_window(agents, win)]
-    if len(here) == 1:
-        return here[0], asks
-    if len(asks) == 1:
-        return asks[0], asks
-    return None, asks
+    here = [a for a in asks if focus and a.get("src") == "kitty" and a.get("key") == focus]
+    return (here[0] if len(here) == 1 else None), asks
 
 
-def preview(agents: list[dict] | None, win: dict) -> dict:
+def shown(a: dict) -> str:
+    return f"{who(a)} · {ask_line(a)}"
+
+
+def whole(a: dict) -> bool:
+    """The ask fits on the island as it is, and says what it does (an edit shows only a path)."""
+    tool = str((a.get("ask") or {}).get("tool") or "").lower().replace(" ", "")
+    return len(shown(a)) <= SHOWN and tool not in EDITS
+
+
+def preview(agents: list[dict] | None, win: dict, focus: str = "") -> dict:
     """What the island shows while Do is held: the approval "allow" would answer, or how many wait."""
     if not agents:
         return {}
-    one, asks = the_ask(agents, win)
+    one, asks = the_ask(agents, win, focus)
     if one:
-        return {"ask": clip(f"{who(one)} · {ask_line(one)}", 80), "asks": len(asks)}
+        return {"ask": clip(shown(one), SHOWN), "asks": len(asks)}
     if asks:
-        return {"ask": f"{len(asks)} waiting · say allow and a number", "asks": len(asks)}
+        return {"ask": f"{len(asks)} waiting · say allow to choose", "asks": len(asks)}
     return {}
 
 
@@ -393,6 +406,10 @@ def route(text: str, ctx: dict) -> dict | None:
         return _go(hits, p, ctx)
     if v == "slash":
         return _slash(p, ctx, snap)
+    if v == "answer":
+        r = _on_card(p, ctx)
+        if r is not None:
+            return r
     if v in DECIDES and snap is None:
         verb = {"allow": "allow", "always": "allow_always", "deny": "deny"}.get(p.get("decision"), v)
         return do.emit("not", take, cls, rt=rt, verb=verb, say="Say it again")
@@ -474,19 +491,34 @@ def speak(words: str) -> None:
             return
 
 
+def _on_card(p: dict, ctx: dict) -> dict | None:
+    """allow / allow always / deny said to the Allow card that was up when Do went down: its answer."""
+    do, rt, card, at = ctx["do"], ctx["rt"], ctx.get("card") or "", ctx.get("at")
+    up = do.pending_ask(rt, at)
+    plans = (up or {}).get("plans") or []
+    if not card or not up or str(up.get("id") or "") != card or len(plans) != 1 or plans[0].get("do") != "agent_answer":
+        return None
+    if p["decision"] == plans[0].get("decision"):
+        return do.confirm(rt, ctx["ad"], ask_id=card, at=at)
+    if p["decision"] != "deny":
+        return None
+    if do.dismiss(rt, quiet=True, ask_id=card, at=at).get("result") != "cancelled":
+        return do.emit("not", ctx["take"], str(ctx["win"].get("class") or ""), rt=rt, verb="deny", say=do.CHANGED)
+    plan = dict(plans[0], decision="deny", verb="deny", say=clip("Denied · " + str(plans[0].get("line") or "")))
+    return act(plan, rt, ctx["ad"], ctx["take"], do=do)
+
+
 def _answer(p: dict, agents: list[dict], ctx: dict) -> dict:
     do, rt, take, win = ctx["do"], ctx["rt"], ctx["take"], ctx["win"]
     cls, heard = str(win.get("class") or ""), ctx["heard"]
     decision = p["decision"]
     verb = {"allow": "allow", "always": "allow_always", "deny": "deny"}[decision]
-    one, asks = the_ask(agents, win)
+    one, asks = the_ask(agents, win, ctx.get("focus") or "")
     if not asks:
         return do.emit("not", take, cls, rt=rt, verb=verb, say="Nothing to answer")
     if p.get("n"):
-        if p["n"] > len(asks):
-            return do.emit("not", take, cls, rt=rt, verb=verb, say=f"There is no approval {p['n']}")
-        one = asks[p["n"] - 1]
-    elif p.get("name"):
+        return _which(decision, verb, asks, ctx)
+    if p.get("name"):
         hits, _ = pick(p["name"], asks)
         if not hits:
             return do.emit("not", take, cls, rt=rt, verb=verb, heard=heard,
@@ -503,7 +535,7 @@ def _which(decision: str, verb: str, asks: list[dict], ctx: dict) -> dict:
     do, rt, take, cls = ctx["do"], ctx["rt"], ctx["take"], str(ctx["win"].get("class") or "")
     word = {"allow": "Allow", "always": "Allow always", "deny": "Deny"}[decision]
     plans = [dict(_answer_plan(a, decision, verb, cls), check=True) for a in asks[:5]]
-    opts = [clip(f"{who(a)} · {ask_line(a)}", 60) for a in asks[:5]]
+    opts = [clip(shown(a), 60) for a in asks[:5]]
     return do.ask(rt, take, cls, f"{word} which?", plans, ctx["heard"], opts, verb=verb, voice=True)
 
 
@@ -511,7 +543,13 @@ def _answer_plan(a: dict, decision: str, verb: str, cls: str) -> dict:
     k = a.get("ask") or {}
     word = {"allow": "Allowed", "always": "Allowed always", "deny": "Denied"}[decision]
     return _plan("agent_answer", a, verb, clip(f"{word} · {ask_line(a)}"), cls, id=str(k.get("id") or ""),
-                 decision=decision, destructive=destructive(a), line=ask_line(a), who=who(a))
+                 decision=decision, destructive=destructive(a), line=ask_line(a), who=who(a), whole=whole(a))
+
+
+def card_say(decision: str, destroys: bool) -> str:
+    """The Allow card's question; the destructive check only adds why it matters."""
+    word = "Allow always" if decision == "always" else "Allow"
+    return f"{word}? · it can’t be undone" if destroys else f"{word}?"
 
 
 def _decide(a: dict, decision: str, verb: str, ctx: dict) -> dict:
@@ -521,13 +559,13 @@ def _decide(a: dict, decision: str, verb: str, ctx: dict) -> dict:
         return do.emit("not", take, cls, rt=rt, verb=verb, say="Can’t read it · go to it")
     if decision not in (k.get("can") or []):
         return do.emit("not", take, cls, rt=rt, verb=verb, say="No allow always here")
+    if not whole(a):
+        return do.emit("not", take, cls, rt=rt, verb=verb, say="Can’t read it all · go to it")
     plan = _answer_plan(a, decision, verb, cls)
-    if decision == "always" or plan["destructive"]:
-        word = "Allow always" if decision == "always" else "Deny" if decision == "deny" else "Allow"
-        if decision == "deny":
-            return do.act(plan, rt, ctx["ad"], take)
-        return do.ask(rt, take, cls, f"{word}?", [plan], ctx["heard"], verb=verb, voice=True, what=clip(f"{who(a)} · {ask_line(a)}", 80))
-    return do.act(plan, rt, ctx["ad"], take)
+    if decision == "deny":
+        return do.act(plan, rt, ctx["ad"], take)
+    return do.ask(rt, take, cls, card_say(decision, plan["destructive"]), [plan], ctx["heard"], verb=verb, voice=True,
+                  what=shown(a))
 
 
 def _tell(text: str, p: dict, agents: list[dict], ctx: dict) -> dict:
@@ -612,7 +650,8 @@ def _slash(p: dict, ctx: dict, snap: list[dict] | None) -> dict:
 
 
 WHY = {"changed": "Not done · it changed", "gone": "Not done · it’s gone", "unreadable": "Not done · can’t read it",
-       "unsupported": "Not for this agent", "asking": "Not sent · it’s asking", "none": "No agents to reach"}
+       "unsupported": "Not for this agent", "asking": "Not sent · it’s asking", "none": "No agents to reach",
+       "away": "Not sent · the agent isn’t in front"}
 
 
 def act(plan: dict, rt: Path, ad, take: str = "", do=None, text: str = "") -> dict | None:
@@ -627,10 +666,11 @@ def act(plan: dict, rt: Path, ad, take: str = "", do=None, text: str = "") -> di
     if kind == "agent_answer":
         if plan.get("check"):
             plan = {k: v for k, v in plan.items() if k != "check"}
-            if plan.get("decision") == "always" or (plan.get("destructive") and plan.get("decision") != "deny"):
-                word = "Allow always" if plan.get("decision") == "always" else "Allow"
-                return do.ask(rt, take, cls, f"{word}?", [plan], verb=verb, voice=True,
-                              what=clip(f"{plan.get('who') or ''} · {plan.get('line') or ''}".strip(" ·"), 80))
+            if not plan.get("whole"):
+                return do.emit("not", take, cls, rt=rt, verb=verb, ref=ref, say="Can’t read it all · go to it")
+            if plan.get("decision") != "deny":
+                return do.ask(rt, take, cls, card_say(str(plan.get("decision")), bool(plan.get("destructive"))), [plan],
+                              verb=verb, voice=True, what=f"{plan.get('who') or ''} · {plan.get('line') or ''}".strip(" ·"))
         rid = str(plan.get("id") or "")
         ref += "#" + rid
         r = _cli(["answer", src, key, rid, str(plan.get("decision") or "")])

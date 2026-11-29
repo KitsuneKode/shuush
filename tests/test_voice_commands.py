@@ -166,11 +166,35 @@ def said(rt):
 
 def test_send_presses_enter_in_the_window_captured_at_key_down(world):
     rt, desk = world
-    desk.focus_on = ZEN["address"]
     r = do.route("Send.", T3, rt, desk)
     assert r["result"] == "did" and r["say"] == "Sent · T3 Code" and desk.keys == [("0xa1", "Return", 1)]
     row = json.loads((rt.parent / "state/shuush/do.jsonl").read_text().splitlines()[-1])
     assert row["result"] == "did" and row["verb"] == "send" and "heard" not in row and "Send" not in json.dumps(row)
+
+
+def test_keys_after_focus_moved_ask_first_and_name_the_window(world):
+    rt, desk = world
+    desk.focus_on = ZEN["address"]
+    for words in ("send", "paste", "delete the line", "press enter"):
+        r = do.route(words, T3, rt, desk)
+        assert r["result"] == "ask" and r["say"] == "Do it in T3 Code?" and r["voice"] is True and desk.keys == []
+        assert r["what"].startswith("T3 Code isn’t in front any more")
+        assert do.tap(rt, desk)["result"] == "not" and desk.keys == []
+    r = do.route("yes", ZEN, rt, desk)
+    assert r["result"] == "did" and desk.keys == [("0xa1", "Return", 1)]
+    desk.focus_on = None
+    assert do.route("send", T3, rt, desk)["say"] == "Not done · can’t tell what’s in front" and len(desk.keys) == 1
+
+
+def test_hyprlands_enter_falls_back_to_typing_only_into_focus(monkeypatch):
+    h = do.Hyprland()
+    monkeypatch.setattr(h, "send_keys", lambda *a, **k: (False, ""))
+    typed = []
+    monkeypatch.setattr(do.Key, "send_enter", lambda self, a: typed.append(a) or (True, "wtype"))
+    monkeypatch.setattr(h, "focused", lambda: "0xother")
+    assert h.send_enter("0xa1") == (False, "") and typed == []
+    monkeypatch.setattr(h, "focused", lambda: "0xa1")
+    assert h.send_enter("0xa1") == (True, "wtype") and typed == ["0xa1"]
 
 
 @pytest.mark.parametrize("words,keys,say", [
@@ -206,6 +230,7 @@ def test_keys_go_to_the_target_with_terse_words(world, words, keys, say):
 ])
 def test_a_terminal_gets_its_own_keys(world, words, keys):
     rt, desk = world
+    desk.focus_on = KITTY["address"]
     assert do.route(words, KITTY, rt, desk)["result"] == "did" and desk.keys == keys
 
 
@@ -295,14 +320,15 @@ def test_with_no_window_at_key_down_nothing_is_pressed(world):
     assert do.route("send", {}, rt, desk)["result"] == "not" and desk.keys == []
 
 
-def test_close_asks_first_and_a_tap_confirms(world):
+def test_close_asks_first_and_only_a_voice_confirms(world):
     rt, desk = world
     r = do.route("close window", ZEN, rt, desk)
-    assert r["result"] == "ask" and r["say"] == "Close Zen?" and desk.closed == []
+    assert r["result"] == "ask" and r["say"] == "Close Zen?" and r["voice"] is True and desk.closed == []
     assert r["until_ms"] > do.now_ms()
     r = do.tap(rt, desk)
+    assert r["result"] == "not" and r["say"] == "Say yes to go ahead" and desk.closed == []
+    r = do.route("yes", T3, rt, desk)
     assert r["result"] == "did" and r["say"] == "Closed Zen" and desk.closed == ["0xb2"]
-    assert do.tap(rt, desk)["result"] != "did" or desk.closed == ["0xb2"]
 
 
 def test_a_spoken_confirm_and_a_spoken_no(world):
@@ -338,13 +364,16 @@ def test_escape_dismisses_the_card(world):
 
 def test_control_c_into_an_agents_terminal_asks_first(world):
     rt, desk = world
+    desk.focus_on = AGENT["address"]
     r = do.route("press control c", AGENT, rt, desk)
-    assert r["result"] == "ask" and r["say"] == "Interrupt Claude in kitty?" and desk.keys == []
-    assert do.tap(rt, desk)["result"] == "did" and desk.keys == [("0xd4", "CTRL+c", 1)]
+    assert r["result"] == "ask" and r["say"] == "Interrupt Claude in kitty?" and r["voice"] is True and desk.keys == []
+    assert do.tap(rt, desk)["result"] == "not" and desk.keys == []
+    assert do.route("yes", AGENT, rt, desk)["result"] == "did" and desk.keys == [("0xd4", "CTRL+c", 1)]
 
 
 def test_control_c_into_a_terminal_that_cannot_be_read_asks_too(world, monkeypatch):
     rt, desk = world
+    desk.focus_on = KITTY["address"]
     r = do.route("press control c", KITTY, rt, desk)
     assert r["result"] == "ask" and r["say"] == "Press Ctrl+C in kitty?" and desk.keys == []
     monkeypatch.setattr(do, "agent_in", lambda w: "")
@@ -406,6 +435,7 @@ def test_scratch_that_refuses_when_the_field_no_longer_ends_with_the_take(world,
 
 def test_scratch_that_in_a_terminal_needs_the_take_seen_at_the_caret(world, monkeypatch):
     rt, desk = world
+    desk.focus_on = AGENT["address"]
     last_take(rt, chars=20, text="fix the build please", addr=AGENT["address"])
     r = do.route("scratch that", AGENT, rt, desk)
     assert r["result"] == "not" and r["say"] == "Can’t undo here" and desk.keys == []
@@ -639,6 +669,7 @@ def test_a_terminal_other_than_kitty_scrolls_with_shift(world):
     rt, desk = world
     foot = dict(KITTY, address="0xf6", **{"class": "foot"})
     desk.wins.append(foot)
+    desk.focus_on = foot["address"]
     assert do.route("scroll up", foot, rt, desk)["result"] == "did" and desk.keys == [("0xf6", "SHIFT+Prior", 1)]
 
 
@@ -666,4 +697,5 @@ def test_new_line_in_a_terminal_only_where_an_agent_reads_shift_enter(world, mon
     rt, desk = world
     r = do.route("new line", KITTY, rt, desk)
     assert r["result"] == "not" and r["say"] == "Not in this terminal" and desk.keys == []
+    desk.focus_on = AGENT["address"]
     assert do.route("new line", AGENT, rt, desk)["result"] == "did" and desk.keys == [("0xd4", "SHIFT+Return", 1)]

@@ -98,10 +98,14 @@ def agents_world(tmp_path, monkeypatch):
         def acted(self):
             return [c for c in self.calls() if c["args"][0] != "list"]
 
-        def capture(self, agents, take="1000"):
+        def capture(self, agents, take="1000", pane=""):
             d = rt / "takes" / take
             d.mkdir(parents=True, exist_ok=True)
             (d / "agents.json").write_text(json.dumps({"agents": agents}))
+            if pane:
+                (d / "kitty_pane").write_text(pane)
+            else:
+                (d / "kitty_pane").unlink(missing_ok=True)
             return take
 
         def say(self, words, win=AGENT, take=""):
@@ -164,10 +168,13 @@ def test_the_core_grammar_is_unchanged():
 # ── allow and deny: which ask, and only by its id ────────────────────────────────
 
 
-def test_allow_answers_the_only_pending_ask_by_its_id(agents_world):
+def test_allow_in_the_focused_pane_raises_the_card_and_yes_answers_by_id(agents_world):
     w = agents_world
-    take = w.capture([CLAUDE, CODEX, THREAD])
+    take = w.capture([CLAUDE, CODEX, THREAD], pane="1")
     r = w.say("Allow.", take=take)
+    assert r["result"] == "ask" and r["voice"] is True and r["say"] == "Allow?" and r["what"] == "Claude · kuwai · Run: npm test"
+    assert w.acted() == [] and do.tap(w.rt, w.desk)["say"] == "Say yes to go ahead" and w.acted() == []
+    r = do.route("yes", AGENT, w.rt, w.desk)
     assert r["result"] == "did" and r["say"] == "Allowed · Run: npm test"
     assert w.acted() == [{"args": ["answer", "kitty", "w14.1", "aaaa1111", "allow"], "stdin": ""}]
     row = json.loads(w.ledger().splitlines()[-1])
@@ -177,94 +184,160 @@ def test_allow_answers_the_only_pending_ask_by_its_id(agents_world):
 
 def test_a_request_that_changed_between_hearing_and_acting_is_not_answered(agents_world):
     w = agents_world
-    take = w.capture([CLAUDE, CODEX, THREAD])
+    take = w.capture([CLAUDE, CODEX, THREAD], pane="1")
     w.set([dict(CLAUDE, ask=kask("bbbb2222", "Run: rm -rf build")), CODEX, THREAD])
-    r = w.say("allow", take=take)
+    assert w.say("allow", take=take)["result"] == "ask"
+    r = do.route("yes", AGENT, w.rt, w.desk)
     assert r["result"] == "not" and r["say"] == "Not done · it changed"
     assert w.acted() == [{"args": ["answer", "kitty", "w14.1", "aaaa1111", "allow"], "stdin": ""}]
 
 
 def test_an_agent_gone_before_the_answer_is_not_answered(agents_world):
     w = agents_world
-    take = w.capture([CLAUDE, CODEX, THREAD])
+    take = w.capture([CLAUDE, CODEX, THREAD], pane="1")
     w.set([CODEX, THREAD])
     r = w.say("deny", take=take)
     assert r["result"] == "not" and r["say"] == "Not done · it’s gone"
 
 
-def test_two_pending_the_island_numbers_them_and_a_tap_never_answers(agents_world):
+def test_outside_the_focused_pane_even_the_only_ask_is_chosen_from_a_card(agents_world):
+    w = agents_world
+    for win, pane in ((T3 | {"class": "firefox", "pid": 99}, ""), (AGENT, "2"), (AGENT, ""), (T3, "")):
+        do.dismiss(w.rt, quiet=True)
+        r = w.say("allow", win=win, take=w.capture([CLAUDE, CODEX, THREAD], pane=pane))
+        assert r["result"] == "ask" and r["say"] == "Allow which?" and [o["say"] for o in r["options"]] == ["Claude · kuwai · Run: npm test"]
+        assert w.acted() == []
+    assert do.tap(w.rt, w.desk)["result"] == "not"
+    r = do.route("one", T3, w.rt, w.desk)
+    assert r["result"] == "ask" and r["say"] == "Allow?" and w.acted() == []
+    assert do.route("yes", T3, w.rt, w.desk)["result"] == "did" and w.acted()[-1]["args"][3] == "aaaa1111"
+
+
+def test_a_number_never_answers_by_itself(agents_world):
     w = agents_world
     other = dict(THREAD, ask=kask("thr-req-9", "npm run build", via="t3", can=("allow", "deny", "always")), since=50)
-    w.set([CLAUDE, CODEX, other])
-    take = w.capture([CLAUDE, CODEX, other])
-    r = w.say("allow", win=T3 | {"class": "zen", "pid": 99}, take=take)
-    assert r["result"] == "ask" and r["voice"] is True and r["say"] == "Allow which?"
-    assert [o["say"] for o in r["options"]] == ["Claude · kuwai · Run: npm test", "Claude · kittymux · Run: npm run build"]
-    assert do.tap(w.rt, w.desk)["say"] == "Say yes to go ahead"
-    assert do.confirm(w.rt, w.desk)["say"] == "Say its number"
-    assert w.acted() == []
+    world = [CLAUDE, CODEX, other]
+    w.set(world)
+    for words in ("allow 2", "allow", "allow the second one"):
+        do.dismiss(w.rt, quiet=True)
+        r = w.say(words, win=T3, take=w.capture(world))
+        assert r["result"] == "ask" and r["voice"] is True and r["say"] == "Allow which?"
+        assert [(o["n"], o["say"]) for o in r["options"]] == [(1, "Claude · kuwai · Run: npm test"), (2, "Claude · kittymux · Run: npm run build")]
+    assert do.confirm(w.rt, w.desk)["say"] == "Say its number" and w.acted() == []
     r = do.route("two", T3, w.rt, w.desk)
-    assert r["result"] == "did" and w.acted()[-1]["args"] == ["answer", "t3", "thr-1", "thr-req-9", "allow"]
-    rm = dict(CODEX, ask=kask("ffff6666", "Run: git push --force"), since=60)
-    w.set([CLAUDE, rm])
-    w.say("allow", win=T3 | {"class": "zen", "pid": 99}, take=w.capture([CLAUDE, rm], "1002"))
-    r = do.route("two", T3, w.rt, w.desk)
-    assert r["result"] == "ask" and r["say"] == "Allow?" and r["what"] == "Codex · shuush · Run: git push --force" and len(w.acted()) == 1
-    assert do.route("yes", T3, w.rt, w.desk)["result"] == "did" and w.acted()[-1]["args"][3] == "ffff6666"
+    assert r["result"] == "ask" and r["say"] == "Allow?" and r["what"] == "Claude · kittymux · Run: npm run build" and w.acted() == []
+    assert do.route("yes", T3, w.rt, w.desk)["result"] == "did" and w.acted()[-1]["args"] == ["answer", "t3", "thr-1", "thr-req-9", "allow"]
+    r = w.say("deny 1", win=T3, take=w.capture(world, "1002"))
+    assert r["result"] == "ask" and r["say"] == "Deny which?" and len(w.acted()) == 1
+    r = do.route("one", T3, w.rt, w.desk)
+    assert r["result"] == "did" and w.acted()[-1]["args"] == ["answer", "kitty", "w14.1", "aaaa1111", "deny"]
 
 
-def test_allow_with_a_number_or_a_misheard_name(agents_world):
+def test_a_misheard_name_picks_the_agent_and_allow_still_asks(agents_world):
     w = agents_world
     other = dict(CODEX, ask=kask("cccc3333", "Run: cargo test"), since=20)
     world = [CLAUDE, other, THREAD]
     w.set(world)
-    assert w.say("allow 2", win=T3, take=w.capture(world, "2001"))["say"] == "Allowed · Run: cargo test"
     assert w.say("deny cloud", win=T3, take=w.capture(world, "2002"))["say"] == "Denied · Run: npm test"
-    assert [c["args"] for c in w.acted()] == [["answer", "kitty", "w14.2", "cccc3333", "allow"],
-                                               ["answer", "kitty", "w14.1", "aaaa1111", "deny"]]
-    assert w.say("allow 3", win=T3, take=w.capture(world, "2003"))["say"] == "There is no approval 3"
+    r = w.say("allow codecs", win=T3, take=w.capture(world, "2001"))
+    assert r["result"] == "ask" and r["what"] == "Codex · shuush · Run: cargo test"
+    assert do.route("yes", T3, w.rt, w.desk)["say"] == "Allowed · Run: cargo test"
+    assert [c["args"] for c in w.acted()] == [["answer", "kitty", "w14.1", "aaaa1111", "deny"],
+                                               ["answer", "kitty", "w14.2", "cccc3333", "allow"]]
     assert w.say("allow gemini", win=T3, take=w.capture(world, "2004"))["result"] == "not"
     assert len(w.acted()) == 2
 
 
-def test_the_window_do_was_pressed_over_decides_between_two(agents_world):
+@pytest.mark.parametrize("what,say", [
+    ("Run: npm test", "Allow?"),
+    ("Run: mv notes.txt /tmp/x", "Allow?"),
+    ("Run: sed -i s/a/b/ ~/.bashrc", "Allow?"),
+    ("Delete the customer export", "Allow?"),
+    ("Run: rm -rf ~/build", "Allow? · it can’t be undone"),
+    ("Run: git push --force origin main", "Allow? · it can’t be undone"),
+])
+def test_every_allow_raises_the_card_and_what_destroys_only_says_why(agents_world, what, say):
     w = agents_world
-    elsewhere = dict(THREAD, ask=kask("thr-req-1", "ls", via="t3", can=("allow", "deny", "always")), since=1)
-    world = [CLAUDE, CODEX, elsewhere]
-    w.set(world)
-    r = w.say("allow", win=AGENT, take=w.capture(world))
-    assert r["result"] == "did" and w.acted()[-1]["args"][:3] == ["answer", "kitty", "w14.1"]
+    a = dict(CLAUDE, ask=kask("dddd4444", what))
+    w.set([a])
+    r = w.say("allow", take=w.capture([a], pane="1"))
+    assert r["result"] == "ask" and r["voice"] is True and r["say"] == say and w.acted() == []
+    assert do.tap(w.rt, w.desk)["result"] == "not" and w.acted() == []
+    assert do.route("yes", AGENT, w.rt, w.desk)["result"] == "did" and w.acted()[-1]["args"][-1] == "allow"
 
 
-def test_allow_always_and_what_can_destroy_ask_once_more_by_voice(agents_world):
+def test_allow_always_asks_and_deny_needs_no_card(agents_world):
     w = agents_world
     t = dict(THREAD, ask=kask("thr-req-2", "pnpm test", via="t3", can=("allow", "deny", "always")))
-    world = [t]
-    w.set(world)
-    r = w.say("allow always", win=T3, take=w.capture(world, "3001"))
-    assert r["result"] == "ask" and r["voice"] is True and r["say"] == "Allow always?" and r["what"] == "Claude · kittymux · Run: pnpm test"
-    assert do.tap(w.rt, w.desk)["result"] == "not" and w.acted() == []
+    w.set([t])
+    r = w.say("allow always kittymux", win=T3, take=w.capture([t], "3001"))
+    assert r["result"] == "ask" and r["say"] == "Allow always?" and r["what"] == "Claude · kittymux · Run: pnpm test"
     r = do.route("yes", T3, w.rt, w.desk)
     assert r["result"] == "did" and w.acted() == [{"args": ["answer", "t3", "thr-1", "thr-req-2", "always"], "stdin": ""}]
     rm = dict(CLAUDE, ask=kask("dddd4444", "Run: rm -rf ~/build"))
     w.set([rm])
-    r = w.say("allow", take=w.capture([rm], "3002"))
-    assert r["result"] == "ask" and r["say"] == "Allow?" and r["what"] == "Claude · kuwai · Run: rm -rf ~/build"
-    do.dismiss(w.rt, quiet=True)
-    assert w.say("deny", take=w.capture([rm], "3003"))["result"] == "did"
+    assert w.say("deny", take=w.capture([rm], "3003", pane="1"))["result"] == "did"
     assert w.acted()[-1]["args"][-1] == "deny"
+
+
+@pytest.mark.parametrize("ask", [
+    kask("eeee0001", "Run: " + "npm run build -- --filter=packages/very-long-name " * 2),
+    dict(kask("eeee0002", "src/island/Panel.qml"), tool="Edit"),
+    dict(kask("eeee0003", "notes.md"), tool="Write"),
+])
+def test_what_the_island_cannot_show_in_full_is_never_answered_by_voice(agents_world, ask):
+    w = agents_world
+    a = dict(CLAUDE, ask=ask)
+    w.set([a, CODEX])
+    for words in ("allow", "deny"):
+        r = w.say(words, take=w.capture([a, CODEX], pane="1"))
+        assert r["result"] == "not" and r["say"] == "Can’t read it all · go to it"
+    r = w.say("allow", win=T3, take=w.capture([a, CODEX], "3101"))
+    assert r["result"] == "ask" and r["say"] == "Allow which?"
+    r = do.route("one", T3, w.rt, w.desk)
+    assert r["result"] == "not" and r["say"] == "Can’t read it all · go to it"
+    assert w.acted() == []
+
+
+def test_allow_said_to_an_open_allow_card_answers_it(agents_world, monkeypatch):
+    w = agents_world
+    world = [CLAUDE, CODEX]
+    take = w.capture(world, "3200", pane="1")
+    w.say("allow", take=take)
+    r = _hold(w, monkeypatch, "allow")
+    assert r["result"] == "did" and r["say"] == "Allowed · Run: npm test" and w.acted()[-1]["args"][-1] == "allow"
+    w.say("allow", take=w.capture(world, "3201", pane="1"))
+    r = _hold(w, monkeypatch, "deny")
+    assert r["result"] == "did" and r["say"] == "Denied · Run: npm test" and w.acted()[-1]["args"][-1] == "deny"
+    assert len(w.acted()) == 2 and do.pending_ask(w.rt) is None
+
+
+def test_a_cards_time_is_measured_from_the_key_down_that_answers_it(agents_world):
+    w = agents_world
+    w.say("allow", take=w.capture([CLAUDE], "3300", pane="1"))
+    doc = json.loads((w.rt / "do_ask.json").read_text())
+    pressed = do.now_ms() - 500
+    doc["until_ms"] = pressed + 100
+    (w.rt / "do_ask.json").write_text(json.dumps(doc))
+    assert do.route("yes", AGENT, w.rt, w.desk, card=doc["id"], at=do.now_ms())["say"] == "Nothing to confirm"
+    w.say("allow", take=w.capture([CLAUDE], "3301", pane="1"))
+    doc = json.loads((w.rt / "do_ask.json").read_text())
+    doc["until_ms"] = pressed + 100
+    (w.rt / "do_ask.json").write_text(json.dumps(doc))
+    r = do.route("yes", AGENT, w.rt, w.desk, card=doc["id"], at=pressed)
+    assert r["result"] == "did" and w.acted()[-1]["args"][-1] == "allow"
 
 
 def test_allow_always_is_refused_where_the_agent_has_none(agents_world):
     w = agents_world
-    r = w.say("allow always", take=w.capture([CLAUDE]))
+    r = w.say("allow always", take=w.capture([CLAUDE], pane="1"))
     assert r["result"] == "not" and r["say"] == "No allow always here" and w.acted() == []
 
 
 def test_an_ask_that_cannot_be_read_is_never_answered(agents_world):
     w = agents_world
     blind = dict(CLAUDE, ask=dict(kask("eeee5555", ""), readable=False, can=[]))
-    r = w.say("allow", take=w.capture([blind]))
+    r = w.say("allow", take=w.capture([blind], pane="1"))
     assert r["result"] == "not" and r["say"] == "Can’t read it · go to it" and w.acted() == []
 
 
@@ -392,10 +465,12 @@ def test_the_take_captures_the_agents_and_the_island_shows_the_ask(agents_world,
     (rt / "state").write_text("idle")
     monkeypatch.setattr(do, "cap", lambda *n: True)
     monkeypatch.setattr(do, "muted", lambda: False)
+    monkeypatch.setattr(do, "kitty_focus", lambda win: "1")
     armed, started = [], []
     do.press(rt, w.desk, arm=armed.append)
     do.arm(armed[0], rt, sleep=lambda s: None, start=lambda d: started.append(d) or True, snap=ag.snapshot)
     [d] = started
+    assert (d / "kitty_pane").read_text() == "1"
     kept = json.loads((d / "agents.json").read_text())["agents"]
     assert [a["key"] for a in kept] == ["w14.1", "w14.2", "thr-1"]
     assert oct((d / "agents.json").stat().st_mode & 0o777) == "0o600" and not (d / "agents.pending").exists()
@@ -565,15 +640,30 @@ def test_a_tap_confirms_only_the_card_up_at_key_down(agents_world):
     w = agents_world
     rt = w.rt
     (rt / "state").write_text("idle")
-    do.route("close window", T3, rt, w.desk)
+
+    def card(win):
+        do.ask(rt, "", win["class"], "Go there?", [{"do": "focus", "address": win["address"], "class": win["class"],
+                                                    "verb": "focus", "say": "Went"}], verb="focus")
+    card(T3)
     do.press(rt, w.desk, arm=lambda s: None)
-    do.route("close window", AGENT, rt, w.desk)
+    card(AGENT)
     r = do.release(rt, w.desk)
-    assert r["result"] == "not" and r["say"] == "That question changed" and w.desk.closed == []
+    assert r["result"] == "not" and r["say"] == "That question changed" and w.desk.focus_on == AGENT["address"]
+    w.desk.focus_on = T3["address"]
     do.press(rt, w.desk, arm=lambda s: None)
     r = do.release(rt, w.desk)
-    assert r["result"] == "did" and w.desk.closed == [AGENT["address"]]
+    assert r["result"] == "did" and w.desk.focus_on == AGENT["address"]
     do.dismiss(rt, quiet=True)
     do.press(rt, w.desk, arm=lambda s: None)
+    card(T3)
+    assert do.release(rt, w.desk)["say"] == "That question changed"
     do.route("close window", T3, rt, w.desk)
-    assert do.release(rt, w.desk)["say"] == "That question changed" and w.desk.closed == [AGENT["address"]]
+    do.press(rt, w.desk, arm=lambda s: None)
+    assert do.release(rt, w.desk)["say"] == "Say yes to go ahead" and w.desk.closed == []
+
+
+def test_tell_into_a_pane_where_the_agent_is_no_longer_in_front_says_so(agents_world, monkeypatch):
+    w = agents_world
+    monkeypatch.setattr(ag, "_cli", lambda args, stdin=None, timeout=12.0: {"ok": False, "why": "away"})
+    r = w.say("tell codex run the tests", take=w.capture([CLAUDE, CODEX]))
+    assert r["result"] == "not" and r["say"] == "Not sent · the agent isn’t in front"

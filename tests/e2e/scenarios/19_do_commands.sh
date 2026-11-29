@@ -41,8 +41,11 @@ scn_run() {
     check_eq "ctrl+c into a terminal that may run an agent: asks first" "ask|Press Ctrl+C in kitty?" "$(do_res)|$(do_say)"
     check_eq "ctrl+c: nothing pressed while it asks" "$expect|" "$(kitty_text "$main_log"; printf '|')"
     e2e_env shuush do tap >/dev/null 2>&1
+    check_eq "ctrl+c: a tap on Do does not confirm it" "not|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
+    do_hold "Press Control C."
+    do_hold "yes"
     expect+=$'\x03'
-    check_eq "ctrl+c: a tap on Do confirms" "did|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
+    check_eq "ctrl+c: a spoken yes confirms" "did|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
 
     do_hold "copy that"
     check_eq "copy in a terminal: Ctrl+Shift+C, which the terminal keeps" "Copied|$expect|" "$(do_say)|$(kitty_text "$main_log"; printf '|')"
@@ -72,9 +75,18 @@ scn_run() {
     check_eq "workspace 1" "1" "$(sway_ws)"
     e2e_wait "focus back on the first terminal" 3 focus_is "$main_id" || true
 
+    local tap1 tap2 w1 w2
+    check_true "every key a command sent was a key, never text" wtype_only_keys "$w0"
+    tap1=$(expect_clean "um tap this one")
+    take_run "um tap this one"; expect+="$tap1"; sleep 0.4
     e2e_env shuush do press >/dev/null 2>&1; sleep 0.05; e2e_env shuush do release >/dev/null 2>&1
     expect+=$'\n'
     check_eq "a tap still sends" "sent|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
+    e2e_env shuush do press >/dev/null 2>&1; sleep 0.05; e2e_env shuush do release >/dev/null 2>&1
+    check_eq "a second tap for the same take sends nothing" "none|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
+    tap2=$(expect_clean "um and this one")
+    take_run "um and this one"; expect+="$tap2"; sleep 0.4
+    w1=$(wtype_lines)
     e2e_env shuush do press >/dev/null 2>&1; sleep 0.17; e2e_env shuush do release >/dev/null 2>&1
     expect+=$'\n'
     check_eq "a tap that outlived the arm: its command take is dropped, and it sends" "sent|$expect|" "$(do_res)|$(kitty_text "$main_log"; printf '|')"
@@ -113,10 +125,13 @@ scn_run() {
     check_eq "never mind: the card goes, the window stays" "cancelled|$main_id" "$(do_res)|$(sway_find kitty e2e-main)"
     do_hold "close this"
     e2e_env shuush do tap >/dev/null 2>&1
+    check_eq "close, then a tap: nothing closed" "not|$main_id" "$(do_res)|$(sway_find kitty e2e-main)"
+    do_hold "close this"
+    do_hold "yes"
     e2e_wait "the window to close" 3 bash -c "[ -z \"\$(sway -t get_tree | jq -r '.. | objects | select(.id? == $main_id) | .id')\" ]"
-    check_eq "close, then a tap: closed" "did|Closed kitty|" "$(do_res)|$(do_say)|$(sway_find kitty e2e-main)"
+    check_eq "close, then a spoken yes: closed" "did|Closed kitty|" "$(do_res)|$(do_say)|$(sway_find kitty e2e-main)"
 
-    check_true "every key a command sent was a key, never text" wtype_only_keys "$w0"
+    check_true "and after the taps' own takes, still only keys" wtype_only_keys "$w1"
     e2e_env shuush stats reliability --days 1 --json >/dev/null 2>&1
     local cmds journal
     cmds=$(for d in "$E2E_RT_VOX"/takes/*/; do [ -e "$d/command" ] && basename "$d"; done | sort -u | tr '\n' ' ')

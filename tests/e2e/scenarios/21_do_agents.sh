@@ -1,4 +1,4 @@
-# desc: agents by voice (the Do key held, heard through the daemon): kuwai's real kuwai-agents over fake kittymux panes (two kitty windows, a permission hook) and a fake T3 approval source; allow and deny by the request's own id, the island naming the approval while Do is held, two pending at once (numbered; a tap answers nothing), a request that changed while speaking and an agent gone (nothing answered), misheard names, tell into a pane by kitty's remote control, stop (asks by voice), status; no capture at key-down decides nothing (a request that came after is not answered); a card answers only by its own id (a click or a spoken yes on a replaced card does nothing); the Do log keeps ids, never words
+# desc: agents by voice (the Do key held, heard through the daemon): kuwai's real kuwai-agents over fake kittymux panes (two kitty windows, a permission hook) and a fake T3 approval source; allow (always a card, answered by a spoken yes) and deny by the request's own id, the island naming the approval in the focused pane while Do is held, two pending at once (numbered on a card; a number alone answers nothing; a tap answers nothing), an ask too long to show (never answered by voice), a request that changed while speaking and an agent gone (nothing answered), misheard names, tell into a pane by kitty's remote control, stop (asks by voice), status; no capture at key-down decides nothing (a request that came after is not answered); a card answers only by its own id (a click or a spoken yes on a replaced card does nothing); the Do log keeps ids, never words
 SCN_TIMEOUT=480
 AG=""; KUWAI_HOME=""; HOOKS=()
 
@@ -55,9 +55,9 @@ do_finish() {  # what is said
 
 scn_run() {
     do_reset
-    TARGET_KITTY_REMOTE=1 target_kitty other "e2e-codex" || { _rec false "the codex terminal starts" ok failed; return; }
+    TARGET_KITTY_REMOTE=1 TARGET_KITTY_AS=codex target_kitty other "e2e-codex" || { _rec false "the codex terminal starts" ok failed; return; }
     local other_log="$TARGET_KITTY_LOG" other_id="$TARGET_LAST_ID" other_pid="$TARGET_LAST_PID"
-    TARGET_KITTY_REMOTE=1 target_kitty main "e2e-claude" || { _rec false "the claude terminal starts" ok failed; return; }
+    TARGET_KITTY_REMOTE=1 TARGET_KITTY_AS=claude target_kitty main "e2e-claude" || { _rec false "the claude terminal starts" ok failed; return; }
     local main_log="$TARGET_KITTY_LOG" main_id="$TARGET_LAST_ID" main_pid="$TARGET_LAST_PID"
     local mw ow
     mw=$(kitten_to "$main_pid" ls | jq -r '.[0].tabs[0].windows[0].id')
@@ -73,7 +73,10 @@ scn_run() {
     do_press "Allow."
     check_eq "while Do is held the island names the approval" "Claude · kuwai · Run: npm test" "$(do_shown)"
     do_finish "allow"
-    check_eq "allow: did, in the island's words" "did|Allowed · Run: npm test" "$(do_res)|$(do_say)"
+    check_eq "allow raises the card, answered only by voice" "ask|Allow?|true|0" "$(do_res)|$(do_say)|$(jq -r .voice "$E2E_RT_VOX/do.json")|$(answers | wc -l)"
+    check_true "the take kept the pane that had focus at key-down" bash -c "grep -qx '$mw' \$(ls -td '$E2E_RT_VOX'/takes/*/ | head -1)kitty_pane"
+    do_hold "yes"
+    check_eq "yes: did, in the island's words" "did|Allowed · Run: npm test" "$(do_res)|$(do_say)"
     e2e_wait "the hook to take the answer" 3 grep -q "hook $MK 1111aaaa2222bbbb allow" "$AG/answers.log" || true
     check_eq "the hook got allow with its own request id" "hook $MK 1111aaaa2222bbbb allow" "$(answers)"
     check_true "the take kept the agents it saw at key-down" bash -c "ls '$E2E_RT_VOX'/takes/*/agents.json >/dev/null 2>&1"
@@ -84,6 +87,8 @@ scn_run() {
     do_shown >/dev/null
     hook_on "$MK" 5555eeee6666ffff "Run: rm -rf node_modules"
     do_finish "allow"
+    check_eq "the card names what was shown at key-down" "ask|Claude · kuwai · Run: npm run lint" "$(do_res)|$(jq -r .what "$E2E_RT_VOX/do.json")"
+    do_hold "yes"
     check_eq "the request changed while speaking: not done" "not|Not done · it changed" "$(do_res)|$(do_say)"
     sleep 0.4
     check_eq "the changed request: nothing answered, the new one still waits" "hook $MK 1111aaaa2222bbbb allow|5555eeee6666ffff" \
@@ -102,18 +107,26 @@ scn_run() {
     e2e_env shuush do tap >/dev/null 2>&1
     check_eq "a tap on Do answers nothing" "not|Say yes to go ahead|$n0" "$(do_res)|$(do_say)|$(answers | wc -l)"
     do_hold "allow two"
-    check_eq "allow two: the T3 approval, through kuwai-t3-answer" "did|t3 thr-1 req-77 accept" "$(do_res)|$(answers | tail -1)"
+    check_eq "allow two: a number alone answers nothing, the numbered card is up again" "ask|Allow which?|$n0" "$(do_res)|$(do_say)|$(answers | wc -l)"
+    do_hold "two"
+    check_eq "two: the T3 approval, written out on its Allow card" "ask|Allow?|Codex · rice · Run: pnpm build" \
+        "$(do_res)|$(do_say)|$(jq -r .what "$E2E_RT_VOX/do.json")"
+    do_hold "yes"
+    check_eq "yes: the T3 approval, through kuwai-t3-answer" "did|t3 thr-1 req-77 accept" "$(do_res)|$(answers | tail -1)"
     do_hold "Deny."
+    check_eq "deny outside the asking pane: the one still pending, on a numbered card" "ask|Deny which?" "$(do_res)|$(do_say)"
+    do_hold "one"
     e2e_wait "the hook to take the answer" 3 grep -q "5555eeee6666ffff deny" "$AG/answers.log" || true
-    check_eq "deny: the one still pending (it would destroy, a deny needs no card)" "did|hook $MK 5555eeee6666ffff deny" "$(do_res)|$(answers | tail -1)"
+    check_eq "one: denied (a deny needs no second card)" "did|hook $MK 5555eeee6666ffff deny" "$(do_res)|$(answers | tail -1)"
 
     # The agent gone between hearing and acting.
     t3_set "[$(t3_ask thr-2 req-88 "make deploy" kittymux claudeAgent)]"
     n0=$(answers | wc -l)
-    do_press "allow"
-    check_eq "the only approval anywhere is the one shown" "Claude · kittymux · Run: make deploy" "$(do_shown)"
+    do_press "deny"
+    check_eq "outside its pane the only approval anywhere is counted, not named" "1 waiting · say allow to choose" "$(do_shown)"
+    do_finish "deny"
     t3_set '[]'
-    do_finish "allow"
+    do_hold "one"
     check_eq "the agent was gone: not done" "not|Not done · it’s gone" "$(do_res)|$(do_say)"
     check_eq "the agent gone: nothing answered" "$n0" "$(answers | wc -l)"
 
@@ -121,8 +134,10 @@ scn_run() {
     hook_on "$MK" 7777aaaa8888bbbb "Run: cargo test"
     t3_set "[$(t3_ask thr-3 req-99 "cargo publish" rice)]"
     do_hold "allow cloud"
+    check_eq "allow cloud: Claude's ask, by sound, on its card" "ask|Claude · kuwai · Run: cargo test" "$(do_res)|$(jq -r .what "$E2E_RT_VOX/do.json")"
+    do_hold "allow"
     e2e_wait "the hook to take the answer" 3 grep -q "7777aaaa8888bbbb" "$AG/answers.log" || true
-    check_eq "allow cloud: Claude's ask, by sound" "did|hook $MK 7777aaaa8888bbbb allow" "$(do_res)|$(answers | tail -1)"
+    check_eq "allow said to the open Allow card answers it" "did|hook $MK 7777aaaa8888bbbb allow" "$(do_res)|$(answers | tail -1)"
     do_hold "deny code x"
     check_eq "deny code x: Codex's" "did|t3 thr-3 req-99 decline" "$(do_res)|$(answers | tail -1)"
     do_hold "go to agent kawaii"
@@ -155,6 +170,18 @@ scn_run() {
     do_hold "what are the agents doing"
     check_eq "status: a short summary" "status|1 needs you · 1 working" "$(do_res)|$(do_say)"
     check_eq "status: the agents by number" "1 Claude · kuwai · Needs you|2 Codex · shuush · working" "$(jq -r '.hint | join("|")' "$E2E_RT_VOX/do.json")"
+
+    # An ask too long for the island is never answered by voice.
+    sway_focus "$main_id"; sleep 0.2
+    hook_on "$MK" 8888aaaa9999bbbb "Run: npm run build -- --filter=packages/a-very-long-package-name --verbose"
+    n0=$(answers | wc -l)
+    do_hold "allow"
+    check_eq "an ask the island can't show in full: not answered by voice" "not|Can’t read it all · go to it|$n0" "$(do_res)|$(do_say)|$(answers | wc -l)"
+    do_hold "deny"
+    check_eq "nor denied" "not|$n0" "$(do_res)|$(answers | wc -l)"
+    hook_on "$MK" 8888aaaa9999cccc "Run: true"
+    do_hold "deny"
+    e2e_wait "the hook to take the answer" 3 grep -q "8888aaaa9999cccc deny" "$AG/answers.log" || true
 
     # The capture at key-down failed (kuwai-agents could not be reached), then a request came while speaking:
     # allow decides nothing on a later listing.

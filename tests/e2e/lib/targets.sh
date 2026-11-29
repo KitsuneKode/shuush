@@ -33,10 +33,13 @@ target_kitty() {
     # the way kittymux's kitty listens, for what reaches a pane by its window id.
     local rc=(-o allow_remote_control=no)
     [ -n "${TARGET_KITTY_REMOTE:-}" ] && rc=(-o allow_remote_control=socket-only -o "listen_on=unix:$E2E_RUN/mykitty")
+    # TARGET_KITTY_AS=codex: the program runs under that name (argv[0]), the way an agent's pane looks to kitty.
+    local run=(python3 -I "$E2E_DIR/apps/term_target.py" "$tlog")
+    [ -n "${TARGET_KITTY_AS:-}" ] && run=(bash -c 'exec -a "$0" python3 -I "$1" "$2"' "$TARGET_KITTY_AS" "$E2E_DIR/apps/term_target.py" "$tlog")
     e2e_spawn "kitty-$name" kitty --config NONE --class kitty --title "$title" \
         -o confirm_os_window_close=0 -o shell_integration=disabled "${rc[@]}" \
         -o update_check_interval=0 -o remember_window_size=no -o initial_window_width=900 -o initial_window_height=400 \
-        python3 -I "$E2E_DIR/apps/term_target.py" "$tlog"
+        "${run[@]}"
     e2e_wait "kitty $name to show" 15 bash -c "grep -q ready '$tlog'" || { log "kitty did not come up"; tail -5 "$E2E_LOGS/kitty-$name.log" >&2; return 1; }
     TARGET_LAST_ID="$(sway_find kitty "$title")"
     [ -n "$TARGET_LAST_ID" ] || { log "kitty window not in the tree"; return 1; }

@@ -72,7 +72,8 @@ cmd "$K" "new line";                 ok "kitty: new line at a shell is refused (
 before=$(k_of "$K")
 cmd "$K" "press control c";          ok "kitty: Ctrl+C asks first" "ask|$before" "$(do_res)|$(k_of "$K")"
 e2e_env shuush do tap >/dev/null 2>&1; sleep 0.4
-ok "kitty: a tap confirms Ctrl+C" C-c "$(last_k "$K")"
+ok "kitty: a tap does not confirm Ctrl+C" "not|$before" "$(do_res)|$(k_of "$K")"
+cmd "$K" "yes";                      ok "kitty: a spoken yes confirms Ctrl+C" C-c "$(last_k "$K")"
 ok "kitty: no command's words were typed" 0 "$(v_of "$K")"
 
 for T in Z E; do
@@ -104,7 +105,10 @@ zk=$(k_of "$Z")
 focus "$K"
 mic_play "$(take_wav "press escape" 330)"; mic_wait; sleep 0.15
 e2e_env shuush do release >/dev/null 2>&1; sleep 0.5
-ok "focus moved during the take: Escape still went to Zen, by window" "Escape|$kb" "$(last_k "$Z")|$(title_of "$K")"
+ok "focus moved during the take: nothing pressed, a card names Zen and asks" "ask|true|$zk|$kb" \
+    "$(do_res)|$(jq -r .voice "$RT/do.json")|$(k_of "$Z")|$(title_of "$K")"
+cmd "$K" "yes"
+ok "yes: Escape went to Zen, by window" "Escape|$kb" "$(last_k "$Z")|$(title_of "$K")"
 ok "focus moved during the take: focus stayed where it was moved" "$K" "$(active)"
 
 # Windows by name, workspaces, the next window.
@@ -129,8 +133,10 @@ ok "no command ever called wtype" "$w0" "$(wtype_lines)"
 kitty --class probe-close -o confirm_os_window_close=0 python3 "$A/term.py" >"$LOG/kitty-close.log" 2>&1 &
 C=$(wait_win probe-close)
 cmd "$C" "close window";             ok "close asks first" "ask|Close Probe close?|$C" "$(do_res)|$(do_say)|$(addr_of probe-close)"
-e2e_env shuush do tap >/dev/null 2>&1; sleep 0.8
-ok "a tap on Do closes it" "did|" "$(do_res)|$(addr_of probe-close)"
+e2e_env shuush do tap >/dev/null 2>&1; sleep 0.4
+ok "a tap on Do does not close it" "not|$C" "$(do_res)|$(addr_of probe-close)"
+cmd "$C" "yes";                      sleep 0.8
+ok "a spoken yes closes it" "did|" "$(do_res)|$(addr_of probe-close)"
 
 # How long from the key's release to the thing done (the fake transcriber answers at once:
 # this is the daemon's stop and release tail, the file hand-over and the router).
@@ -178,7 +184,10 @@ if [ -x "$KU/bin/kuwai-agents" ]; then
     for i in $(seq 50); do [ -s "$MS/asks/w$CPID.1.json" ] && break; sleep 0.1; done
     before=$(title_of "$C")
     cmd "$C" "slash compact";         ok "a pane that is asking: slash compact refused, nothing typed" "not|$before" "$(do_res)|$(title_of "$C")"
-    cmd "$C" "allow";                 sleep 0.4
+    cmd "$C" "allow"
+    [ "$(do_say)" = "Allow which?" ] && cmd "$C" "one"
+    ok "allow raises the card, by voice" "ask|Allow?|true" "$(do_res)|$(do_say)|$(jq -r .voice "$RT/do.json")"
+    cmd "$C" "yes";                   sleep 0.4
     ok "allow over the agent's window: its hook got allow with the request's id" "did|Allowed · Run: npm test|hook w$CPID.1 9999aaaa0000bbbb allow" \
         "$(do_res)|$(do_say)|$(tail -1 "$AG/answers.log")"
     cmd "$C" "slash compact";         sleep 0.4

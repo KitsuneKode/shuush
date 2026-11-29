@@ -1191,12 +1191,12 @@ class DeliveryServer:
                 text, rt, env,
                 app_family=app_family, toml_doc=toml_doc, keep_on_clipboard=keep_clip,
             )
-            if ok and do_submit:
+            if ok and do_submit and target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
                 send_return(env)
         else:
             ok, _err = type_text(text, env)
             method = "type" if ok else "failed"
-            if ok and do_submit:
+            if ok and do_submit and target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
                 send_return(env)
 
         if job.capture_dir:

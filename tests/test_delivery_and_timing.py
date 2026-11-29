@@ -843,3 +843,27 @@ def test_cancel_and_skip_in_shuush_delivery_mode(tmp_path: Path) -> None:
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2)
+
+
+def test_auto_submit_presses_enter_only_while_the_target_still_has_focus(tmp_path: Path, monkeypatch) -> None:
+    """Typing can cross a focus change: Enter is re-checked against the take's window right before it goes."""
+    import shuush_deliver as sd
+    rt = tmp_path / "rt"
+    cap = rt / "takes" / "1800000000000000000"
+    cap.mkdir(parents=True)
+    focus = iter([True, False])
+    returns: list[int] = []
+    monkeypatch.setattr(sd, "target_still_focused", lambda *a, **k: next(focus))
+    monkeypatch.setattr(sd, "type_text", lambda text, env: (True, ""))
+    monkeypatch.setattr(sd, "send_return", lambda env: returns.append(1) or True)
+    monkeypatch.setattr(sd, "is_private_take", lambda *a: False)
+    srv = sd.DeliveryServer(tmp_path / "sock")
+    monkeypatch.setattr(srv, "_finalize_result", lambda *a, **k: None)
+    job = sd.TakeJob(take_id="1800000000000000000", seq=1, raw="ship it", mode="default", profile="", session_id="s",
+                     capture_dir=cap, transcript_ready_ms=0)
+    srv._deliver_whole(job, "ship it", {}, {"PP_AUTO_SUBMIT": "1", "PP_SMART_JOIN": "0"}, rt, {})
+    assert returns == []
+    focus = iter([True, True])
+    monkeypatch.setattr(sd, "target_still_focused", lambda *a, **k: next(focus))
+    srv._deliver_whole(job, "ship it", {}, {"PP_AUTO_SUBMIT": "1", "PP_SMART_JOIN": "0"}, rt, {})
+    assert returns == [1]

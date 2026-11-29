@@ -197,6 +197,14 @@ start() {  # [profile]
         : > "$dir/pp_private"
         set_privacy "$dir" private
     fi
+    # The kitty pane the take goes into, by its window id: a tap of Do sends Enter only there.
+    (
+        k_pid=$(jq -r 'select((.class // "") | test("(^|[-._])kitty($|[-._])"; "i")) | .pid // 0' <<< "$win" 2>/dev/null)
+        k_sock="${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$k_pid"
+        [[ "$k_pid" =~ ^[0-9]+$ ]] && [ "$k_pid" != 0 ] && [ -S "$k_sock" ] || exit 0
+        pane=$(timeout 0.35 kitten @ --to "unix:$k_sock" ls --match state:focused 2>/dev/null | jq -r '[.[].tabs[].windows[].id] | first // empty')
+        [[ "$pane" =~ ^[0-9]{1,10}$ ]] && printf '%s' "$pane" > "$dir/kitty_pane"
+    ) 9>&- >/dev/null 2>&1 &
     # Readers of the original flat files include the outline and older HUDs.
     ln -s "$dir/target_window" "$dir/window.link" && mv -Tf "$dir/window.link" "$rt/target_window" || exit 1
     # A thicker border on that window until the text lands. Color is left alone.

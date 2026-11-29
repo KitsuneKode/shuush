@@ -35,6 +35,7 @@ RT="$XDG_RUNTIME_DIR/voxtype"; mkdir -p "$RT"
 tap_into() {  # address class -> the real shuush do tap, with a take bound to that window
   local t; t=$(date +%s%N); mkdir -p "$RT/takes/$t"
   printf '{"address":"%s","class":"%s","title":"x","pid":1}' "$1" "$2" > "$RT/takes/$t/target_window"
+  echo delivered > "$RT/takes/$t/disposition"
   echo "$t" > "$RT/current_capture"; echo idle > "$RT/state"
   python3 -I "$DO" tap >/dev/null 2>&1
   jq -r '.result' "$RT/do.json"

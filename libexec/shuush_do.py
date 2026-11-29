@@ -13,8 +13,12 @@
 
 A tap sends: Enter in the window the last take went into, the window captured
 at that take's key-down, only while it exists and has focus; in a running take
-it finishes the take and sends once its receipt says it was typed. A tap while
-a card is up confirms the card instead.
+it finishes the take and sends once its receipt says it was typed. Once per
+take, within SEND_FOR_S (60) of its receipt; in a kitty that listens for remote
+control, only into the pane the take went into (by its window id). A tap while a card is up confirms the card
+instead; a card for closing, quitting or interrupting is answered only by voice.
+
+A command take that is never released (a lost key-up) stops after HEAR_S.
 
 A hold is a command take. It runs under voxtype's file output (`record start
 --file`), so it has no way to type and no live words in the field: the words
@@ -25,7 +29,10 @@ shuush_command.py; a miss does nothing and says what was heard. The target is
 the window that had focus at key-down: keys go to it by window (Hyprland's
 send_shortcut), or, on sway and niri, only while it still has focus. Closing a
 window, and Ctrl+C or Ctrl+D into a terminal that may run an agent, raise a
-card first: tap Do or say "confirm" within six seconds.
+card first: say "yes" or "confirm" within six seconds of pressing Do (a card's
+time is measured from the key-down of the take that answers it). Keys go only
+into the window that had focus at key-down while it still has it; when focus
+has moved, a card names the window and asks first.
 
 A card has its own id, and each of its options one. Whatever answers a card names
 the one it saw: a click the card the island shows, a tap or a spoken "yes" / "no"
@@ -76,6 +83,7 @@ ARM_MS = 180
 WAIT_S = rel.SETTLE_TIMEOUT_S
 SETTLE_MS = 150
 HEAR_S = 20
+SEND_FOR_S = 60
 ASK_MS = 6000
 SCRATCH_MAX_S = 15 * 60
 SCRATCH_MAX_CHARS = 4000
@@ -271,7 +279,9 @@ class Hyprland:
 
     def send_enter(self, addr: str) -> tuple[bool, str]:
         ok, via = self.send_keys(addr, [], "Return")
-        return (ok, via) if ok else Key().send_enter(addr)
+        if ok:
+            return ok, via
+        return Key().send_enter(addr) if self.focused() == addr else (False, "")
 
     def focus(self, addr: str) -> bool:
         return self.valid(addr) and self._dispatch("hl.dsp.focus({ window = \"address:%s\" })" % addr,
@@ -469,6 +479,47 @@ def next_agent() -> bool:
     return _run(["qs", "ipc", "-p", kuwai_shell(), "call", "agents", "go"], timeout=3)[0] == 0
 
 
+def _kitty_sock(win: dict) -> str:
+    pid = str(win.get("pid") or "")
+    sock = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / f"mykitty-{pid}"
+    return str(sock) if is_kitty(str(win.get("class") or "")) and pid.isdigit() and sock.is_socket() else ""
+
+
+def kitty_focus(win: dict) -> str | None:
+    """The kitty window (pane) id that has focus in this kitty, None when it can't be read."""
+    sock = _kitty_sock(win)
+    if not sock or not shutil.which("kitten"):
+        return None
+    doc = _json(["kitten", "@", "--to", f"unix:{sock}", "ls", "--match", "state:focused"])
+    ids = [w.get("id") for o in doc or [] for t in o.get("tabs") or [] for w in t.get("windows") or []] \
+        if isinstance(doc, list) else []
+    return str(ids[0]) if ids and isinstance(ids[0], int) else None
+
+
+def kitty_enter(win: dict, pane: str) -> bool:
+    sock = _kitty_sock(win)
+    if not sock or not pane.isdigit() or not shutil.which("kitten"):
+        return False
+    return _run(["kitten", "@", "--to", f"unix:{sock}", "send-key", "--match", f"id:{pane}", "enter"])[0] == 0
+
+
+def receipt_of(take: str, rt: Path) -> tuple[str, float | None]:
+    """(how the take ended, when its receipt was written): from the take itself while outcome.json is
+    still its own, else from the journal; ("", None) while it has none."""
+    kind = ended(take, rt)
+    if kind:
+        d = rt / "takes" / take
+        with contextlib.suppress(OSError):
+            return kind, (d / "disposition").stat().st_mtime
+        with contextlib.suppress(OSError):
+            return kind, (rt / "outcome.json").stat().st_mtime
+        return kind, None
+    for r in reversed(rel._rows(rel.default_outcomes())):
+        if str(r.get("take_id") or "") == take and str(r.get("outcome") or "") not in ("", "started"):
+            return rel.CANON.get(str(r["outcome"]), "failed"), rel._epoch(r.get("ts"))
+    return "", None
+
+
 # ── phase 1: a tap sends ─────────────────────────────────────────────────────────
 
 
@@ -488,8 +539,27 @@ def send(take: str, rt: Path, ad=None) -> dict:
         return emit("moved", take, cls, rt=rt)
     if focus is None:
         return emit("failed", take, cls, "which window has focus could not be read", rt=rt)
-    ok, via = ad.send_enter(addr)
+    d = rt / "takes" / take
+    kind, at = receipt_of(take, rt)
+    if kind != "delivered":
+        return emit("unsent", take, cls, "the take has no receipt that it was typed", rt=rt)
+    if at is None or time.time() - at > SEND_FOR_S:
+        return emit("none", take, cls, "the take is too old to send", rt=rt)
+    pane = ""
+    if _kitty_sock(w):
+        pane = _read(d / "kitty_pane")
+        if not pane or kitty_focus(w) != pane:
+            return emit("moved", take, cls, "not the pane the take went into", rt=rt)
+    try:
+        os.close(os.open(d / "sent", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return emit("none", take, cls, "already sent", rt=rt)
+    except OSError:
+        return emit("failed", take, cls, "the take could not be marked", rt=rt)
+    ok, via = (kitty_enter(w, pane), "kitty") if pane else ad.send_enter(addr)
     if not ok:
+        with contextlib.suppress(OSError):
+            (d / "sent").unlink()
         return emit("failed", take, cls, "the key could not be sent", rt=rt)
     return emit("sent", take, cls, via=via, rt=rt)
 
@@ -552,15 +622,16 @@ def finish_take(rt: Path) -> None:
     _run([str(toggle), "hold"], timeout=5)
 
 
-def tap(rt: Path | None = None, ad=None, card: str | None = None, **kw) -> dict:
-    """`card`: the card up when Do went down ("" none); None, a tap with no key (the card up now)."""
+def tap(rt: Path | None = None, ad=None, card: str | None = None, at: int | None = None, **kw) -> dict:
+    """`card`: the card up when Do went down ("" none), `at` when that was; None, a tap with no key
+    (the card up now)."""
     rt = rt or runtime()
-    up = pending_ask(rt)
+    up = pending_ask(rt, at)
     if up and up.get("voice"):
         return emit("not", str(up.get("take_id") or ""), str(up.get("class") or ""), rt=rt, verb="confirm",
                     say="Say yes to go ahead")
     if up:
-        return confirm(rt, ad, ask_id=card_id(rt) if card is None else card)
+        return confirm(rt, ad, ask_id=card_id(rt) if card is None else card, at=at)
     take = _read(rt / "current_capture")
     d = rt / "takes" / take
     if not take.isdigit() or not d.is_dir():
@@ -714,17 +785,46 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
         (ask_field or field_known)(d, win)
     if snap is not None or start is None:
         listen_for_agents(rt, d, take, win, snap or shuush_agents.snapshot)
+    if start is None:
+        watch(rt, stamp, take)
     return 0
+
+
+def watch(rt: Path, stamp: str, take: str, sleep=time.sleep, stop=None) -> bool:
+    """A command take whose key-up never came (a lost release, a reload mid-hold) stops HEAR_S
+    after key-down, doing nothing. True when it stopped it."""
+    end = int(stamp) + HEAR_S * 1000
+    while now_ms() < end:
+        sleep(min(1.0, max(0.05, (end - now_ms()) / 1000)))
+        doc = _jread(rt / "do_take")
+        if not isinstance(doc, dict) or str(doc.get("take")) != take or _read(rt / "do_down") != stamp:
+            return False
+    with _lock(rt):
+        doc = _jread(rt / "do_take")
+        if not isinstance(doc, dict) or str(doc.get("take")) != take or _read(rt / "do_down") != stamp:
+            return False
+        doc["cancelled"] = True
+        with contextlib.suppress(OSError):
+            _write(rt / "do_take", json.dumps(doc))
+            (rt / "takes" / take / "dropped").write_text("1")
+    (stop or (lambda: _run([voxtype_bin(), "record", "cancel"], timeout=3)))()
+    emit("cancelled", take, str(rel._take_window(rt / "takes" / take).get("class") or ""), rt=rt, verb="cancel",
+         say="Stopped · Do was held too long")
+    return True
 
 
 def listen_for_agents(rt: Path, d: Path, take: str, win: dict, snap) -> None:
     """The agents as they are at key-down, kept with the take; while it still listens, the
     island shows the approval "allow" would answer."""
+    pane = kitty_focus(win)
+    if pane:
+        with contextlib.suppress(OSError):
+            (d / "kitty_pane").write_text(pane)
     try:
         agents = snap(d)
     except Exception:
         return
-    pv = shuush_agents.preview(agents, win)
+    pv = shuush_agents.preview(agents, win, focus_of(win, pane or ""))
     if not pv:
         return
     with _lock(rt):
@@ -756,12 +856,13 @@ def release(rt: Path | None = None, ad=None, **kw) -> dict:
             with contextlib.suppress(OSError):
                 (rt / f).unlink()
         cmd = command_take(rt, down) if down else None
+    at = int(down) if down.isdigit() else None
     held = now_ms() - int(down) if down.isdigit() else 0
     tap_ms = int(os.environ.get("SHUUSH_TAP_MS", TAP_MS) or TAP_MS)
     if held < tap_ms:
         if cmd:
             drop_take(rt, cmd)
-        return tap(rt, ad, card=card, **kw)
+        return tap(rt, ad, card=card, at=at, **kw)
     if cmd and cmd.get("cancelled"):
         with contextlib.suppress(OSError):
             (rt / "do_take").unlink()
@@ -769,8 +870,8 @@ def release(rt: Path | None = None, ad=None, **kw) -> dict:
     if cmd:
         return hear(rt, cmd, ad, **kw)
     state = _read(rt / "state")
-    if state in LIVE or state == "transcribing" or pending_ask(rt):
-        return tap(rt, ad, card=card, **kw)
+    if state in LIVE or state == "transcribing" or pending_ask(rt, at):
+        return tap(rt, ad, card=card, at=at, **kw)
     if not commands_on():
         return emit("commands", "", "", rt=rt)
     return emit("failed", "", "", "no command take", rt=rt, verb="listen", say="Couldn’t listen for a command")
@@ -846,7 +947,9 @@ def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=ti
         return emit("failed", take, cls, "no words came back", rt=rt, verb="listen", say="Couldn’t hear that")
     private = ((d / "command_private").exists() or (d / "pp_private").exists()
                or (rt / "sensitive_field").exists())
-    return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock, card=_read(d / "ask_seen"))
+    stamp = str(cmd.get("stamp") or "")
+    return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock, card=_read(d / "ask_seen"),
+                 at=int(stamp) if stamp.isdigit() else None)
 
 
 # ── the router ───────────────────────────────────────────────────────────────────
@@ -961,9 +1064,10 @@ def label(w: dict) -> str:
     return app or "a window"
 
 
-def pending_ask(rt: Path) -> dict | None:
+def pending_ask(rt: Path, at: int | None = None) -> dict | None:
+    """The card up, if it was still up at `at` (the key-down of what answers it; default now)."""
     doc = _jread(rt / "do_ask.json")
-    if isinstance(doc, dict) and int(doc.get("until_ms") or 0) > now_ms():
+    if isinstance(doc, dict) and int(doc.get("until_ms") or 0) > (at if at is not None else now_ms()):
         return doc
     return None
 
@@ -1001,11 +1105,11 @@ def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str =
                 voice=True if voice else None, what=what, ask_id=kid, choices=choices)
 
 
-def dismiss(rt: Path | None = None, quiet: bool = False, ask_id: str | None = None) -> dict:
+def dismiss(rt: Path | None = None, quiet: bool = False, ask_id: str | None = None, at: int | None = None) -> dict:
     """No to the card `ask_id` (None: whichever is up)."""
     rt = rt or runtime()
     with _lock(rt):
-        had = pending_ask(rt)
+        had = pending_ask(rt, at)
         if had and not _same(had, ask_id):
             if quiet:
                 return {"result": "not"}
@@ -1020,12 +1124,12 @@ def dismiss(rt: Path | None = None, quiet: bool = False, ask_id: str | None = No
 
 
 def confirm(rt: Path | None = None, ad=None, pick: int = 1, chosen: bool = False, ask_id: str | None = None,
-            option: str | None = None) -> dict:
+            option: str | None = None, at: int | None = None) -> dict:
     """Yes to the card `ask_id` (None: whichever is up), its option `option` or number `pick`. The card is
     compared and taken under the lock; a card that is not the one named is left as it is."""
     rt = rt or runtime()
     with _lock(rt):
-        doc = pending_ask(rt)
+        doc = pending_ask(rt, at)
         if not doc:
             with contextlib.suppress(OSError):
                 (rt / "do_ask.json").unlink()
@@ -1063,8 +1167,15 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
         if ad.exists(addr) is False:
             return emit("not", take, cls, rt=rt, verb=verb, say="Not done · window closed")
     if kind == "keys":
-        if ad.needs_focus and ad.focused() != addr:
-            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · focus moved")
+        front = ad.focused()
+        if front is None:
+            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · can’t tell what’s in front")
+        if front != addr and (ad.needs_focus or not plan.get("anyway")):
+            if ad.needs_focus:
+                return emit("not", take, cls, rt=rt, verb=verb, say="Not done · focus moved")
+            app = friendly(cls) or "that window"
+            return ask(rt, take, cls, f"Do it in {app}?", [dict(plan, anyway=True)], verb=verb, voice=True,
+                       what=f"{app} isn’t in front any more · {say}")
         via = ""
         for step in plan.get("steps") or []:
             ok, via = ad.send_keys(addr, list(step.get("mods") or []), str(step.get("key") or ""), int(step.get("times") or 1))
@@ -1193,8 +1304,14 @@ def step(mods: list[str], key: str, times: int = 1) -> dict:
     return {"mods": mods, "key": key, "times": times}
 
 
+def focus_of(win: dict, pane: str) -> str:
+    """The agent key (kitty's w<pid>.<window id>) of the pane that had focus at key-down."""
+    pid = str(win.get("pid") or "")
+    return f"w{pid}.{pane}" if pane.isdigit() and pid.isdigit() else ""
+
+
 def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "", private: bool = False,
-          sleep=time.sleep, clock=time.monotonic, card: str | None = None) -> dict:
+          sleep=time.sleep, clock=time.monotonic, card: str | None = None, at: int | None = None) -> dict:
     """What was heard -> exactly one of: did, ask, miss, not, failed (with what the island says).
     `card`: the card up when Do went down ("" none); yes, no and a number answer only that one.
     None (a stand-in for speech, `shuush do say`): the card up now."""
@@ -1206,12 +1323,14 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     addr = str(win.get("address") or "")
     app = friendly(cls)
     heard = "" if private else re.sub(r"\s+", " ", text).strip()[:200]
-    ctx = {"do": sys.modules[__name__], "rt": rt, "ad": ad, "win": win, "take": take, "private": private, "heard": heard}
+    pane = _read(rt / "takes" / take / "kitty_pane") if take.isdigit() else ""
+    ctx = {"do": sys.modules[__name__], "rt": rt, "ad": ad, "win": win, "take": take, "private": private, "heard": heard,
+           "card": card, "at": at, "focus": focus_of(win, pane)}
     for mod in MODULES:
         r = mod.route(text, ctx)
         if r is not None:
             if r.get("result") != "ask":
-                dismiss(rt, quiet=True, ask_id=card)
+                dismiss(rt, quiet=True, ask_id=card, at=at)
             return r
     p = grammar.parse(text)
     v = p["verb"]
@@ -1225,18 +1344,18 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "help":
         return emit("help", take, cls, rt=rt, verb="help", say="You can say", hint=list(grammar.HELP))
     if v == "cancel":
-        return dismiss(rt, ask_id=card)
+        return dismiss(rt, ask_id=card, at=at)
     if v == "deny":
-        if pending_ask(rt):
-            return dismiss(rt, ask_id=card)
+        if pending_ask(rt, at):
+            return dismiss(rt, ask_id=card, at=at)
         return emit("not", take, cls, rt=rt, verb="deny", say="Nothing to refuse")
     if v == "confirm":
-        return confirm(rt, ad, ask_id=card)
+        return confirm(rt, ad, ask_id=card, at=at)
     if v == "pick":
-        if pending_ask(rt):
-            return confirm(rt, ad, int(p["n"]), chosen=True, ask_id=card)
+        if pending_ask(rt, at):
+            return confirm(rt, ad, int(p["n"]), chosen=True, ask_id=card, at=at)
         return emit("not", take, cls, rt=rt, verb="pick", say="Nothing to choose from")
-    dismiss(rt, quiet=True, ask_id=card)
+    dismiss(rt, quiet=True, ask_id=card, at=at)
     if v == "workspace":
         return act({"do": "workspace", "n": p["n"], "say": f"Workspace {p['n']}", "verb": "workspace", "class": cls}, rt, ad, take)
     if v == "agent":
@@ -1271,7 +1390,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "close":
         return ask(rt, take, cls, f"Close {app or 'this window'}?",
                    [{"do": "close", "address": addr, "class": cls, "verb": "close", "say": f"Closed {app or 'the window'}"}],
-                   heard, verb="close")
+                   heard, verb="close", voice=True)
     if v == "send":
         last = _read(rt / "current_capture")
         d = rt / "takes" / last
@@ -1293,13 +1412,13 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         plan = keys_plan(win, say, "keys", [step(c["mods"], c["key"], n)])
         combo = ("+".join(c["mods"]) + "+" + c["key"].lower()).lstrip("+")
         if combo in ("ALT+f4", "CTRL+q", "CTRL+SHIFT+q", "CTRL+SHIFT+w"):
-            return ask(rt, take, cls, f"Press {name} in {app or 'this window'}?", [plan], heard, verb="keys")
+            return ask(rt, take, cls, f"Press {name} in {app or 'this window'}?", [plan], heard, verb="keys", voice=True)
         if term and combo in ("CTRL+c", "CTRL+d"):
             agent = agent_in(win)
             if agent != "":
                 who = agent.capitalize() if agent else ""
                 q = f"Interrupt {who} in {app}?" if who and combo == "CTRL+c" else f"Press {name} in {app or 'the terminal'}?"
-                return ask(rt, take, cls, q, [plan], heard, verb="keys")
+                return ask(rt, take, cls, q, [plan], heard, verb="keys", voice=True)
         return act(plan, rt, ad, take)
     if v in ("copy", "paste", "cut", "undo", "redo", "select_all"):
         if term and v in ("cut", "undo", "redo", "select_all"):

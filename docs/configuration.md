@@ -162,9 +162,9 @@ Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any comp
 
 | Variable | Default | |
 |---|---|---|
-| `SHUUSH_TAP_MS` | 300 | shorter is a tap (send), longer a hold (a command) |
+| `SHUUSH_TAP_MS` | 300 | shorter is a tap (send), longer a hold (a command). A tap sends once per take, within 60 s of the take being typed; in a kitty that listens for remote control, only into the pane the take went into |
 | `SHUUSH_DO_ARM_MS` | 180 | how long after the press the command take starts recording, so a tap never starts one |
-| `SHUUSH_DO_ASK_MS` | 6000 | how long a card waits for an answer |
+| `SHUUSH_DO_ASK_MS` | 6000 | how long a card waits for an answer, counted to the key-down of the take that answers it. Closing, quitting and Ctrl+C / Ctrl+D into a terminal are answered only by voice ("yes"), never by a tap; a key whose window lost focus asks first ("Do it in …?"). A command take never released stops after 20 s |
 | `SHUUSH_DO_COMMANDS` | 1 | 0: a hold does nothing and says so |
 | `SHUUSH_DO_ADAPTER` | auto | `hyprland`, `sway`, `niri` or `key` |
 
@@ -174,8 +174,8 @@ With kuwai (its `kuwai-agents`; `SHUUSH_AGENTS_BIN` names another), the Do key r
 
 | Say | Does |
 |---|---|
-| allow · deny | The pending approval: the one in the window you pressed over, else the only one. With two or more, the island numbers them (longest waiting first) |
-| allow 2 · deny claude · allow kuwai | One of several, by its number or its agent's name or project (a misheard name still finds it by sound) |
+| allow · deny | The approval in the kitty pane you pressed over. Anywhere else (another app, another pane, T3 Code), a numbered "Allow which?" card, even for one; say its number. "allow" always raises a card with the ask written out ("Allow?", "· it can't be undone" when it would destroy); say "yes" or "allow" again. deny needs no card |
+| deny claude · allow kuwai | One of several, by its agent's name or project (a misheard name still finds it by sound). "allow 2" raises the numbered card: a number answers only a card that shows it |
 | allow always | T3 Code's allow for the session. Asks once more |
 | agent 3 · go to agent kuwai · go to kuwai claude | The agent the island and the Agents panel number 3, or by name. "go to *name*" means an agent only when it names one and no app |
 | tell codex run the tests again | The words after the name, typed into that agent's prompt and sent (kitty panes, by kitty's remote control: focus never moves). Refused when the name fits two ("tell agent 2 …" then) or the agent is asking for approval |
@@ -183,6 +183,6 @@ With kuwai (its `kuwai-agents`; `SHUUSH_AGENTS_BIN` names another), the Do key r
 | status · what are agents doing | Who needs you and who works, in the island. `SHUUSH_DO_READ_STATUS=1` (environment or `postprocess.env`) also reads it aloud |
 | slash compact · slash clear | A slash command typed into the agent in front and sent. clear, resume and rewind ask first |
 
-Every answer carries the request's own id: kuwai re-reads the request before it answers and does nothing when the id no longer matches (the prompt changed while you spoke, it was answered elsewhere, the agent is gone). "allow always" and a command that can destroy something (rm -r, git push --force, sudo, …) raise a card that only a spoken "yes" / "confirm" (or a click) answers: a tap on Do never answers an agent, and "yes" on a card of several asks for the number. An ask whose text can't be read whole is never answered by voice. allow, deny, allow always, stop and tell act only on the agents captured when Do went down: when that capture failed, nothing is done and the island says "Say it again". Every card has its own id: a click names the card the island shows (`shuush do answer ASK OPTION`, `shuush do leave ASK`), a tap or a spoken yes / no / number the card that was up when Do went down; when another card has taken its place, nothing is done ("That question changed"). "scratch that" in a terminal acts only where the take can be read back at the caret; otherwise it does nothing ("Can’t undo here"). `do.jsonl` keeps the action and the ids (`ref`: `kitty:w123.4#<request id>`), never what was asked or said.
+Every answer carries the request's own id: kuwai re-reads the request before it answers and does nothing when the id no longer matches (the prompt changed while you spoke, it was answered elsewhere, the agent is gone). "allow always" and a command that can destroy something (rm -r, git push --force, sudo, …) raise a card that only a spoken "yes" / "confirm" (or a click) answers: a tap on Do never answers an agent, and "yes" on a card of several asks for the number. An ask whose text can't be read whole, that doesn't fit on the island (80 characters with the agent's name), or that is an edit showing only a path is never answered by voice ("Can't read it all · go to it"). allow, deny, allow always, stop and tell act only on the agents captured when Do went down: when that capture failed, nothing is done and the island says "Say it again". Every card has its own id: a click names the card the island shows (`shuush do answer ASK OPTION`, `shuush do leave ASK`), a tap or a spoken yes / no / number the card that was up when Do went down; when another card has taken its place, nothing is done ("That question changed"). "scratch that" in a terminal acts only where the take can be read back at the caret; otherwise it does nothing ("Can’t undo here"). `do.jsonl` keeps the action and the ids (`ref`: `kitty:w123.4#<request id>`), never what was asked or said.
 
 Command takes need the fork (`shuush caps has command_take`): its `record start --no-post-process` is what keeps them from ever reaching the typing path. Run `shuush wire` once after updating to give them the `[profiles.do]` vocabulary.
