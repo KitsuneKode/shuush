@@ -285,8 +285,10 @@ def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False, commands: boo
         items += [{"key": k, "value": False, "ime": True} for k in IME_KEYS]
     if commands:
         # The Do key's command take: its own profile, so recognition leans toward the grammar.
+        import shuush_agents
         import shuush_command
-        items.append({"key": "profiles.do.vocabulary.terms", "value": shuush_command.terms(), "via": "toml"})
+        terms = list(dict.fromkeys(shuush_command.terms() + shuush_agents.terms()))
+        items.append({"key": "profiles.do.vocabulary.terms", "value": terms, "via": "toml"})
     return items
 
 

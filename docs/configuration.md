@@ -168,4 +168,21 @@ Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any comp
 | `SHUUSH_DO_COMMANDS` | 1 | 0: a hold does nothing and says so |
 | `SHUUSH_DO_ADAPTER` | auto | `hyprland`, `sway`, `niri` or `key` |
 
+### Agents by voice
+
+With kuwai (its `kuwai-agents`; `SHUUSH_AGENTS_BIN` names another), the Do key reaches your agents: kitty panes kittymux sees, T3 Code threads and the desktop agents kuwai's Agents panel lists. The list is taken when the command take starts, so "allow" answers what was pending as you began to speak; the island shows that approval (who, the tool, the command) while you hold the key.
+
+| Say | Does |
+|---|---|
+| allow · deny | The pending approval: the one in the window you pressed over, else the only one. With two or more, the island numbers them (longest waiting first) |
+| allow 2 · deny claude · allow kuwai | One of several, by its number or its agent's name or project (a misheard name still finds it by sound) |
+| allow always | T3 Code's allow for the session. Asks once more |
+| agent 3 · go to agent kuwai · go to kuwai claude | The agent the island and the Agents panel number 3, or by name. "go to *name*" means an agent only when it names one and no app |
+| tell codex run the tests again | The words after the name, typed into that agent's prompt and sent (kitty panes, by kitty's remote control: focus never moves). Refused when the name fits two ("tell agent 2 …" then) or the agent is asking for approval |
+| stop claude · stop agent | Escape to that agent (kitty panes). Asks first |
+| status · what are agents doing | Who needs you and who works, in the island. `SHUUSH_DO_READ_STATUS=1` (environment or `postprocess.env`) also reads it aloud |
+| slash compact · slash clear | A slash command typed into the agent in front and sent. clear, resume and rewind ask first |
+
+Every answer carries the request's own id: kuwai re-reads the request before it answers and does nothing when the id no longer matches (the prompt changed while you spoke, it was answered elsewhere, the agent is gone). "allow always" and a command that can destroy something (rm -r, git push --force, sudo, …) raise a card that only a spoken "yes" / "confirm" (or a click) answers: a tap on Do never answers an agent, and "yes" on a card of several asks for the number. An ask whose text can't be read whole is never answered by voice. `do.jsonl` keeps the action and the ids (`ref`: `kitty:w123.4#<request id>`), never what was asked or said.
+
 Command takes need the fork (`shuush caps has command_take`): its `record start --no-post-process` is what keeps them from ever reaching the typing path. Run `shuush wire` once after updating to give them the `[profiles.do]` vocabulary.

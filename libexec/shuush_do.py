@@ -54,8 +54,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shuush_agents  # noqa: E402
 import shuush_command as grammar  # noqa: E402
 import shuush_reliability as rel  # noqa: E402
+
+# Grammar modules: asked before the core grammar, each claims only its own heads
+# (route(text, ctx) -> a receipt or None; act(plan, rt, ad, take) -> a receipt or None).
+MODULES = [shuush_agents]
 
 TAP_MS = 300
 ARM_MS = 180
@@ -153,6 +158,8 @@ def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "
             row["via"] = via
         if why:
             row["why"] = why
+        if extra.get("ref"):
+            row["ref"] = str(extra["ref"])[:200]
         try:
             rel._append(ledger(), [row])
         except OSError:
@@ -537,7 +544,11 @@ def finish_take(rt: Path) -> None:
 
 def tap(rt: Path | None = None, ad=None, **kw) -> dict:
     rt = rt or runtime()
-    if pending_ask(rt):
+    card = pending_ask(rt)
+    if card and card.get("voice"):
+        return emit("not", str(card.get("take_id") or ""), str(card.get("class") or ""), rt=rt, verb="confirm",
+                    say="Say yes to go ahead")
+    if card:
         return confirm(rt, ad)
     take = _read(rt / "current_capture")
     d = rt / "takes" / take
@@ -625,7 +636,7 @@ def press(rt: Path | None = None, ad=None, arm=None) -> int:
     return 0
 
 
-def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None) -> int:
+def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None) -> int:
     rt = rt or runtime()
     wait = int(os.environ.get("SHUUSH_DO_ARM_MS", ARM_MS) or 0) - (now_ms() - int(stamp) if stamp.isdigit() else 0)
     if wait > 0:
@@ -669,7 +680,26 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None) -> int
             with contextlib.suppress(OSError):
                 (rt / "do_take").unlink()
             emit("failed", take, cls, "the command take did not start", rt=rt, verb="listen", say="Couldn’t listen for a command")
+            return 0
+    if snap is not None or start is None:
+        listen_for_agents(rt, d, take, win, snap or shuush_agents.snapshot)
     return 0
+
+
+def listen_for_agents(rt: Path, d: Path, take: str, win: dict, snap) -> None:
+    """The agents as they are at key-down, kept with the take; while it still listens, the
+    island shows the approval "allow" would answer."""
+    try:
+        agents = snap(d)
+    except Exception:
+        return
+    pv = shuush_agents.preview(agents, win)
+    if not pv:
+        return
+    with _lock(rt):
+        now = _jread(rt / "do.json") or {}
+        if now.get("result") == "listening" and str(now.get("take_id") or "") == take:
+            emit("listening", take, str(win.get("class") or ""), rt=rt, verb="listen", **pv)
 
 
 def start_take(d: Path) -> bool:
@@ -907,15 +937,17 @@ def pending_ask(rt: Path) -> dict | None:
 
 
 def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str = "", options: list[str] | None = None,
-        verb: str = "") -> dict:
+        verb: str = "", voice: bool = False, what: str = "") -> dict:
+    """A card. `voice`: answered only by saying it (yes, confirm, a number) or a click, never a tap."""
     until = now_ms() + int(os.environ.get("SHUUSH_DO_ASK_MS", ASK_MS) or ASK_MS)
     try:
         _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
-                                               "plans": plans, "verb": verb}))
+                                               "plans": plans, "verb": verb, "voice": voice}))
     except OSError:
         return emit("failed", take, cls, "the card could not be kept", rt=rt, verb=verb, say="Couldn’t do that")
     opts = [{"n": i + 1, "say": o} for i, o in enumerate(options or [])]
-    return emit("ask", take, cls, rt=rt, verb=verb, say=say, heard=heard, options=opts, until_ms=until)
+    return emit("ask", take, cls, rt=rt, verb=verb, say=say, heard=heard, options=opts, until_ms=until,
+                voice=True if voice else None, what=what)
 
 
 def dismiss(rt: Path | None = None, quiet: bool = False) -> dict:
@@ -929,14 +961,17 @@ def dismiss(rt: Path | None = None, quiet: bool = False) -> dict:
                 verb="cancel", say="Cancelled")
 
 
-def confirm(rt: Path | None = None, ad=None, pick: int = 1) -> dict:
+def confirm(rt: Path | None = None, ad=None, pick: int = 1, chosen: bool = False) -> dict:
     rt = rt or runtime()
     doc = pending_ask(rt)
+    plans = (doc or {}).get("plans") or []
+    if doc and doc.get("voice") and len(plans) > 1 and not chosen:
+        return emit("not", str(doc.get("take_id") or ""), str(doc.get("class") or ""), rt=rt, verb="confirm",
+                    say="Say its number")
     with contextlib.suppress(OSError):
         (rt / "do_ask.json").unlink()
     if not doc:
         return emit("not", "", "", rt=rt, verb="confirm", say="Nothing to confirm")
-    plans = doc.get("plans") or []
     if not (1 <= pick <= len(plans)):
         return emit("not", str(doc.get("take_id") or ""), str(doc.get("class") or ""), rt=rt, verb="pick",
                     say=f"There is no {pick}")
@@ -944,7 +979,11 @@ def confirm(rt: Path | None = None, ad=None, pick: int = 1) -> dict:
 
 
 def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
-    """Run one checked plan: keys to a window, focus, a workspace, a close."""
+    """Run one checked plan: keys to a window, focus, a workspace, a close; a module's own plans by that module."""
+    for mod in MODULES:
+        r = mod.act(plan, rt, ad, take, do=sys.modules[__name__])
+        if r is not None:
+            return r
     kind = plan.get("do")
     cls = str(plan.get("class") or "")
     say = str(plan.get("say") or "")
@@ -1095,9 +1134,16 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     cls = str(win.get("class") or "")
     addr = str(win.get("address") or "")
     app = friendly(cls)
+    heard = "" if private else re.sub(r"\s+", " ", text).strip()[:200]
+    ctx = {"do": sys.modules[__name__], "rt": rt, "ad": ad, "win": win, "take": take, "private": private, "heard": heard}
+    for mod in MODULES:
+        r = mod.route(text, ctx)
+        if r is not None:
+            if r.get("result") != "ask":
+                dismiss(rt, quiet=True)
+            return r
     p = grammar.parse(text)
     v = p["verb"]
-    heard = "" if private else re.sub(r"\s+", " ", text).strip()[:200]
 
     if v == "nothing":
         return emit("nothing", take, cls, rt=rt, verb="listen", say="Say a command", hint=list(grammar.HELP[:8]))
@@ -1117,7 +1163,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         return confirm(rt, ad)
     if v == "pick":
         if pending_ask(rt):
-            return confirm(rt, ad, int(p["n"]))
+            return confirm(rt, ad, int(p["n"]), chosen=True)
         return emit("not", take, cls, rt=rt, verb="pick", say="Nothing to choose from")
     dismiss(rt, quiet=True)
     if v == "workspace":
@@ -1242,7 +1288,8 @@ def main(argv: list[str]) -> int:
     elif verb == "tap":
         r = tap()
     elif verb == "confirm":
-        r = confirm(pick=int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 1)
+        r = confirm(pick=int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 1,
+                    chosen=len(argv) > 1 and argv[1].isdigit())
     elif verb == "dismiss":
         r = dismiss()
     elif verb == "cancel-take":
@@ -1253,7 +1300,7 @@ def main(argv: list[str]) -> int:
     else:
         print("usage: shuush do press|release|tap|confirm [N]|dismiss|say WORDS", file=sys.stderr)
         return 2
-    return 0 if r.get("result") in ("sent", "waiting", "commands", "did", "ask", "cancelled", "help") else 1
+    return 0 if r.get("result") in ("sent", "waiting", "commands", "did", "ask", "cancelled", "help", "status") else 1
 
 
 if __name__ == "__main__":

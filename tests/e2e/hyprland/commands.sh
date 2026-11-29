@@ -18,7 +18,8 @@ e2e_mkenv() {
         "WAYLAND_DISPLAY=$WL" "HYPRLAND_INSTANCE_SIGNATURE=$SIG"
         "DBUS_SESSION_BUS_ADDRESS=unix:path=$E2E_RUN/bus" "PULSE_SERVER=unix:$E2E_RUN/pulse/native"
         "LANG=C.UTF-8" "LC_ALL=C.UTF-8" "TERM=xterm-256color" "KUWAI_SHELL=/nonexistent"
-        "SHUUSH_PREFIX=$E2E_PREFIX" "SHUUSH_BIN_DIR=$E2E_BIN" "SHUUSH_DO_ADAPTER=hyprland" "E2E=1")
+        "SHUUSH_PREFIX=$E2E_PREFIX" "SHUUSH_BIN_DIR=$E2E_BIN" "SHUUSH_DO_ADAPTER=hyprland" "E2E=1"
+        "SHUUSH_AGENTS_BIN=$E2E_ROOT/kuwai/bin/kuwai-agents")
 }
 ok() { if [ "$2" = "$3" ]; then say "PASS $1 ($3)"; else say "FAIL $1: want [$2] got [$3]"; fi; }
 k_of() { title_of "$1" | sed -n 's/.* · K \(.*\) · V .*/\1/p'; }
@@ -152,5 +153,45 @@ if ms:
     print("INFO key-up to done (shuush do release, with the daemon's 400 ms adaptive release tail and an instant fake transcriber): "
           "p50 %d ms, p90 %d ms, max %d ms over %d commands" % (p(0.5), p(0.9), ms[-1], len(ms)))
 PY
+# Agents by voice, by Hyprland window: kuwai's real kuwai-agents over a fake kittymux pane in a kitty
+# whose title names Claude, a permission hook on it, and a fake T3 with nothing waiting.
+KU="${E2E_KUWAI:-$REAL_HOME/Projects/rice}"
+if [ -x "$KU/bin/kuwai-agents" ]; then
+    AG="$E2E_ROOT/agents"; KB="$E2E_ROOT/kuwai"; MS="$E2E_HOME/.local/state/kittymux"
+    mkdir -p "$AG" "$KB/bin" "$KB/shell/services" "$MS/asks"; : > "$AG/answers.log"
+    cp "$KU/bin/kuwai-agents" "$KB/bin/"; cp "$KU/shell/services/agents.mjs" "$KU/shell/services/t3.mjs" "$KB/shell/services/"
+    FA="$E2EDIR/apps/fake_agents.py"
+    printf '{"alive":true,"items":[]}' > "$AG/t3.json"
+    for m in t3 t3-answer hooks; do
+        n=$([ "$m" = hooks ] && echo kuwai-agent-hook || echo "kuwai-$m")
+        printf '#!/bin/sh\nexec python3 -I %q %s %q "$@"\n' "$FA" "$m" "$AG" > "$KB/bin/$n"; chmod +x "$KB/bin/$n"
+    done
+    printf '#!/bin/sh\nexec python3 -I %q kittymux %q "$@"\n' "$FA" "$AG" > "$E2E_BIN/kittymux"; chmod +x "$E2E_BIN/kittymux"
+    PROBE_NAME="claude · " kitty --class probe-kitty-claude -o confirm_os_window_close=0 python3 "$A/term.py" >"$LOG/kitty-claude.log" 2>&1 &
+    CPID=$!
+    C=$(wait_win probe-kitty-claude); wait_title "$C" READY
+    CPID=$(hyprctl -j clients | jq -r --arg a "$C" '.[] | select(.address == $a) | .pid')
+    jq -n --argjson p "$CPID" '{version: 1, agents: [{key: "w\($p).1", kitty_pid: $p, window_id: 1, agent: "claude", state: "waiting",
+        since: (now - 60), title: "Fix the island", project: "kuwai", question: null, action: {op: "jump", pid: $p, w: "1"}}]}' > "$MS/agents.json"
+    e2e_env python3 -I "$FA" hook "$AG" "w$CPID.1" 9999aaaa0000bbbb Bash "Run: npm test" "$MS" &
+    HPID=$!
+    for i in $(seq 50); do [ -s "$MS/asks/w$CPID.1.json" ] && break; sleep 0.1; done
+    before=$(title_of "$C")
+    cmd "$C" "slash compact";         ok "a pane that is asking: slash compact refused, nothing typed" "not|$before" "$(do_res)|$(title_of "$C")"
+    cmd "$C" "allow";                 sleep 0.4
+    ok "allow over the agent's window: its hook got allow with the request's id" "did|Allowed · Run: npm test|hook w$CPID.1 9999aaaa0000bbbb allow" \
+        "$(do_res)|$(do_say)|$(tail -1 "$AG/answers.log")"
+    cmd "$C" "slash compact";         sleep 0.4
+    ok "slash compact: /compact and Enter into the agent's window, by window" "did|ENTER 1 · V 8" "$(do_res)|$(title_of "$C" | sed -n 's/.*\(ENTER [0-9]*\) · K .* · \(V [0-9]*\)$/\1 · \2/p')"
+    cmd "$C" "slash clear";           ok "slash clear asks first, by voice" "ask|true|ENTER 1" "$(do_res)|$(jq -r .voice "$RT/do.json")|$(title_of "$C" | grep -o 'ENTER [0-9]*')"
+    e2e_env shuush do tap >/dev/null 2>&1; sleep 0.4
+    ok "a tap does not send it" "not|ENTER 1" "$(do_res)|$(title_of "$C" | grep -o 'ENTER [0-9]*')"
+    cmd "$C" "yes";                   sleep 0.4
+    ok "yes: /clear and Enter" "did|ENTER 2 · V 14" "$(do_res)|$(title_of "$C" | sed -n 's/.*\(ENTER [0-9]*\) · K .* · \(V [0-9]*\)$/\1 · \2/p')"
+    kill "$HPID" 2>/dev/null
+else
+    say "INFO agents: no kuwai checkout with bin/kuwai-agents at $KU (E2E_KUWAI); skipped"
+fi
+
 daemon_stop
 e2e_down
