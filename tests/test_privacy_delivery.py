@@ -96,7 +96,7 @@ def test_private_never_reaches_cloud_or_clipboard(tmp_path, box, cloud, failure)
         (scripts / "voxtype_pp_gate_run.py").write_text(
             f"import sys, pathlib\nassert sys.argv[1]=='prepare'\npathlib.Path({str(tmp_path / 'prepared')!r}).touch()\n" + code)
     if failure != "password":
-        (scripts / "voxtype_screen_ctx.py").write_text("import json; print(json.dumps(dict(password=False)))")
+        (scripts / "voxtype_screen_ctx.py").write_text("import json; print(json.dumps(dict(password=False, private=False, known='atspi')))")
     private = "  Raw private words stay here."
     result = run(box, scripts / "voxtype-postprocess.sh", text=private)
     if failure == "password":
@@ -118,7 +118,8 @@ def test_queued_cleanup_uses_original_target(tmp_path, box, window, private):
     run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
     first = (rt / "take_id").read_text()
     initial = rt / "takes" / first
-    (initial / "take_screen_ctx.json").write_text('{"password":false}')
+    (initial / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (initial / "privacy").write_text("known:atspi")
     (initial / "claimed").touch()  # daemon observed the start
     (rt / "sensitive_field").unlink(missing_ok=True)
     (rt / "state").write_text("transcribing")
@@ -280,7 +281,8 @@ def test_same_target_returns_text_and_studio_records_daemon_result(tmp_path, box
     rt = tmp_path / "rt/voxtype"
     run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
     take = (rt / "take_id").read_text()
-    (rt / "takes" / take / "take_screen_ctx.json").write_text('{"password":false}')
+    (rt / "takes" / take / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (rt / "takes" / take / "privacy").write_text("known:atspi")
     result = run(dict(box, VOXTYPE_TAKE_ID=take), LIBEXEC / "voxtype-postprocess.sh", text="Hello")
     assert result.stdout == "Hello"
     (rt / "outcome.json").write_text(json.dumps({"take_id": take, "outcome": "clipboard_only"}))

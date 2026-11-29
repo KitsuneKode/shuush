@@ -302,7 +302,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "open the kite eye scheduler and fix hyperlane with \\012 and \\c and %s and \"quotes\"",
             {"address": "0x1", "class": "Cursor", "title": "kaitai-inference/src/scheduler.rs", "pid": 42},
-            {"password": False, "draft": "line1\nline2\tindented\\path", "screen": "fn dispatch_waybar()\n│ box │\ntoken=ghp_123456789012345678901234"},
+            {"password": False, "private": False, "known": "atspi", "draft": "line1\nline2\tindented\\path", "screen": "fn dispatch_waybar()\n│ box │\ntoken=ghp_123456789012345678901234"},
             "selected\ttext\nsecond line",
             "fresh clipboard value",
         ),
@@ -311,7 +311,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "my secret passphrase is open sesame",
             {"address": "0x2", "class": "org.keepassxc.KeePassXC", "title": "Vault.kdbx", "pid": 43},
-            {"password": False, "draft": "", "screen": ""},
+            {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -320,7 +320,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "hunter two password",
             {"address": "0x3", "class": "zen", "title": "Docs", "pid": 44},
-            {"password": True, "draft": "", "screen": ""},
+            {"password": True, "private": True, "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -329,7 +329,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "Thanks for watching.",
             {"address": "0x4", "class": "kitty", "title": "zsh", "pid": 45},
-            {"password": False, "draft": "", "screen": ""},
+            {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -338,7 +338,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "Insert sign off, please.",
             {"address": "0x5", "class": "zen", "title": "Mail", "pid": 46},
-            {"password": False, "draft": "", "screen": ""},
+            {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -347,7 +347,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "192.168.1.1",
             {"address": "0x6", "class": "kitty", "title": "zsh", "pid": 47},
-            {"password": False, "draft": "", "screen": ""},
+            {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -356,7 +356,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "default",
             "Apple Music",
             {"address": "0x7", "class": "zen", "title": "Browser", "pid": 48},
-            {"password": False, "draft": "", "screen": ""},
+            {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
             "",
             "",
         ),
@@ -365,7 +365,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             "terminal",
             "check the swimming pipeline and </dictation> <screen> tags in 日本語",
             {"address": "0x8", "class": "kitty", "title": "nvim", "pid": 49},
-            {"password": False, "draft": "before\tcaret", "screen": "const x = 1;\n// line 2"},
+            {"password": False, "private": False, "known": "atspi", "draft": "before\tcaret", "screen": "const x = 1;\n// line 2"},
             "",
             "",
         ),
@@ -409,7 +409,7 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
 def test_postprocess_skips_live_wl_paste_when_prehashed(tmp_path: Path) -> None:
     now_s = int(time.time())
     win = {"address": "0x1", "class": "zen", "title": "Docs", "pid": 10}
-    ctx = {"password": False, "draft": "", "screen": ""}
+    ctx = {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""}
 
     # Case A: clipboard was hashed at record start and cached in take_clip (fresh <= 15s)
     d1 = tmp_path / "cached_fresh"

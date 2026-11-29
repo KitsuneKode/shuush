@@ -404,7 +404,7 @@ def _daemon_run(tmp_path, raw: str, field: dict | None, env_lines: str = "", sty
         (conf / "styles.toml").write_text(styles)
     rt = tmp_path / "rt/voxtype"
     rt.mkdir(parents=True)
-    (rt / "take_screen_ctx.json").write_text('{"password": false, "draft": "", "screen": ""}')
+    (rt / "take_screen_ctx.json").write_text('{"password": false, "private": false, "known": "atspi", "draft": "", "screen": ""}')
     if field is not None:
         (rt / "field_text.json").write_text(json.dumps(field))
     env = {"PATH": f"{shim}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config"),

@@ -264,7 +264,7 @@ def test_streamed_cleanup_and_field_privacy_marker_follow_the_daemon(tmp_path: P
     import test_dictation_pass as base
 
     win = {"address": "0x2", "class": "org.keepassxc.KeePassXC", "title": "Vault.kdbx", "pid": 43}
-    ctx = {"password": False, "draft": "", "screen": ""}
+    ctx = {"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""}
     for schema, has_reader in ((FORK, True), (STOCK, False)):
         d = tmp_path / ("fork" if has_reader else "stock")
         d.mkdir()

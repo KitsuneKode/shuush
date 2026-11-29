@@ -275,6 +275,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
     out = Emitter(marker)
     pending = ""          # generated, not yet released
     in_think = False
+    think_tail = ""       # the end of a reasoning block, kept to find "</think>" split across deltas
     finish = None
 
     def fall_back() -> tuple[int, str]:
@@ -375,15 +376,28 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                     except Exception:
                         pass
             last_byte_mono = now_m
-            pending += delta
-            # Reasoning blocks never reach the screen.
-            if in_think or "<think>" in pending:
-                if "</think>" in pending:
-                    pending = pending.split("</think>", 1)[1]
+            # Reasoning blocks, however many and over however many lines,
+            # never reach the screen; the text around them does.
+            src = think_tail + delta if in_think else pending + delta
+            pending = think_tail = ""
+            while src:
+                if in_think:
+                    end = src.find("</think>")
+                    if end < 0:
+                        think_tail = src[-(len("</think>") - 1):]
+                        break
+                    src = src[end + len("</think>"):]
                     in_think = False
                 else:
+                    start = src.find("<think>")
+                    if start < 0:
+                        pending += src
+                        break
+                    pending += src[:start]
+                    src = src[start + len("<think>"):]
                     in_think = True
-                    continue
+            if not pending:
+                continue
             pending = TAGS.sub("", pending)
             while True:
                 m = None

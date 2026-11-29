@@ -329,7 +329,7 @@ def make_take(tmp_path, take_id="1700000000000000000"):
     take.mkdir(parents=True)
     (take / "target_window").write_text(json.dumps({"address": "0xa", "pid": 1, "class": "zen", "title": "Notes"}))
     (take / "target_profile").write_text("default")
-    (take / "take_screen_ctx.json").write_text(json.dumps({"password": False, "draft": "", "screen": ""}))
+    (take / "take_screen_ctx.json").write_text(json.dumps({"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""}))
     (rt / "current_capture").write_text(take_id)
     return rt, take
 
@@ -559,7 +559,8 @@ def test_long_streamed_take_is_pasted_in_two_parts(tmp_path):
         with DeliverWorker(env):
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid = (p["rt"] / "current_capture").read_text().strip()
-            (p["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / tid / "privacy").write_text("known:atspi")
             run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=raw)
             hist = p["state"] / "history.jsonl"
             wait_until(lambda: hist.is_file() and len(hist.read_text().splitlines()) == 1)

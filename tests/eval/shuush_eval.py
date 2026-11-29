@@ -180,7 +180,7 @@ def stage_case(box: Path, case: dict) -> Path:
     (take / "target_profile").write_text(mode if mode != "default" else "default")
     ctx = case.get("ctx") or {}
     (take / "take_screen_ctx.json").write_text(json.dumps({
-        "password": False, "draft": ctx.get("draft", ""), "screen": ctx.get("screen", ""),
+        "password": False, "private": False, "known": "atspi", "draft": ctx.get("draft", ""), "screen": ctx.get("screen", ""),
         "source": "atspi" if ctx.get("draft") or ctx.get("screen") else "none",
         "before_caret": ctx.get("before_caret", "")}))
     if "field" in ctx:

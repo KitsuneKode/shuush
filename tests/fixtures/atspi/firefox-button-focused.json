@@ -1,0 +1,44 @@
+{
+ "note": "Gecko: focus on a button, no field: words would go nowhere known.",
+ "apps": [
+  {
+   "pid": 100,
+   "role": "application",
+   "name": "Firefox",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "Settings",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ],
+     "children": [
+      {
+       "role": "document-web",
+       "name": "",
+       "states": [
+        "showing",
+        "visible"
+       ],
+       "children": [
+        {
+         "role": "push button",
+         "name": "Save",
+         "states": [
+          "showing",
+          "visible",
+          "focused",
+          "focusable"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

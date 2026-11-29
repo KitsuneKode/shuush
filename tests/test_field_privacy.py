@@ -1,0 +1,423 @@
+"""A take is private unless its field is known not to be (audit 2026-11-29, B1-B3, B5, B7).
+
+The AT-SPI trees are recorded fixtures (tests/fixtures/atspi), read through a
+stand-in for gi's Atspi; terminals are real ptys in the modes a shell, a full-screen
+program and a password prompt leave them in. Nothing here asks the live session.
+"""
+import json
+import os
+import subprocess
+import sys
+import termios
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from test_dictation_pass import ROOT, LIBEXEC
+from test_privacy_delivery import box, cloud, pp_copy, run  # noqa: F401  (fixtures)
+
+sys.path.insert(0, str(LIBEXEC))
+import voxtype_screen_ctx as sc  # noqa: E402
+
+FIXTURES = ROOT / "tests/fixtures/atspi"
+
+
+# ── a stand-in for gi.repository.Atspi over a recorded tree ──────────────────────
+
+
+class _States:
+    def __init__(self, names):
+        self.names = set(names)
+
+    def contains(self, st):
+        return st in self.names
+
+
+class _Node:
+    def __init__(self, d, pid=0):
+        self.d, self.pid = d, d.get("pid", pid)
+        self.kids = [_Node(c, self.pid) for c in d.get("children", [])]
+
+    def get_role(self):
+        return self.d["role"]
+
+    def get_role_name(self):
+        return self.d["role"]
+
+    def get_name(self):
+        return self.d.get("name", "")
+
+    def get_state_set(self):
+        return _States(self.d.get("states", []))
+
+    def get_attributes(self):
+        return dict(self.d.get("attrs", {}))
+
+    def get_child_count(self):
+        return len(self.kids)
+
+    def get_child_at_index(self, i):
+        return self.kids[i]
+
+    def get_process_id(self):
+        return self.pid
+
+    def get_text_iface(self):
+        return None
+
+    def get_collection_iface(self):
+        return None
+
+
+class FakeAtspi:
+    Role = SimpleNamespace(PASSWORD_TEXT="password text")
+    StateType = SimpleNamespace(FOCUSED="focused", EDITABLE="editable", SHOWING="showing", VISIBLE="visible",
+                                DEFUNCT="defunct", ACTIVE="active")
+    Text = None
+
+    def __init__(self, *names):
+        apps = [a for n in names for a in json.loads((FIXTURES / f"{n}.json").read_text())["apps"]]
+        self.desktop = _Node({"role": "desktop frame", "children": apps})
+
+    def get_desktop(self, _):
+        return self.desktop
+
+
+def probe(fixture, pid, cls, title="", **kw):
+    atspi = FakeAtspi(*([fixture] if fixture else []))
+    return sc.collect(pid, cls, title, sensitivity_only=True, atspi=atspi, **kw)
+
+
+# ── B1: the AT-SPI probe ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("fixture,pid,cls,known", [
+    ("firefox-textarea", 100, "firefox", "atspi"),
+    ("chromium-contenteditable", 200, "chromium", "atspi"),
+    ("t3code-no-tree", 2926511, "com.t3tools.T3Code", "app"),     # an editor with no tree to ask
+    ("", 0, "code", "app"),                                       # not in the tree at all
+])
+def test_everyday_fields_are_known_and_not_private(fixture, pid, cls, known, monkeypatch):
+    monkeypatch.delenv("PP_TEXT_APPS", raising=False)
+    monkeypatch.setattr(sc, "CONF", Path("/nonexistent"))
+    r = probe(fixture, pid, cls)
+    assert r["private"] is False and r["password"] is False and r["known"] == known, r
+
+
+@pytest.mark.parametrize("fixture,pid,cls,why", [
+    ("chromium-password-entry", 200, "chromium", "password field"),
+    ("gtk-password-text", 300, "seahorse-like", "password field"),
+])
+def test_a_password_field_is_private_by_role_or_by_its_input_type(fixture, pid, cls, why):
+    r = probe(fixture, pid, cls)
+    assert r["private"] is True and r["password"] is True and r["why"] == why, r
+    assert r["draft"] == r["screen"] == ""
+
+
+@pytest.mark.parametrize("fixture,pid,cls,why", [
+    ("firefox-button-focused", 100, "firefox", "unknown: role:push-button"),
+    ("firefox-page-focused", 100, "firefox", "unknown: role:document-web"),
+    ("t3code-no-tree", 999, "brave-browser", "unknown: app not in the accessibility tree"),
+    ("t3code-no-tree", 2926511, "some-app", "unknown: no focused field"),
+])
+def test_what_nobody_can_tell_is_private(fixture, pid, cls, why, monkeypatch):
+    monkeypatch.delenv("PP_TEXT_APPS", raising=False)
+    monkeypatch.setattr(sc, "CONF", Path("/nonexistent"))
+    r = probe(fixture, pid, cls)
+    assert r["private"] is True and r["password"] is False and r["known"] == "" and r["why"] == why, r
+
+
+def test_the_editor_list_can_be_emptied(monkeypatch):
+    monkeypatch.setenv("PP_TEXT_APPS", "")
+    r = probe("t3code-no-tree", 2926511, "com.t3tools.T3Code")
+    assert r["private"] is True and r["why"] == "unknown: no focused field"
+
+
+def test_a_password_field_wins_over_the_editor_list(monkeypatch):
+    monkeypatch.setenv("PP_TEXT_APPS", "chromium")
+    assert probe("chromium-password-entry", 200, "chromium")["password"] is True
+
+
+def test_no_bus_and_nothing_known_is_no_answer(monkeypatch):
+    monkeypatch.setattr(sc, "_load_atspi", lambda: None)
+    monkeypatch.setenv("PP_TEXT_APPS", "")
+    assert sc.collect(0, "firefox", "x", sensitivity_only=True) is None
+
+
+# ── B1: terminals, by the mode of their ptys ─────────────────────────────────────
+
+
+@pytest.fixture
+def terminal():
+    """A stand-in terminal emulator: a process whose child runs on a pty set to `mode`."""
+    made = []
+
+    def make(mode):
+        master, slave = os.openpty()
+        a = termios.tcgetattr(slave)
+        if mode == "password":          # sudo, ssh, passwd, read -s
+            a[3] = (a[3] & ~termios.ECHO) | termios.ICANON
+        elif mode == "raw":             # a shell at its prompt, vim, an agent's TUI
+            a[3] &= ~(termios.ECHO | termios.ICANON)
+        else:                           # an ordinary program
+            a[3] |= termios.ECHO | termios.ICANON
+        termios.tcsetattr(slave, termios.TCSANOW, a)
+        emu = subprocess.Popen(["sh", "-c", "exec 3<&0; sleep 30 <&3 3<&- & wait"], stdin=slave if mode != "none" else subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(slave)
+        made.append((emu, master))
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not sc._children(emu.pid, "/proc").get(emu.pid):
+            time.sleep(0.01)
+        return emu.pid
+
+    yield make
+    for emu, master in made:
+        emu.kill()
+        emu.wait()
+        os.close(master)
+
+
+@pytest.mark.parametrize("mode,private,password", [
+    ("cooked", False, False), ("raw", False, False), ("password", True, True), ("none", True, False)])
+def test_a_terminal_is_known_by_its_ptys(terminal, mode, private, password):
+    pid = terminal(mode)
+    r = probe("", pid, "kitty", "zsh")
+    assert r["private"] is private and r["password"] is password, r
+    if not private:
+        assert r["known"] == "terminal"
+
+
+def test_a_prompt_in_another_tab_of_the_same_terminal_counts(terminal):
+    pid = terminal("raw")
+    # Its own children: one tab at a prompt, one at a password prompt.
+    master, slave = os.openpty()
+    a = termios.tcgetattr(slave)
+    a[3] = (a[3] & ~termios.ECHO) | termios.ICANON
+    termios.tcsetattr(slave, termios.TCSANOW, a)
+    tab = subprocess.Popen(["sleep", "30"], stdin=slave)
+    os.close(slave)
+    try:
+        state = sc.tty_state(os.getpid())
+        assert state[0] == "password", state
+    finally:
+        tab.kill()
+        tab.wait()
+        os.close(master)
+
+
+def test_a_terminal_without_a_bus_still_answers(terminal, monkeypatch):
+    monkeypatch.setattr(sc, "_load_atspi", lambda: None)
+    assert sc.collect(terminal("password"), "foot", "", sensitivity_only=True)["password"] is True
+    assert sc.collect(terminal("raw"), "foot", "", sensitivity_only=True)["known"] == "terminal"
+
+
+# ── B2: nothing is read until the field is known ─────────────────────────────────
+
+
+def _toggle_box(tmp_path, box, answer, delay=0.25):
+    scripts = pp_copy(tmp_path)
+    log = tmp_path / "home/events.log"
+    (scripts / "voxtype_screen_ctx.py").write_text(
+        f"import time, json\ntime.sleep({delay})\n"
+        f"open({str(log)!r}, 'a').write('%d probe\\n' % time.time_ns())\n"
+        f"print(json.dumps({answer!r}))\n")
+    (tmp_path / "bin/wl-paste").write_text(
+        f'#!/bin/sh\necho "$(date +%s%N) wl-paste $*" >> "{log}"\n'
+        'case "$*" in *list-types*) echo text/plain ;; *primary*) printf "selected words" ;; *) printf "copied words" ;; esac\n')
+    return scripts, log
+
+
+def _settled(take_dir, want_file=None):
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        v = (take_dir / "privacy").read_text() if (take_dir / "privacy").exists() else "pending"
+        if v != "pending" and (want_file is None or (take_dir / want_file).exists()):
+            return v
+        time.sleep(0.02)
+    raise AssertionError("the toggle's probe never answered")
+
+
+@pytest.mark.parametrize("verb", ["hold", "command"])
+def test_known_field_captures_only_after_the_probe(tmp_path, box, verb):
+    scripts, log = _toggle_box(tmp_path, box, {"password": False, "private": False, "known": "atspi"})
+    run(box, scripts / "voxtype-toggle.sh", verb)
+    rt = tmp_path / "rt/voxtype"
+    take = rt / "takes" / (rt / "current_capture").read_text()
+    assert _settled(take, "take_clip_start") == "known:atspi"
+    events = [l.split(" ", 1) for l in log.read_text().splitlines()]
+    probed = next(int(t) for t, what in events if what == "probe")
+    pastes = [int(t) for t, what in events if what.startswith("wl-paste")]
+    assert pastes and min(pastes) > probed, "the selection or clipboard was read before the field was known"
+    assert (take / "take_selection").read_text() == "selected words"
+    if verb == "command":
+        assert (take / "command_selection").read_text() == "selected words"
+
+
+@pytest.mark.parametrize("answer,verdict", [
+    ({"password": False, "private": True, "known": "", "why": "unknown: no focused field"}, "unknown:unknown: no focused field"),
+    ({"password": True, "private": True, "known": "", "why": "password field"}, "private"),
+    ("not json", "unknown:no answer"),
+])
+def test_an_unknown_or_private_field_reads_nothing(tmp_path, box, answer, verdict):
+    scripts, log = _toggle_box(tmp_path, box, answer)
+    run(box, scripts / "voxtype-toggle.sh", "command")
+    rt = tmp_path / "rt/voxtype"
+    take = rt / "takes" / (rt / "current_capture").read_text()
+    assert _settled(take) == verdict
+    time.sleep(0.2)
+    assert "wl-paste" not in log.read_text()
+    for name in ("take_selection", "take_clip", "take_clip_start", "command_selection"):
+        assert not (take / name).exists(), name
+    assert (take / "pp_private").exists() == (verdict == "private")
+
+
+def test_the_take_is_pending_before_anything_starts(tmp_path, box):
+    scripts, _ = _toggle_box(tmp_path, box, {"password": False, "private": False, "known": "atspi"}, delay=1.0)
+    run(box, scripts / "voxtype-toggle.sh", "hold")
+    rt = tmp_path / "rt/voxtype"
+    take = rt / "takes" / (rt / "current_capture").read_text()
+    assert (take / "privacy").read_text() == "pending"
+
+
+# ── B1/B2: the cleanup ───────────────────────────────────────────────────────────
+
+
+def _take(tmp_path, privacy, ctx):
+    rt = tmp_path / "rt/voxtype"
+    take = "1700000000000000001"
+    d = rt / "takes" / take
+    d.mkdir(parents=True)
+    (d / "target_window").write_text((tmp_path / "home/window").read_text())
+    (d / "target_profile").write_text("default")
+    (rt / "current_capture").write_text(take)
+    if privacy is not None:
+        (d / "privacy").write_text(privacy)
+    if ctx is not None:
+        (d / "take_screen_ctx.json").write_text(json.dumps(ctx))
+    return rt, d, take
+
+
+def _cleanup(tmp_path, box, cloud, privacy, ctx, scripts=None, field=False):
+    url, calls = cloud
+    (tmp_path / "config/voxtype/postprocess.env").write_text(
+        f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n")
+    rt, d, take = _take(tmp_path, privacy, ctx)
+    if field:
+        (rt / "field_text.json").write_text('{"before":"Hello","after":""}')
+    r = run(dict(box, VOXTYPE_TAKE_ID=take), (scripts or LIBEXEC) / "voxtype-postprocess.sh",
+            text="Please test the cleanup provider now.")
+    return r, calls, d
+
+
+KNOWN = {"password": False, "private": False, "known": "atspi"}
+UNKNOWN = {"password": False, "private": True, "known": "", "why": "unknown: no focused field"}
+
+
+def test_a_known_field_is_cleaned(tmp_path, box, cloud):
+    r, calls, d = _cleanup(tmp_path, box, cloud, "known:atspi", KNOWN)
+    assert len(calls) == 1 and not (d / "pp_private").exists()
+
+
+@pytest.mark.parametrize("privacy,ctx", [
+    ("unknown:no focused field", UNKNOWN),
+    ("unknown:no answer", None),               # the probe never answered at the start; nor now (no bus here)
+    ("pending", KNOWN),                        # the start's probe never finished
+    (None, {"password": False}),               # an answer in the old shape says nothing about the field
+])
+def test_an_unknown_field_never_reaches_the_cloud_or_history(tmp_path, box, cloud, privacy, ctx):
+    r, calls, d = _cleanup(tmp_path, box, cloud, privacy, ctx)
+    assert calls == [] and (d / "pp_private").exists()
+    assert r.stdout == "Please test the cleanup provider now."
+    assert not (tmp_path / "state/voxtype/history.jsonl").exists()
+    # Unknown is not secret: the input method keeps reading fields.
+    assert not (tmp_path / "rt/voxtype/field_text.off").exists()
+
+
+def test_the_input_method_can_know_a_field_atspi_cannot(tmp_path, box, cloud):
+    r, calls, d = _cleanup(tmp_path, box, cloud, "unknown:no focused field", UNKNOWN, field=True)
+    assert len(calls) == 1 and not (d / "pp_private").exists()
+
+
+def test_but_not_while_it_says_the_field_is_sensitive(tmp_path, box, cloud):
+    (tmp_path / "rt/voxtype/sensitive_field").touch()
+    r, calls, d = _cleanup(tmp_path, box, cloud, "unknown:no focused field", UNKNOWN, field=True)
+    assert calls == []
+
+
+def test_a_field_that_turns_private_during_the_cleanup_stops_the_request(tmp_path, box, cloud):
+    scripts = pp_copy(tmp_path)
+    real = scripts / "voxtype_pp_gate_run_real.py"
+    (scripts / "voxtype_pp_gate_run.py").rename(real)
+    # The input method sees a password purpose while prepare runs.
+    (scripts / "voxtype_pp_gate_run.py").write_text(
+        "import os, runpy, sys, pathlib\n"
+        "if sys.argv[1:2] == ['prepare']:\n"
+        "    rt = pathlib.Path(os.environ['XDG_RUNTIME_DIR']) / 'voxtype'\n"
+        "    (rt / 'takes' / os.environ['VOXTYPE_TAKE_ID'] / 'pp_private').touch()\n"
+        f"sys.argv[0] = {str(real)!r}\n"
+        f"runpy.run_path({str(real)!r}, run_name='__main__')\n")
+    r, calls, d = _cleanup(tmp_path, box, cloud, "known:atspi", KNOWN, scripts=scripts)
+    assert calls == [] and r.stdout == "Please test the cleanup provider now."
+
+
+# ── B7: reasoning never reaches the field ────────────────────────────────────────
+
+
+def _strip(text):
+    fn = subprocess.run(["sed", "-n", "/^strip_think() {/,/^}/p", str(LIBEXEC / "voxtype-postprocess.sh")],
+                        capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["bash", "-c", fn + "\nstrip_think"], input=text, capture_output=True, text=True,
+                          check=True).stdout
+
+
+@pytest.mark.parametrize("model,want", [
+    ("<think>\nThe user said a password.\nIt is hunter2.\n</think>\nHello there.", "Hello there."),
+    ("Hello <think>one</think>there <think>two\nlines</think>friend.", "Hello there friend."),
+    ("Hello there.\n<think>\ncut short, never closed", "Hello there.\n"),
+    ("No reasoning at all.", "No reasoning at all."),
+])
+def test_think_blocks_over_many_lines_are_stripped(model, want):
+    assert _strip(model).rstrip("\n") == want.rstrip("\n")
+
+
+def test_the_streamer_drops_think_blocks_split_across_deltas(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    deltas = ["Hello <thi", "nk>my secret\nreason", "ing</th", "ink> there, friend. <think>more\nthought",
+              "</think>It is done."]
+
+    class SSE(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i, d in enumerate(deltas + [""]):
+                fin = "stop" if i == len(deltas) else None
+                chunk = {"choices": [{"delta": {"content": d}, "finish_reason": fin}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *_):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), SSE)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        (tmp_path / "body").write_text(json.dumps({"model": "m", "messages": []}))
+        (tmp_path / "raw").write_text("hello there friend it is done")
+        r = subprocess.run([sys.executable, "-I", str(LIBEXEC / "voxtype_pp_stream.py"),
+                            f"http://127.0.0.1:{srv.server_port}/v1/chat/completions",
+                            str(tmp_path / "body"), str(tmp_path / "raw"), str(tmp_path / "final")],
+                           capture_output=True, text=True, timeout=20)
+    finally:
+        srv.shutdown()
+    shown = r.stdout + (tmp_path / "final").read_text()
+    assert r.returncode in (0, 11), r.stderr
+    for word in ("secret", "reasoning", "more", "thought", "think"):
+        assert word not in shown, (word, shown)
+    assert "Hello" in r.stdout and "done" in r.stdout

@@ -1,0 +1,55 @@
+{
+ "note": "Gecko: a <textarea> in a page is an entry, focused and editable, under document-web.",
+ "apps": [
+  {
+   "pid": 100,
+   "role": "application",
+   "name": "Firefox",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "Issue \u00b7 Mozilla Firefox",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ],
+     "children": [
+      {
+       "role": "document-web",
+       "name": "Issue",
+       "states": [
+        "showing",
+        "visible",
+        "focusable"
+       ],
+       "children": [
+        {
+         "role": "heading",
+         "name": "New issue",
+         "states": [
+          "showing",
+          "visible"
+         ]
+        },
+        {
+         "role": "entry",
+         "name": "Comment",
+         "states": [
+          "showing",
+          "visible",
+          "focused",
+          "focusable",
+          "editable",
+          "multi-line"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

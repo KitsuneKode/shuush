@@ -79,14 +79,35 @@ ime_bin() {
 start_ime() {  # take dir
     local ime live=()
     ime=$(ime_bin) || return 0
-    # The fork's preview file has the words as they are heard; a private
-    # take shows none.
-    if [ ! -e "$2/pp_private" ] && cap streaming_preview; then live=(--live auto); fi
+    # The fork's preview file has the words as they are heard; a take shows
+    # none until its field is known not to be private.
+    if cap streaming_preview && privacy_known "$2"; then live=(--live auto); fi
     if command -v setpriv >/dev/null 2>&1; then
         setpriv --pdeathsig TERM -- "$ime" serve --take "$1" "${live[@]}"
     else
         "$ime" serve --take "$1" "${live[@]}"
     fi
+}
+
+# Whether a take's field is known not to be private: the start's probe
+# (below) writes the take's `privacy` file, "pending" until it has answered,
+# then "known:<how>", "unknown:<why>" or "private". Waits up to ~0.6 s.
+privacy_known() {  # take dir
+    local i v
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        [ ! -e "$1/pp_private" ] || return 1
+        v=$(cat "$1/privacy" 2>/dev/null || true)
+        case "$v" in
+            known*) return 0 ;;
+            pending|"") sleep 0.05 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+
+set_privacy() {  # take dir, verdict
+    printf '%s' "$2" > "$1/privacy.tmp" && mv -f "$1/privacy.tmp" "$1/privacy"
 }
 
 # Queued dictation (voxtype-fork, [audio] queue_dictations): allow a new hold
@@ -169,9 +190,12 @@ start() {  # [profile]
     win=$(active_window_json)
     [ -n "$win" ] || win='{}'
     printf '%s' "$win" > "$dir/target_window" || exit 1
-    if [ -e "$rt/sensitive_field" ] && python3 -I "$SCRIPT_DIR/shuush_caps.py" sensitive; then : > "$dir/pp_private"; fi
-    if [ "${1:-}" = command ] && [ ! -e "$dir/pp_private" ]; then
-        timeout 0.4 wl-paste --primary --no-newline 2>/dev/null | head -c 12000 > "$dir/command_selection"
+    # Nothing is read from the screen, the selection or the clipboard, and no
+    # live words are shown, until the probe below knows the field.
+    set_privacy "$dir" pending || exit 1
+    if [ -e "$rt/sensitive_field" ] && python3 -I "$SCRIPT_DIR/shuush_caps.py" sensitive; then
+        : > "$dir/pp_private"
+        set_privacy "$dir" private
     fi
     # Readers of the original flat files include the outline and older HUDs.
     ln -s "$dir/target_window" "$dir/window.link" && mv -Tf "$dir/window.link" "$rt/target_window" || exit 1
@@ -183,6 +207,39 @@ start() {  # [profile]
     (
         [ ! -e "$dir/pp_private" ] || exit 0
         trap 'if [ -e "$dir/pp_private" ]; then rm -f "$dir"/take_{selection,clip,clip_start,screen_ctx.json} "$dir/command_selection"; fi' EXIT
+        sc_on=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
+        w_cls=$(jq -r '.class // empty' <<< "$win")
+        w_title=$(jq -r '.title // empty' <<< "$win")
+        w_pid=$(jq -r '.pid // 0' <<< "$win")
+        # The field first: a password field, a terminal at a no-echo prompt,
+        # or a field nobody can tell is private (voxtype_screen_ctx.py).
+        args=()
+        [ "${sc_on:-1}" = 1 ] || args+=(--sensitivity-only)
+        ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "$w_pid" "$w_cls" "$w_title" "${args[@]}") || ctx=""
+        verdict=$(jq -r 'if (.private | type) != "boolean" then "unknown:no answer"
+                         elif .password == true then "private"
+                         elif .private then "unknown:" + (.why // "")
+                         else "known:" + (.known // "") end' <<< "$ctx" 2>/dev/null) || verdict=""
+        # A verdict already given (the sensitive marker) is never replaced.
+        [ "$(cat "$dir/privacy" 2>/dev/null)" = pending ] || exit 0
+        case "$verdict" in
+            known:*) ;;
+            private)
+                : > "$dir/pp_private"
+                set_privacy "$dir" private
+                exit 0 ;;
+            *)
+                # The cleanup may still learn the field from the input method;
+                # it reads why here.
+                [ -n "$ctx" ] && printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
+                set_privacy "$dir" "${verdict:-unknown:no answer}"
+                exit 0 ;;
+        esac
+        [ ! -e "$dir/pp_private" ] || exit 0
+        set_privacy "$dir" "$verdict"
+        if [ "${1:-}" = command ]; then
+            timeout 0.4 wl-paste --primary --no-newline 2>/dev/null | head -c 12000 > "$dir/command_selection"
+        fi
         sel=$(timeout 0.15 wl-paste --primary --no-newline 2>/dev/null | head -c 600 || true)
         if [ -n "${sel//[[:space:]]/}" ]; then
             printf '%s' "$sel" > "$dir/take_selection"
@@ -221,17 +278,7 @@ start() {  # [profile]
         else
             rm -f "$dir/take_clip" "$dir/take_clip_start"
         fi
-        sc_on=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-        w_cls=$(jq -r '.class // empty' <<< "$win")
-        w_title=$(jq -r '.title // empty' <<< "$win")
-        w_pid=$(jq -r '.pid // 0' <<< "$win")
-        # Probe the focused role even when collecting text is disabled.
-        args=()
-        [ "${sc_on:-1}" = 1 ] || args+=(--sensitivity-only)
-        ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "$w_pid" "$w_cls" "$w_title" "${args[@]}") || exit 0
-        if jq -e '.password == true' <<< "$ctx" >/dev/null; then
-            : > "$dir/pp_private"
-        elif [ "${sc_on:-1}" = 1 ] && [ "$w_cls" = kitty ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" ]; then
+        if [ "${sc_on:-1}" = 1 ] && [ "$w_cls" = kitty ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" ]; then
             ktxt=$(timeout 0.35 kitten @ --to "unix:${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" get-text --match state:focused --extent screen)
             ctx=$(jq -c --arg s "$ktxt" '.screen=$s' <<< "$ctx")
         fi

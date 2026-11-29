@@ -1,0 +1,33 @@
+{
+ "note": "Gecko: the page itself focused (no field): document-web, not editable.",
+ "apps": [
+  {
+   "pid": 100,
+   "role": "application",
+   "name": "Firefox",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "Article",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ],
+     "children": [
+      {
+       "role": "document-web",
+       "name": "Article",
+       "states": [
+        "showing",
+        "visible",
+        "focused"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -135,10 +135,15 @@ def test_the_hud_watches_the_marker_when_shuush_ime_is_on() -> None:
 # ── the toggle starts it, the cancel lets it go ──────────────────────────────
 
 
-def toggle(tmp_path: Path, schema: str = STOCK, pp_ime: str | None = "shuush") -> tuple[subprocess.CompletedProcess, Path, Path, dict]:
+def toggle(tmp_path: Path, schema: str = STOCK, pp_ime: str | None = "shuush",
+           win: dict | None = None) -> tuple[subprocess.CompletedProcess, Path, Path, dict]:
     from test_layer_groundwork import toggle_env
 
     env, vlog = toggle_env(tmp_path, schema)
+    if win is not None:
+        hypr = tmp_path / "bin/hyprctl"
+        hypr.write_text(f"#!/usr/bin/env bash\necho '{json.dumps(win)}'\n")
+        env["SHUUSH_NO_ATSPI"] = "1"
     helper, log = fake_ime(tmp_path)
     env["SHUUSH_IME_BIN"] = str(helper)
     if pp_ime is not None:
@@ -166,9 +171,18 @@ def test_the_toggle_starts_the_helper_for_the_take(tmp_path: Path) -> None:
 
 
 def test_with_the_forks_live_text_the_words_are_followed(tmp_path: Path) -> None:
-    _, log, _, _ = toggle(tmp_path, FORK)
+    # An editor with no accessibility tree: a known field (PP_TEXT_APPS).
+    _, log, _, _ = toggle(tmp_path, FORK, win={"address": "0x1", "class": "code", "title": "x", "pid": 0})
     assert wait_for(lambda: any(l.startswith("serve") for l in lines(log)))
     assert "--live auto" in next(l for l in lines(log) if l.startswith("serve"))
+
+
+def test_no_live_words_over_a_field_nobody_can_tell(tmp_path: Path) -> None:
+    _, log, _, _ = toggle(tmp_path, FORK, win={"address": "0x1", "class": "some-app", "title": "x", "pid": 0})
+    assert wait_for(lambda: any(l.startswith("serve") for l in lines(log)))
+    assert "--live" not in next(l for l in lines(log) if l.startswith("serve"))
+    take = (tmp_path / "rt/voxtype/current_capture").read_text()
+    assert (tmp_path / f"rt/voxtype/takes/{take}/privacy").read_text().startswith("unknown")
 
 
 def test_off_by_default(tmp_path: Path) -> None:
@@ -221,7 +235,7 @@ def cleanup(tmp_path: Path, raw: str = "Hello.", *, mode: str = "default", commi
         "[output.post_process]\ncommand = \"x\"\n" + ("fallback_on_empty = false\n" if fallback_off else ""))
     env = {"SHUUSH_IME_BIN": str(helper), "PP_IME": pp_ime, **(extra or {})}
     win = {"address": "0x5", "class": "org.gnome.TextEditor", "title": "notes", "pid": 0}
-    ctx = {"password": password, "draft": "", "screen": ""}
+    ctx = {"password": password, "private": password, "known": "" if password else "atspi", "draft": "", "screen": ""}
     proc, _, _, _ = base._run_pp_script(LIBEXEC / "voxtype-postprocess.sh", tmp_path, raw, mode,
                                         target_win=win, screen_ctx=ctx, extra_env=env)
     return proc, lines(log)

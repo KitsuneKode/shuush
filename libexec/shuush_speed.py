@@ -327,9 +327,17 @@ def wipe(take_dir: Path) -> None:
     shutil.rmtree(spec_dir(take_dir), ignore_errors=True)
 
 
+def privacy(take_dir: Path) -> str:
+    """The toggle's verdict on the take's field: known, private, unknown,
+    pending, or "" for a take it did not start (voxtype-toggle.sh)."""
+    v = _read(Path(take_dir) / "privacy")
+    return v.split(":", 1)[0] if v else ""
+
+
 def is_private(take_dir: Path, rt: Path | None = None) -> bool:
     rt = rt or runtime_dir()
-    return (Path(take_dir) / "pp_private").exists() or (rt / "sensitive_field").exists()
+    return ((Path(take_dir) / "pp_private").exists() or (rt / "sensitive_field").exists()
+            or privacy(take_dir) in ("private", "unknown"))
 
 
 # ── Stitching at stop ───────────────────────────────────────────────────────
@@ -689,6 +697,8 @@ class Speculator:
             with self.lock:
                 self.stop("private")
             return
+        if privacy(self.dir) == "pending":
+            return    # nothing goes out until the field is known
         with self.lock:
             seg = self.observe(text, recording)
             draft = self.context() if seg else ""

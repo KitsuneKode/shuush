@@ -1,0 +1,22 @@
+{
+ "note": "Recorded from the live session 2026-11-29 (T3 Code, Electron, accessibility not forced): the application and one frame, nothing under it, nothing focused.",
+ "apps": [
+  {
+   "pid": 2926511,
+   "role": "application",
+   "name": "t3code",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "T3 Code",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ]
+    }
+   ]
+  }
+ ]
+}

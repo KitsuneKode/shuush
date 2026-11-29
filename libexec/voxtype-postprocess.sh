@@ -220,6 +220,40 @@ private_marker() {
   { [ -e "$RT/sensitive_field" ] && python3 -I "$SCRIPT_DIR/shuush_caps.py" sensitive; } || { [ -n "$TAKE" ] && [ -e "$CAPTURE/pp_private" ]; }
 }
 
+# Called right before anything leaves for a provider: a field can turn out
+# private while the cleanup is under way (the input method sees a password
+# purpose, the toggle's probe answers late).
+guard_private() {
+  if private_marker; then emit_private; fi
+}
+
+# The toggle's verdict on this take's field (voxtype-toggle.sh writes the
+# take's `privacy`): known, private, unknown, or none (no such file: a take
+# the toggle did not start). A verdict still pending is waited for, at most
+# 0.8 s, and then counts as unknown.
+take_privacy() {
+  [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] || { echo none; return; }
+  local v i=0
+  while :; do
+    v=$(cat "$CAPTURE/privacy" 2>/dev/null || true)
+    case "$v" in
+      "") echo none; return ;;
+      pending) [ "$i" -lt 16 ] || { echo unknown; return; }; i=$((i + 1)); sleep 0.05 ;;
+      *) echo "${v%%:*}"; return ;;
+    esac
+  done
+}
+
+# A field the AT-SPI probe could not tell, known through the input method:
+# voxtype's (read_field / preedit) or shuush-ime's field_text.json exists
+# only while a field that is not a password or PIN field is bound, and
+# sensitive_field is there while one that is, is.
+ime_knows_field() {
+  [ -f "$RT/field_text.json" ] && [ ! -e "$RT/sensitive_field" ] || return 1
+  # Written while this take was under way, or still bound from the last take.
+  [ "$(( $(date +%s) - $(stat -c %Y "$RT/field_text.json" 2>/dev/null || echo 0) ))" -le 130 ]
+}
+
 # Back-to-back takes into the same field: "…done." + "Next" used to land as
 # "…done.Next". The character before the caret (captured at record start by
 # voxtype-toggle.sh) decides the leading space; mid-sentence, a capitalized
@@ -385,13 +419,15 @@ emit() {
     python3 "$SCRIPT_DIR/voxtype-review.py" </dev/null >/dev/null 2>&1 &
   exit 0
 }
-emit_private() {
+emit_private() {  # [unknown]: the field's kind is unknown, not secret
   VIA=private
   if [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ]; then
     # The legacy fork watches mtime after postprocess starts.
     date +%s > "$RT/pp_private"
     if [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ]; then : > "$CAPTURE/pp_private"; fi
-    if [ -n "$IME" ] || cap read_field || cap preedit; then : > "$RT/field_text.off"; fi
+    # A secret field's text is not read for five minutes; an unknown one's
+    # still is, so the next take there can be known by the input method.
+    if [ "${1:-}" != unknown ] && { [ -n "$IME" ] || cap read_field || cap preedit; }; then : > "$RT/field_text.off"; fi
     rm -f "$RT/field_text.json" "$RT/last_take.wav"
   elif [ "${PP_WORKER_CLEANUP:-0}" = 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
     : > "$CAPTURE/pp_private"
@@ -464,29 +500,47 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   # voxtype-toggle.sh (0 ms on the stop->type path); fall back to live capture
   # when invoked from voxtype's built-in hotkey without voxtype-toggle.sh.
   ctx_json=""
+  PRIVACY=$(take_privacy)
+  [ "$PRIVACY" != private ] || emit_private
   SC_CACHE="$CAPTURE/take_screen_ctx.json"
   if [ -f "$SC_CACHE" ] && [ $(( $(date +%s) - $(stat -c %Y "$SC_CACHE" 2>/dev/null || echo 0) )) -le 1200 ]; then
     ctx_json=$(cat "$SC_CACHE" 2>/dev/null || true)
   else
     args=()
     [ "${PP_SCREEN_CONTEXT:-1}" = 1 ] || args+=(--sensitivity-only)
-    ctx_json=$(timeout 0.35 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "${kpid:-0}" "$cls" "$title" "${args[@]}" 2>/dev/null) || emit_private
+    ctx_json=$(timeout 0.35 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "${kpid:-0}" "$cls" "$title" "${args[@]}" 2>/dev/null) || ctx_json=""
   fi
-  if [ -n "$ctx_json" ] && ctx_tsv=$(printf '%s' "$ctx_json" | jq -er 'select(.password | type == "boolean") | [
+  CTX_PRIVATE=1
+  CTX_WHY=""
+  if [ -n "$ctx_json" ] && ctx_tsv=$(printf '%s' "$ctx_json" | jq -er '
+    select((.password | type == "boolean") and (.private | type == "boolean")) | [
     "x" + (if .password then "1" else "0" end),
+    "x" + (if .private then "1" else "0" end),
+    "x" + (.why // "" | tostring | gsub("[\t\n]"; " ")),
     "x" + (.draft // "" | tostring),
     "x" + (.screen // "" | tostring),
     "x" + (.before_caret // "" | tostring)
   ] | @tsv' 2>/dev/null) && [ -n "$ctx_tsv" ]; then
-    IFS=$'\t' read -r AT_SPI_PASSWORD DRAFT_RAW SCREEN_RAW BEFORE_CARET <<<"$ctx_tsv"
+    IFS=$'\t' read -r AT_SPI_PASSWORD CTX_PRIVATE CTX_WHY DRAFT_RAW SCREEN_RAW BEFORE_CARET <<<"$ctx_tsv"
     AT_SPI_PASSWORD="${AT_SPI_PASSWORD#x}"
+    CTX_PRIVATE="${CTX_PRIVATE#x}"
+    CTX_WHY="${CTX_WHY#x}"
     printf -v DRAFT_RAW '%b' "${DRAFT_RAW#x}"
     printf -v SCREEN_RAW '%b' "${SCREEN_RAW#x}"
     printf -v BEFORE_CARET '%b' "${BEFORE_CARET#x}"
   else
-    emit_private
+    CTX_WHY="unknown: no answer"
   fi
   if [ "$AT_SPI_PASSWORD" = 1 ]; then emit_private; fi
+  # A field nobody could tell is private, unless the input method knows it.
+  if [ "$CTX_PRIVATE" != 0 ] || [ "$PRIVACY" = unknown ]; then
+    if ime_knows_field; then
+      printf '%s  known  input method (%s)\n' "$(date +%T)" "${CTX_WHY:-$PRIVACY}" >> "$PP_LOG"
+    else
+      printf '%s  private  %s\n' "$(date +%T)" "${CTX_WHY:-unknown field}" >> "$PP_LOG"
+      emit_private unknown
+    fi
+  fi
   if [ "${PP_SCREEN_CONTEXT:-1}" != 1 ]; then SCREEN_RAW=""; DRAFT_RAW=""; BEFORE_CARET=""; fi
   # The focused field as the input method reads it (the fork's read_field,
   # or shuush-ime): never after a private take (field_text.off), and a
@@ -763,6 +817,7 @@ fi
 # system + few-shot pairs + the dictation, as a JSON messages array
 # voxtype passes the previous dictation (if under 60s old) in VOXTYPE_CONTEXT.
 # It goes in front of the dictation as <previous> context, never as output.
+guard_private
 CTX="${VOXTYPE_CONTEXT:-}"
 # voxtype hands over the previous take for 60s; a private one never goes out
 # (pp_private is there until a take that is not private has been typed).
@@ -945,6 +1000,7 @@ cap_sec() {
 # can try another route or provider.
 stream_call() {  # url key body
     local left pref
+    guard_private
     left=$(remain_sec)
     if awk -v l="$left" 'BEGIN{exit !(l+0 < 0.4)}'; then
         STREAM_RC=10
@@ -984,6 +1040,7 @@ stream_call() {  # url key body
 }
 
 try_local() {
+    guard_private
     if [ "$STREAM" = 1 ]; then
         # Ollama's OpenAI-compatible endpoint streams; keep_alive is not
         # part of it, the watcher's pre-warm keeps the model loaded.
@@ -1004,11 +1061,12 @@ try_local() {
             options:{temperature:0.1, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}}' \
         | curl -fsS --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null \
         | jq -r '.message.content // empty' \
-        | sed 's/<think>.*<\/think>//g; /^[[:space:]]*$/d')
+        | strip_think)
 }
 
 try_groq() {
     local body gmodel="${PP_GROQ_MODEL:-qwen/qwen3.8-27b}"
+    guard_private
     body=$(jq -nc --argjson msgs "$MESSAGES" --arg m "$gmodel" '{model:$m,
         messages:$msgs, temperature:0.1, max_tokens:($ENV.PP_MAXTOK // "1024" | tonumber), reasoning_effort:"none"}')
     if [ "$STREAM" = 1 ]; then
@@ -1037,7 +1095,7 @@ try_groq() {
         out=$(curl -fsS --max-time "$t" "$PP_GROQ_PROXY/openai/v1/chat/completions" \
             -H "Content-Type: application/json" --data-binary @- <<<"$body" 2>/dev/null \
             | jq -r '.choices[0].message.content // empty' \
-            | sed 's/<think>.*<\/think>//g; /^[[:space:]]*$/d')
+            | strip_think)
     fi
     [ -n "$out" ] && return
     # Fallback: direct. Groq key — ~/.config/voxtype/secrets.env (GROQ_API_KEY="...")
@@ -1048,6 +1106,7 @@ try_groq() {
     key=$(sed -n 's/^GROQ_API_KEY\s*=\s*"\{0,1\}\([^"]*\)"\{0,1\}\s*$/\1/p' \
               "$CONF/secrets.env" 2>/dev/null | head -1)
     [ -z "$key" ] && { out=""; return; }
+    guard_private
     t=$(cap_sec 3)
     if awk -v t="$t" 'BEGIN{exit !(t+0 < 0.4)}'; then
         out=""
@@ -1057,7 +1116,13 @@ try_groq() {
         -H @<(auth_header "$key") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$body" 2>/dev/null \
         | jq -r '.choices[0].message.content // empty' \
-        | sed 's/<think>.*<\/think>//g; /^[[:space:]]*$/d')
+        | strip_think)
+}
+
+# A reasoning model's <think> block, over any number of lines, and one left
+# open at the end (a reply cut short), never reach the field.
+strip_think() {
+    perl -0777 -pe 's#<think>.*?</think>##gs; s#<think>.*\z##s' | sed '/^[[:space:]]*$/d'
 }
 
 # Keys and dictations stay off curl's command line, which other local users
@@ -1076,6 +1141,7 @@ secret() {
 try_compat() {  # url key body [max_seconds]
     out=""
     [ -z "$2" ] && return
+    guard_private
     local t
     t=$(cap_sec "${4:-3.5}")
     if awk -v t="$t" 'BEGIN{exit !(t+0 < 0.4)}'; then
@@ -1089,21 +1155,22 @@ try_compat() {  # url key body [max_seconds]
         -H @<(auth_header "$2") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$3" 2>/dev/null \
         | jq -r '.choices[0].message.content // empty' \
-        | sed 's/<think>.*<\/think>//g; /^[[:space:]]*$/d')
+        | strip_think)
 }
 body_for() {  # model [extra-json]
     jq -nc --argjson msgs "$MESSAGES" --arg m "$1" --argjson x "${2:-{\}}" \
         '{model:$m, messages:$msgs, temperature:0.1, max_tokens:($ENV.PP_MAXTOK // "1024" | tonumber)} + $x'
 }
 # Cerebras serves the same qwen3.8-27b the prompt was tuned on with Groq.
-try_groq2()      { try_compat https://api.groq.com/openai/v1/chat/completions "$(secret GROQ_API_KEY2)" \
+try_groq2()      { guard_private; try_compat https://api.groq.com/openai/v1/chat/completions "$(secret GROQ_API_KEY2)" \
                      "$(body_for "${PP_GROQ_MODEL:-qwen/qwen3.8-27b}" '{"reasoning_effort":"none"}')" 3; }
-try_cerebras()   { try_compat https://api.cerebras.ai/v1/chat/completions "$(secret CEREBRAS_API_KEY)" \
+try_cerebras()   { guard_private; try_compat https://api.cerebras.ai/v1/chat/completions "$(secret CEREBRAS_API_KEY)" \
                      "$(body_for "$PP_CEREBRAS_MODEL" '{"reasoning_effort":"none"}')"; }
-try_opencode()   { try_compat "$PP_OPENCODE_URL" "$(secret OPENCODE_API_KEY)" \
+try_opencode()   { guard_private; try_compat "$PP_OPENCODE_URL" "$(secret OPENCODE_API_KEY)" \
                      "$(body_for "$PP_OPENCODE_MODEL")" 4; }
 try_openrouter() {
     local first models
+    guard_private
     first=${PP_OPENROUTER_MODELS%% *}
     models=$(printf '%s\n' $PP_OPENROUTER_MODELS | jq -Rsc 'split("\n") | map(select(length > 0))')
     local body key

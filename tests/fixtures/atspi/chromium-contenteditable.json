@@ -1,0 +1,45 @@
+{
+ "note": "Chromium: a contenteditable composer is a section, focused and editable.",
+ "apps": [
+  {
+   "pid": 200,
+   "role": "application",
+   "name": "Chromium",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "Chat - Chromium",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ],
+     "children": [
+      {
+       "role": "document-web",
+       "name": "",
+       "states": [
+        "showing",
+        "visible"
+       ],
+       "children": [
+        {
+         "role": "section",
+         "name": "Message",
+         "states": [
+          "showing",
+          "visible",
+          "focused",
+          "editable",
+          "multi-line"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

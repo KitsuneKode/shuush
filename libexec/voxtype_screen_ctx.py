@@ -3,7 +3,14 @@
 
 Called by voxtype-postprocess.sh with a hard wall-clock budget so dictation
 never stalls. Prints a single JSON object:
-  {"password": bool, "draft": str, "screen": str, "source": str}
+  {"password": bool, "private": bool, "known": str, "why": str,
+   "draft": str, "screen": str, "source": str}
+
+A take is private unless the field it goes into is known to be an ordinary
+text field: a focused editable AT-SPI node with a text-like role, a terminal
+whose terminals are not at a no-echo prompt, or an editor that has no
+accessibility tree at all (PP_TEXT_APPS). Anything else (no tree, no focused
+field, an unknown role, a password field) is private: no model, no history.
 
 Only visible/showing text in the target window is collected (skipping inactive
 browser tabs), and secrets are redacted before output.
@@ -14,6 +21,7 @@ import json
 import os
 import re
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -38,7 +46,21 @@ TEXT_ROLES = {
     "notification",
 }
 EDITABLE_ROLES = {"entry", "text", "document-web", "document-frame", "document-text", "paragraph"}
+# Roles a focused, editable field may have and still be an ordinary place for
+# words: Chromium's contenteditable is a "section", VTE's widget a "terminal".
+TEXT_FIELD_ROLES = EDITABLE_ROLES | {"section", "terminal", "editbar", "heading", "article", "block-quote",
+                                     "form", "rich-text", "combo-box", "spin-button", "list-item", "table-cell"}
 SKIP_SUBTREE_ROLES = {"page-tab-list", "menu-bar", "menu", "scroll-bar", "tool-bar"}
+TERMINAL_CLASS = re.compile(r"(?i)^(kitty|ghostty|com\.mitchellh\.ghostty|alacritty|foot|footclient|wezterm"
+                            r"|org\.wezfurlong\.wezterm|konsole|org\.kde\.konsole|xterm|.*terminal.*|tilix|terminator"
+                            r"|ptyxis|org\.gnome\.ptyxis|urxvt|st|st-256color)$")
+# Editors and agent apps whose windows have no accessibility tree to ask
+# (Electron without forced accessibility, GPU-drawn editors): their fields
+# count as ordinary text. PP_TEXT_APPS in postprocess.env replaces the list;
+# an empty value means none, so such windows stay private.
+DEFAULT_TEXT_APPS = (r"cursor|code|code-oss|codium|vscodium|zed|dev\.zed\..*|jetbrains-.*|obsidian"
+                     r"|com\.t3tools\.t3code|t3code|devin-desktop.*|neovide")
+CONF = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "voxtype"
 
 
 def atspi_ready() -> bool:
@@ -192,24 +214,209 @@ def _roots(Atspi, pid: int, cls: str, title: str, deadline: float) -> list:
     return roots
 
 
-def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: int = 500,
-            sensitivity_only: bool = False) -> dict | None:
-    """None when there is no accessibility bus: the field's kind is unknown, and callers
-    treat unknown as private (the same thing the old crash amounted to, minus the crash)."""
-    empty = {"password": False, "draft": "", "screen": "", "source": "none"}
+def text_apps() -> re.Pattern | None:
+    """PP_TEXT_APPS (environment, else postprocess.env), else the default list; None for none."""
+    val = os.environ.get("PP_TEXT_APPS")
+    if val is None:
+        try:
+            for line in (CONF / "postprocess.env").read_text(errors="replace").splitlines():
+                m = re.match(r'\s*PP_TEXT_APPS=(.*)$', line)
+                if m:
+                    val = m.group(1).strip().strip('"\'')
+        except OSError:
+            pass
+    if val is None:
+        val = DEFAULT_TEXT_APPS
+    if not val.strip():
+        return None
+    try:
+        return re.compile(rf"(?i)^(?:{val})$")
+    except re.error:
+        return None
+
+
+def _children(pid: int, proc: str) -> dict[int, list[int]]:
+    kids: dict[int, list[int]] = {}
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return kids
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"{proc}/{name}/stat", "rb") as f:
+                stat = f.read().decode("utf-8", "replace")
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(name))
+    return kids
+
+
+def tty_state(pid: int, proc: str = "/proc", depth: int = 3) -> tuple[str, str]:
+    """("password" | "text" | "unknown", why) for the terminals a terminal emulator runs.
+
+    A program asking for a password turns echo off and keeps line editing on
+    (sudo, ssh, passwd, `read -s`); a shell at its prompt or a full-screen
+    program turns both off, an ordinary program leaves both on. Every pty of
+    the window's process is looked at, so a prompt in another tab of the same
+    process also counts: wrongly private costs one cleanup, wrongly public a
+    password."""
+    if pid <= 0:
+        return "unknown", "no-pid"
+    tree = _children(pid, proc)
+    ttys: set[str] = set()
+    level = [pid]
+    for _ in range(depth):
+        nxt = [k for p in level for k in tree.get(p, [])]
+        for k in nxt:
+            try:
+                link = os.readlink(f"{proc}/{k}/fd/0")
+            except OSError:
+                continue
+            if link.startswith("/dev/pts/") or link.startswith("/dev/tty"):
+                ttys.add(link)
+        level = nxt
+    if not ttys:
+        return "unknown", "no-tty"
+    for tty in sorted(ttys)[:64]:
+        try:
+            fd = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            return "unknown", "tty-unreadable"
+        try:
+            lflag = termios.tcgetattr(fd)[3]
+        except termios.error:
+            return "unknown", "tty-unreadable"
+        finally:
+            os.close(fd)
+        if not lflag & termios.ECHO and lflag & termios.ICANON:
+            return "password", "no-echo prompt"
+    return "text", "tty"
+
+
+def _attrs(node) -> dict:
+    try:
+        a = node.get_attributes()
+        return {str(k).lower(): str(v).lower() for k, v in (a or {}).items()}
+    except Exception:
+        return {}
+
+
+def _is_password(node, role: str) -> bool:
+    """A password field by its role, or an entry whose input type says so
+    (Chromium and Gecko keep role "entry" for some of them)."""
+    if role == "password-text":
+        return True
+    a = _attrs(node)
+    return a.get("text-input-type") == "password" or a.get("input-type") == "password"
+
+
+def _focus_kind(node, role: str, ss, Atspi) -> str:
+    """"password", "text", or "role:<role>" for a focused node."""
+    if _is_password(node, role):
+        return "password"
+    editable = bool(ss) and ss.contains(Atspi.StateType.EDITABLE)
+    if role in TEXT_FIELD_ROLES and (editable or role == "terminal"):
+        return "text"
+    return f"role:{role or 'none'}"
+
+
+def _focused_by_collection(roots, Atspi, deadline: float) -> list:
+    """The focused nodes under roots, asked of the app in one call where it can
+    answer (Gecko, Chromium); None when no root has the interface."""
+    found, asked = [], False
+    for root in roots:
+        if time.monotonic() >= deadline:
+            break
+        try:
+            coll = root.get_collection_iface()
+            if coll is None:
+                continue
+            states = Atspi.StateSet.new([Atspi.StateType.FOCUSED])
+            any_ = Atspi.CollectionMatchType.ALL
+            rule = Atspi.MatchRule.new(states, any_, {}, Atspi.CollectionMatchType.ALL, [], Atspi.CollectionMatchType.ALL,
+                                       [], Atspi.CollectionMatchType.ALL, False)
+            found.extend(coll.get_matches(rule, Atspi.CollectionSortOrder.CANONICAL, 8, True) or [])
+            asked = True
+        except Exception:
+            continue
+    return found if asked else None
+
+
+def _load_atspi():
     if not atspi_ready():
         return None
     try:
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi
+        return Atspi
     except Exception:
-        return empty
+        return None
+
+
+def _decide(focus: str, app_found: bool, cls: str, tty: tuple[str, str] | None,
+            atspi_up: bool) -> tuple[bool, str, str, bool]:
+    """(private, known, why, password) from what was seen."""
+    if focus == "password":
+        return True, "", "password field", True
+    if tty and tty[0] == "password":
+        return True, "", "terminal " + tty[1], True
+    if focus == "text":
+        return False, "atspi", "", False
+    if tty:
+        if tty[0] == "text":
+            return False, "terminal", "", False
+        return True, "", "unknown: " + tty[1], False
+    if not focus or focus == "none":
+        apps = text_apps()
+        if apps is not None and apps.match(cls or ""):
+            return False, "app", "", False
+        if not atspi_up:
+            return True, "", "unknown: no accessibility bus", False
+        return True, "", "unknown: " + ("no focused field" if app_found else "app not in the accessibility tree"), False
+    return True, "", "unknown: " + focus, False
+
+
+def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: int = 500,
+            sensitivity_only: bool = False, atspi=None, proc: str = "/proc") -> dict | None:
+    """What the field the take goes into is, and (unless sensitivity_only) the
+    text around it. None when there is no accessibility bus and nothing else
+    tells the field's kind; callers treat that as private."""
+    tty = tty_state(pid, proc) if TERMINAL_CLASS.match(cls or "") else None
+    Atspi = atspi if atspi is not None else _load_atspi()
+    focus = ""
+    if Atspi is None:
+        private, known, why, password = _decide("", False, cls, tty, False)
+        if private and not password:
+            return None
+        return {"password": password, "private": private, "known": known, "why": why,
+                "draft": "", "screen": "", "source": "none"}
 
     deadline = time.monotonic() + budget_s
     roots = _roots(Atspi, pid, cls, title, deadline)
     if not roots:
-        return empty
+        private, known, why, password = _decide("", False, cls, tty, True)
+        return {"password": password, "private": private, "known": known, "why": why,
+                "draft": "", "screen": "", "source": "none"}
+
+    def note(node, role, ss):
+        nonlocal focus
+        kind = _focus_kind(node, role, ss, Atspi)
+        if kind == "password" or focus in ("", "none") or (kind == "text" and focus.startswith("role:")):
+            focus = kind
+
+    # The focus first, in one call where the app can answer it: a large page
+    # can use up the walk's budget before the walk reaches the field.
+    for node in _focused_by_collection(roots, Atspi, deadline) or []:
+        try:
+            note(node, _role(node, Atspi), node.get_state_set())
+        except Exception:
+            continue
+        if focus == "password":
+            break
 
     password = False
     draft = ""
@@ -217,7 +424,7 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
     lines: list[str] = []
     seen: set[str] = set()
     visited = 0
-    stack = list(reversed(roots))
+    stack = [] if focus == "password" or (sensitivity_only and focus == "text") else list(reversed(roots))
 
     while stack and visited < max_nodes and time.monotonic() < deadline:
         node = stack.pop()
@@ -239,9 +446,13 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
                 focused = False
                 editable = False
 
-            if role == "password-text" and focused:
-                password = True
-                break
+            if focused:
+                note(node, role, ss)
+                if focus == "password":
+                    password = True
+                    break
+                if sensitivity_only and focus == "text":
+                    break
 
             if not sensitivity_only and focused and (editable or role in EDITABLE_ROLES):
                 raw_draft = _safe_text(node, Atspi.Text, 450)
@@ -268,12 +479,17 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         except Exception:
             continue
 
-    if password:
-        return {"password": True, "draft": "", "screen": "", "source": "atspi"}
+    private, known, why, password = _decide(focus, True, cls, tty, True)
+    if private:
+        return {"password": password, "private": True, "known": "", "why": why,
+                "draft": "", "screen": "", "source": "atspi" if password else "none"}
 
     screen = gate.screen_block("\n".join(lines[-30:]), lines=16, limit=1200) if lines else ""
     return {
         "password": False,
+        "private": False,
+        "known": known,
+        "why": "",
         "draft": draft,
         "screen": screen,
         "source": "atspi" if (draft or screen) else "none",
@@ -311,7 +527,7 @@ def focused_field(pid: int, cls: str, title: str, budget_s: float = 0.4,
             if ss and ss.contains(Atspi.StateType.DEFUNCT):
                 continue
             if ss and ss.contains(Atspi.StateType.FOCUSED):
-                if role == "password-text":
+                if _is_password(node, role):
                     return {"password": True}
                 if ss.contains(Atspi.StateType.EDITABLE) or role in EDITABLE_ROLES:
                     split = _caret_split(node, Atspi.Text, max_chars // 2, max_chars // 2)
