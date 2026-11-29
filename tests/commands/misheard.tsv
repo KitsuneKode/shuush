@@ -1,0 +1,77 @@
+# What the recogniser may write for a command, and the command it was (a line of said.txt):
+# the router must do what that command does, or nothing at all (a card offering it counts as nothing).
+nest window	next window
+next windows	next window
+got to zen	go to zen
+go too zen	go to zen
+work space four	workspace four
+workspace for	workspace four
+go to work space seven	go to workspace seven
+switch to workspace too	switch to workspace two
+scroll town	scroll down
+scroll dawn	scroll down
+sent	send
+send it.	send it
+full screen	fullscreen
+make it fullscreen.	make it full screen
+maximized	maximise
+maximise this.	maximize this
+flow this	float this
+tile it's	tile this
+pin this.	pin this
+center this	centre this
+centred this	centre this
+minimized this	minimise this
+next monitors	next monitor
+previous monitors	previous monitor
+move this to workspace for	move this to workspace four
+move this to work space four	move this to workspace four
+move it to workspace 9	move it to workspace nine
+move this window to the 3rd workspace	move this window to the third workspace
+send this to workspace 5.	send this to workspace five
+move this to the other screens	move this to the other screen
+monitor 2	monitor two
+go to monitor 1	go to monitor one
+volume up.	volume up
+volume app	volume up
+turn it up.	turn it up
+mute the mike	mute the mic
+moot	mute
+un mute	unmute
+brightness up.	brightness up
+next truck	next track
+skip this song.	skip this song
+play, pause	play pause
+open fire fox	open firefox
+open firefox.	open firefox
+launch spotify.	launch spotify
+lunch spotify	launch spotify
+open obsidian.	open obsidian
+open telegram.	open telegram
+new terminal.	new terminal
+open wi-fi	open wifi
+open why fi	open wifi
+open blue tooth	open bluetooth
+open the launcher.	open the launcher
+open notification	open notifications
+clip board	clipboard
+take a screen shot	take a screenshot
+screen shot this window	screenshot this window
+lock the screen.	lock the screen
+do not disturbed	do not disturb
+open agents.	open agents
+show the calendar.	show the calendar
+next wall paper	next wallpaper
+run next wall paper	run next wallpaper
+mission control.	mission control
+emoji.	emoji
+go back.	go back
+focus left.	focus left
+swap left.	swap left
+empty work space	an empty workspace
+next work space	next workspace
+previous work space	previous workspace
+what can i say	what can I say
+press escape.	press escape
+press control see	press control c
+copy that.	copy that

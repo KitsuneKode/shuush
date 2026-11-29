@@ -2,7 +2,9 @@
 
 Status: design, 2026-11-28; phases 0 to 2 built by 2026-11-29 (`shuush_do.py`,
 `shuush_command.py`, docs/configuration.md "The Do key's commands"); phase 3, agents,
-on 2026-11-29 (`shuush_agents.py`, kuwai's `kuwai-agents`, "Agents by voice"). It covers three projects that
+on 2026-11-29 (`shuush_agents.py`, kuwai's `kuwai-agents`, "Agents by voice"); the desktop
+families (screens, workspaces, windows, apps, panels, media, any bind by its
+description) and the per-take vocabulary on 2026-11-29 (docs/VOICE-COMMANDS.md). It covers three projects that
 already work together: the voxtype fork (speech), Shuush (cleanup, delivery,
 learning) and kuwai (the island, Hyprland, the Agents panel).
 

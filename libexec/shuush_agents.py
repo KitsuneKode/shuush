@@ -199,6 +199,19 @@ def terms() -> list[str]:
             "Claude", "Codex", "Kiro", "Gemini"]
 
 
+def groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    """What the agents' commands are, for "what can I say"."""
+    return [("Agents", [
+        ("allow · deny · allow always", "The approval waiting in the window you were in, else the only one"),
+        ("allow 2 · deny claude", "One of several, by its number or its agent"),
+        ("agent 3 · go to agent kuwai", "An agent by the number the island shows, or by name"),
+        ("tell codex run the tests again", "Typed into that agent's prompt and sent"),
+        ("stop claude · stop agent", "Escape to that agent (asks first)"),
+        ("status · what are agents doing", "Who needs you and who works"),
+        ("slash compact · slash clear", "A slash command to the agent in front"),
+    ])]
+
+
 # ── the agents, and which one was meant ──────────────────────────────────────────
 
 

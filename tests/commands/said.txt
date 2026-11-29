@@ -1,0 +1,163 @@
+# What is said under the Do key, one per line: the bench synthesises each, the
+# real recogniser hears it, and confusion.tsv says what should be done.
+send
+send it
+scratch that
+undo
+redo
+new line
+new paragraph
+press escape
+press enter
+press shift tab
+press control c
+press up three times
+copy that
+paste
+select all
+delete last word
+delete three words
+delete the last sentence
+scroll down
+scroll up
+scroll to the top
+go to zen
+switch to obsidian
+go to t3 code
+go to kitty
+workspace three
+workspace four
+go to workspace seven
+switch to workspace two
+next window
+previous window
+close this window
+what can I say
+next agent
+confirm
+cancel
+never mind
+next monitor
+previous monitor
+next screen
+focus the left monitor
+go to the laptop screen
+monitor two
+go to monitor one
+move this to monitor one
+move this to the other screen
+move it to the left screen
+move this to workspace four
+move this to workspace two
+move it to workspace nine
+send this to workspace five
+move this window to the third workspace
+next workspace
+previous workspace
+an empty workspace
+go to an empty workspace
+go back
+fullscreen
+make it full screen
+maximise
+maximize this
+float this
+tile this
+pin this
+unpin this
+centre this
+center this window
+make it bigger
+make it smaller
+wider
+narrower
+swap left
+swap right
+move this left
+focus left
+focus right
+focus up
+focus down
+minimise this
+hide this window
+show the scratchpad
+move this to the scratchpad
+open firefox
+launch spotify
+open obsidian
+start discord
+open telegram
+open files
+open the calculator
+new terminal
+open a new terminal
+new zen window
+another firefox window
+close zen
+quit obsidian
+open settings
+open the settings
+keyboard settings
+display settings
+open wifi
+wifi networks
+open bluetooth
+open sound
+open displays
+open the launcher
+search for weather in paris
+open notifications
+show my notifications
+clipboard
+open the clipboard
+take a screenshot
+screenshot this window
+screenshot the screen
+screenshot a region
+screenshot everything
+lock the screen
+play
+pause the music
+play pause
+next track
+skip this song
+previous track
+volume up
+turn it up
+volume down
+turn the volume down
+mute
+unmute
+mute the mic
+brightness up
+make it brighter
+brightness down
+dim the screen
+do not disturb
+turn on do not disturb
+turn off do not disturb
+open agents
+show me the agents panel
+open usage
+open the system panel
+open cleanup
+open meetings
+open media
+show the calendar
+open the power menu
+open themes
+show keyboard shortcuts
+close the panel
+run next wallpaper
+next wallpaper
+run screenshot a region and annotate
+pick a colour
+run game mode on off
+mission control
+quick note
+caffeine
+run picture in picture next corner
+emoji
+software update
+run the drop down terminal
+copy the text in a region

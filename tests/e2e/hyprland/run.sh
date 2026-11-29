@@ -58,15 +58,16 @@ if [ ! -x "$H/electron/t3code" ] && [ -x "$T3/t3code" ]; then
     cp "$T3/t3code" "$H/electron/t3code"
 fi
 rm -rf "$H/electron/resources/app"; mkdir -p "$H/electron/resources"; cp -r "$A/eapp" "$H/electron/resources/app"
-rm -rf "$H/world"; mkdir -p "$H/world/home" "$H/world/logs" "$H/world/zen" "$H/world/electron-data"
-cp "$A/user.js" "$H/world/zen/user.js"
+W="${HYPR_WORLD:-$H/world}"
+rm -rf "$W"; mkdir -p "$W/home" "$W/logs" "$W/zen" "$W/electron-data"
+cp "$A/user.js" "$W/zen/user.js"
 RUNDIR=$(mktemp -d /tmp/shuush-hypr.XXXXXX); chmod 700 "$RUNDIR"
-env RUNDIR="$RUNDIR" SWAY_PREFIX="$SP" REAL_HOME="$HOME" \
+env RUNDIR="$RUNDIR" SWAY_PREFIX="$SP" REAL_HOME="$HOME" HYPR_WORLD="$W" \
   unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc \
   sh -c 'ip link set lo up 2>/dev/null; exec setpriv --inh-caps=-all --ambient-caps=-all timeout -k 5 600 bash "$@"' sh \
   "$A/inner.sh" "$A" "$H" "$ROOT/libexec/shuush_do.py"
 rc=$?
 rm -rf "$RUNDIR"
-cat "$H/world/results.txt"
-grep -q '^FAIL' "$H/world/results.txt" && exit 1
+cat "$W/results.txt"
+grep -q '^FAIL' "$W/results.txt" && exit 1
 exit $rc

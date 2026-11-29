@@ -1,0 +1,1222 @@
+[
+  {
+    "id": "b1",
+    "group": "Windows",
+    "text": "Close window"
+  },
+  {
+    "id": "b2",
+    "group": "Windows",
+    "text": "Close window"
+  },
+  {
+    "id": "b3",
+    "group": "Windows",
+    "text": "Float / tile"
+  },
+  {
+    "id": "b4",
+    "group": "Windows",
+    "text": "Fullscreen"
+  },
+  {
+    "id": "b5",
+    "group": "Windows",
+    "text": "Fullscreen"
+  },
+  {
+    "id": "b6",
+    "group": "Windows",
+    "text": "Maximise (bar and gaps stay)"
+  },
+  {
+    "id": "b7",
+    "group": "Windows",
+    "text": "Pin on every workspace"
+  },
+  {
+    "id": "b8",
+    "group": "Windows",
+    "text": "Group (tabs)"
+  },
+  {
+    "id": "b9",
+    "group": "Windows",
+    "text": "Previous (tab / window / column)"
+  },
+  {
+    "id": "b10",
+    "group": "Windows",
+    "text": "Next (tab / window / column)"
+  },
+  {
+    "id": "b11",
+    "group": "Windows",
+    "text": "Rearrange (split / column / next)"
+  },
+  {
+    "id": "b12",
+    "group": "Windows",
+    "text": "Jump to the window that needs you, or back"
+  },
+  {
+    "id": "b13",
+    "group": "Windows",
+    "text": "Click a window to kill it"
+  },
+  {
+    "id": "b14",
+    "group": "Windows",
+    "text": "Quit Hyprland"
+  },
+  {
+    "id": "b15",
+    "group": "Windows",
+    "text": "Lock"
+  },
+  {
+    "id": "b16",
+    "group": "Windows|Focus",
+    "text": "Focus left"
+  },
+  {
+    "id": "b17",
+    "group": "Windows|Focus",
+    "text": "Focus right"
+  },
+  {
+    "id": "b18",
+    "group": "Windows|Focus",
+    "text": "Focus up"
+  },
+  {
+    "id": "b19",
+    "group": "Windows|Focus",
+    "text": "Focus down"
+  },
+  {
+    "id": "b20",
+    "group": "Windows|Focus",
+    "text": "Switch windows (hold Alt)"
+  },
+  {
+    "id": "b21",
+    "group": "Windows|Focus",
+    "text": "Switch windows (back)"
+  },
+  {
+    "id": "b22",
+    "group": "Windows|Focus",
+    "text": "Switch between this app's windows"
+  },
+  {
+    "id": "b23",
+    "group": "Windows|Focus",
+    "text": "Switch between this app's windows (back)"
+  },
+  {
+    "id": "b24",
+    "group": "Windows|Focus",
+    "text": "Switch between this workspace's windows"
+  },
+  {
+    "id": "b25",
+    "group": "Windows|Focus",
+    "text": "Mission Control: every workspace and window"
+  },
+  {
+    "id": "b26",
+    "group": "Windows|Focus",
+    "text": "Show the island's details (minimal island)"
+  },
+  {
+    "id": "b27",
+    "group": "Windows|Focus",
+    "text": "Caffeine: keep awake (no dim, lock or sleep)"
+  },
+  {
+    "id": "b28",
+    "group": "Windows|Focus",
+    "text": "Previous workspace"
+  },
+  {
+    "id": "b29",
+    "group": "Windows|Move",
+    "text": "Move window left"
+  },
+  {
+    "id": "b30",
+    "group": "Windows|Move",
+    "text": "Move window right"
+  },
+  {
+    "id": "b31",
+    "group": "Windows|Move",
+    "text": "Move window up"
+  },
+  {
+    "id": "b32",
+    "group": "Windows|Move",
+    "text": "Move window down"
+  },
+  {
+    "id": "b33",
+    "group": "Windows|Resize",
+    "text": "Wider"
+  },
+  {
+    "id": "b34",
+    "group": "Windows|Resize",
+    "text": "Narrower"
+  },
+  {
+    "id": "b35",
+    "group": "Windows|Resize",
+    "text": "Shorter"
+  },
+  {
+    "id": "b36",
+    "group": "Windows|Resize",
+    "text": "Taller"
+  },
+  {
+    "id": "b37",
+    "group": "Screens",
+    "text": "Next screen"
+  },
+  {
+    "id": "b38",
+    "group": "Screens",
+    "text": "Previous screen"
+  },
+  {
+    "id": "b39",
+    "group": "Screens",
+    "text": "Window to the screen on the left"
+  },
+  {
+    "id": "b40",
+    "group": "Screens",
+    "text": "Window to the screen on the right"
+  },
+  {
+    "id": "b41",
+    "group": "Screens",
+    "text": "This workspace's windows to the screen on the left"
+  },
+  {
+    "id": "b42",
+    "group": "Screens",
+    "text": "This workspace's windows to the screen on the right"
+  },
+  {
+    "id": "b43",
+    "group": "Screens",
+    "text": "Note a frozen window (for diagnosis)"
+  },
+  {
+    "id": "b44",
+    "group": "Columns",
+    "text": "Scroll the tape right"
+  },
+  {
+    "id": "b45",
+    "group": "Columns",
+    "text": "Scroll the tape left"
+  },
+  {
+    "id": "b46",
+    "group": "Columns",
+    "text": "Focus column left"
+  },
+  {
+    "id": "b47",
+    "group": "Columns",
+    "text": "Focus column right"
+  },
+  {
+    "id": "b48",
+    "group": "Columns",
+    "text": "Focus up in column"
+  },
+  {
+    "id": "b49",
+    "group": "Columns",
+    "text": "Focus down in column"
+  },
+  {
+    "id": "b50",
+    "group": "Columns",
+    "text": "Wider column"
+  },
+  {
+    "id": "b51",
+    "group": "Columns",
+    "text": "Narrower column"
+  },
+  {
+    "id": "b52",
+    "group": "Columns",
+    "text": "Next preset width"
+  },
+  {
+    "id": "b53",
+    "group": "Columns",
+    "text": "Previous preset width"
+  },
+  {
+    "id": "b54",
+    "group": "Columns",
+    "text": "Window to its own column"
+  },
+  {
+    "id": "b55",
+    "group": "Columns",
+    "text": "Swap column right"
+  },
+  {
+    "id": "b56",
+    "group": "Columns",
+    "text": "Swap column left"
+  },
+  {
+    "id": "b57",
+    "group": "Columns",
+    "text": "Fit column"
+  },
+  {
+    "id": "b58",
+    "group": "Columns",
+    "text": "Fit all visible"
+  },
+  {
+    "id": "b59",
+    "group": "Columns",
+    "text": "Scroll column fully into view"
+  },
+  {
+    "id": "b60",
+    "group": "Columns",
+    "text": "Grow column into free space"
+  },
+  {
+    "id": "b61",
+    "group": "Columns",
+    "text": "Hold the tape still on this workspace"
+  },
+  {
+    "id": "b62",
+    "group": "Columns",
+    "text": "Centre column"
+  },
+  {
+    "id": "b63",
+    "group": "Columns",
+    "text": "Tile two side by side"
+  },
+  {
+    "id": "b64",
+    "group": "Columns",
+    "text": "Tile two (left)"
+  },
+  {
+    "id": "b65",
+    "group": "Workspaces",
+    "text": "Workspace 1"
+  },
+  {
+    "id": "b66",
+    "group": "Workspaces",
+    "text": "Move window to workspace 1"
+  },
+  {
+    "id": "b67",
+    "group": "Workspaces",
+    "text": "Send window to workspace 1 (stay)"
+  },
+  {
+    "id": "b68",
+    "group": "Workspaces",
+    "text": "Workspace 2"
+  },
+  {
+    "id": "b69",
+    "group": "Workspaces",
+    "text": "Move window to workspace 2"
+  },
+  {
+    "id": "b70",
+    "group": "Workspaces",
+    "text": "Send window to workspace 2 (stay)"
+  },
+  {
+    "id": "b71",
+    "group": "Workspaces",
+    "text": "Workspace 3"
+  },
+  {
+    "id": "b72",
+    "group": "Workspaces",
+    "text": "Move window to workspace 3"
+  },
+  {
+    "id": "b73",
+    "group": "Workspaces",
+    "text": "Send window to workspace 3 (stay)"
+  },
+  {
+    "id": "b74",
+    "group": "Workspaces",
+    "text": "Workspace 4"
+  },
+  {
+    "id": "b75",
+    "group": "Workspaces",
+    "text": "Move window to workspace 4"
+  },
+  {
+    "id": "b76",
+    "group": "Workspaces",
+    "text": "Send window to workspace 4 (stay)"
+  },
+  {
+    "id": "b77",
+    "group": "Workspaces",
+    "text": "Workspace 5"
+  },
+  {
+    "id": "b78",
+    "group": "Workspaces",
+    "text": "Move window to workspace 5"
+  },
+  {
+    "id": "b79",
+    "group": "Workspaces",
+    "text": "Send window to workspace 5 (stay)"
+  },
+  {
+    "id": "b80",
+    "group": "Workspaces",
+    "text": "Workspace 6"
+  },
+  {
+    "id": "b81",
+    "group": "Workspaces",
+    "text": "Move window to workspace 6"
+  },
+  {
+    "id": "b82",
+    "group": "Workspaces",
+    "text": "Send window to workspace 6 (stay)"
+  },
+  {
+    "id": "b83",
+    "group": "Workspaces",
+    "text": "Workspace 7"
+  },
+  {
+    "id": "b84",
+    "group": "Workspaces",
+    "text": "Move window to workspace 7"
+  },
+  {
+    "id": "b85",
+    "group": "Workspaces",
+    "text": "Send window to workspace 7 (stay)"
+  },
+  {
+    "id": "b86",
+    "group": "Workspaces",
+    "text": "Workspace 8"
+  },
+  {
+    "id": "b87",
+    "group": "Workspaces",
+    "text": "Move window to workspace 8"
+  },
+  {
+    "id": "b88",
+    "group": "Workspaces",
+    "text": "Send window to workspace 8 (stay)"
+  },
+  {
+    "id": "b89",
+    "group": "Workspaces",
+    "text": "Workspace 9"
+  },
+  {
+    "id": "b90",
+    "group": "Workspaces",
+    "text": "Move window to workspace 9"
+  },
+  {
+    "id": "b91",
+    "group": "Workspaces",
+    "text": "Send window to workspace 9 (stay)"
+  },
+  {
+    "id": "b92",
+    "group": "Workspaces",
+    "text": "Workspace 10"
+  },
+  {
+    "id": "b93",
+    "group": "Workspaces",
+    "text": "Move window to workspace 10"
+  },
+  {
+    "id": "b94",
+    "group": "Workspaces",
+    "text": "Send window to workspace 10 (stay)"
+  },
+  {
+    "id": "b95",
+    "group": "Workspaces",
+    "text": "Next workspace"
+  },
+  {
+    "id": "b96",
+    "group": "Workspaces",
+    "text": "Previous workspace"
+  },
+  {
+    "id": "b97",
+    "group": "Workspaces",
+    "text": "First empty workspace on this screen"
+  },
+  {
+    "id": "b98",
+    "group": "Workspaces",
+    "text": "Mission Control"
+  },
+  {
+    "id": "b99",
+    "group": "Workspaces",
+    "text": "Next busy workspace"
+  },
+  {
+    "id": "b100",
+    "group": "Workspaces",
+    "text": "Previous busy workspace"
+  },
+  {
+    "id": "b101",
+    "group": "Workspaces",
+    "text": "Next busy workspace"
+  },
+  {
+    "id": "b102",
+    "group": "Workspaces",
+    "text": "Previous busy workspace"
+  },
+  {
+    "id": "b103",
+    "group": "Workspaces",
+    "text": "Carry window to the next workspace"
+  },
+  {
+    "id": "b104",
+    "group": "Workspaces",
+    "text": "Carry window to the previous workspace"
+  },
+  {
+    "id": "b105",
+    "group": "Workspaces",
+    "text": "Cycle layout: scrolling, dwindle, monocle, floating"
+  },
+  {
+    "id": "b106",
+    "group": "Workspaces|Scratchpad",
+    "text": "Scratchpad"
+  },
+  {
+    "id": "b107",
+    "group": "Workspaces|Scratchpad",
+    "text": "Move window to scratchpad"
+  },
+  {
+    "id": "b108",
+    "group": "Workspaces|Scratchpad",
+    "text": "Send window to scratchpad (stay)"
+  },
+  {
+    "id": "b109",
+    "group": "Workspaces|Scratchpad",
+    "text": "Drop-down console"
+  },
+  {
+    "id": "b110",
+    "group": "Workspaces|Scratchpad",
+    "text": "Move window to the console"
+  },
+  {
+    "id": "b111",
+    "group": "Workspaces|Scratchpad",
+    "text": "Minimise window"
+  },
+  {
+    "id": "b112",
+    "group": "Workspaces|Scratchpad",
+    "text": "Bring back the last minimised"
+  },
+  {
+    "id": "b113",
+    "group": "Launch",
+    "text": "Terminal"
+  },
+  {
+    "id": "b114",
+    "group": "Launch",
+    "text": "Terminal"
+  },
+  {
+    "id": "b115",
+    "group": "Launch",
+    "text": "Terminal here (focused terminal's folder)"
+  },
+  {
+    "id": "b116",
+    "group": "Launch",
+    "text": "Claude here (kittymux tab in this folder)"
+  },
+  {
+    "id": "b117",
+    "group": "Launch",
+    "text": "Codex here (kittymux tab in this folder)"
+  },
+  {
+    "id": "b118",
+    "group": "Launch",
+    "text": "Files"
+  },
+  {
+    "id": "b119",
+    "group": "Launch",
+    "text": "Editor"
+  },
+  {
+    "id": "b120",
+    "group": "Launch",
+    "text": "Browser"
+  },
+  {
+    "id": "b121",
+    "group": "Launch",
+    "text": "System monitor"
+  },
+  {
+    "id": "b122",
+    "group": "Launch",
+    "text": "Drop-down terminal"
+  },
+  {
+    "id": "b123",
+    "group": "Launch",
+    "text": "Floating terminal"
+  },
+  {
+    "id": "b124",
+    "group": "Shell",
+    "text": "Launcher"
+  },
+  {
+    "id": "b125",
+    "group": "Shell",
+    "text": "AI Assistant"
+  },
+  {
+    "id": "b126",
+    "group": "Shell",
+    "text": "Notifications"
+  },
+  {
+    "id": "b127",
+    "group": "Shell",
+    "text": "Agents: every pane and thread"
+  },
+  {
+    "id": "b128",
+    "group": "Shell",
+    "text": "Agents: go to the one that needs you"
+  },
+  {
+    "id": "b129",
+    "group": "Shell",
+    "text": "Do not disturb"
+  },
+  {
+    "id": "b130",
+    "group": "Shell",
+    "text": "Bluetooth"
+  },
+  {
+    "id": "b131",
+    "group": "Shell",
+    "text": "Controls: Wi-Fi, Bluetooth, sound, Do Not Disturb"
+  },
+  {
+    "id": "b132",
+    "group": "Shell",
+    "text": "Wi-Fi networks"
+  },
+  {
+    "id": "b133",
+    "group": "Shell",
+    "text": "Open the newest notification"
+  },
+  {
+    "id": "b134",
+    "group": "Shell",
+    "text": "Island: answer its card (a notification, an alarm) from the keyboard"
+  },
+  {
+    "id": "b135",
+    "group": "Shell",
+    "text": "Quick note (jot)"
+  },
+  {
+    "id": "b136",
+    "group": "Shell",
+    "text": "Remind me"
+  },
+  {
+    "id": "b137",
+    "group": "Shell",
+    "text": "Clipboard"
+  },
+  {
+    "id": "b138",
+    "group": "Shell",
+    "text": "Clipboard pins"
+  },
+  {
+    "id": "b139",
+    "group": "Shell",
+    "text": "Clipboard pins"
+  },
+  {
+    "id": "b140",
+    "group": "Shell",
+    "text": "Power menu"
+  },
+  {
+    "id": "b141",
+    "group": "Shell",
+    "text": "Calendar"
+  },
+  {
+    "id": "b142",
+    "group": "Shell",
+    "text": "Settings"
+  },
+  {
+    "id": "b143",
+    "group": "Shell",
+    "text": "Themes"
+  },
+  {
+    "id": "b144",
+    "group": "Shell",
+    "text": "Wallpapers"
+  },
+  {
+    "id": "b145",
+    "group": "Shell",
+    "text": "Next wallpaper"
+  },
+  {
+    "id": "b146",
+    "group": "Shell",
+    "text": "Previous wallpaper"
+  },
+  {
+    "id": "b147",
+    "group": "Shell",
+    "text": "Next live wallpaper"
+  },
+  {
+    "id": "b148",
+    "group": "Shell",
+    "text": "Previous live wallpaper"
+  },
+  {
+    "id": "b149",
+    "group": "Shell",
+    "text": "Next screensaver"
+  },
+  {
+    "id": "b150",
+    "group": "Shell",
+    "text": "Previous screensaver"
+  },
+  {
+    "id": "b151",
+    "group": "Shell",
+    "text": "Screensaver now"
+  },
+  {
+    "id": "b152",
+    "group": "Shell",
+    "text": "Emoji"
+  },
+  {
+    "id": "b153",
+    "group": "Shell",
+    "text": "Glyphs"
+  },
+  {
+    "id": "b154",
+    "group": "Shell",
+    "text": "Top bar: tuck the island (Minimal ⇄ Hidden) / Waybar on/off"
+  },
+  {
+    "id": "b155",
+    "group": "Shell",
+    "text": "Island: minimal ⇄ everything (workspaces, time, status)"
+  },
+  {
+    "id": "b156",
+    "group": "Shell",
+    "text": "Keyboard shortcuts"
+  },
+  {
+    "id": "b157",
+    "group": "Shell",
+    "text": "Software Update"
+  },
+  {
+    "id": "b158",
+    "group": "Shell",
+    "text": "Desktop mode (focus, glass, gaming…)"
+  },
+  {
+    "id": "b159",
+    "group": "Shell",
+    "text": "Game mode on/off"
+  },
+  {
+    "id": "b160",
+    "group": "Capture",
+    "text": "Screenshot a region and annotate"
+  },
+  {
+    "id": "b161",
+    "group": "Capture",
+    "text": "Screenshot a region (no editor)"
+  },
+  {
+    "id": "b162",
+    "group": "Capture",
+    "text": "Freeze, then screenshot a region"
+  },
+  {
+    "id": "b163",
+    "group": "Capture",
+    "text": "Screenshot the window you're in"
+  },
+  {
+    "id": "b164",
+    "group": "Capture",
+    "text": "Copy the text in a region (OCR)"
+  },
+  {
+    "id": "b165",
+    "group": "Capture",
+    "text": "Screenshot this monitor"
+  },
+  {
+    "id": "b166",
+    "group": "Capture",
+    "text": "Screenshot every monitor"
+  },
+  {
+    "id": "b167",
+    "group": "Capture",
+    "text": "Screenshot this monitor in 3 seconds"
+  },
+  {
+    "id": "b168",
+    "group": "Capture",
+    "text": "Pick a colour"
+  },
+  {
+    "id": "b169",
+    "group": "Capture",
+    "text": "Screen recording: set up or stop"
+  },
+  {
+    "id": "b170",
+    "group": "Capture",
+    "text": "Record a region (again to stop)"
+  },
+  {
+    "id": "b171",
+    "group": "Hardware|Audio",
+    "text": "Volume up"
+  },
+  {
+    "id": "b172",
+    "group": "Hardware|Audio",
+    "text": "Volume down"
+  },
+  {
+    "id": "b173",
+    "group": "Hardware|Audio",
+    "text": "Mute"
+  },
+  {
+    "id": "b174",
+    "group": "Hardware|Audio",
+    "text": "Microphone on/off"
+  },
+  {
+    "id": "b175",
+    "group": "Hardware|Audio",
+    "text": "Microphone on/off"
+  },
+  {
+    "id": "b176",
+    "group": "Hardware|Media",
+    "text": "Play / pause"
+  },
+  {
+    "id": "b177",
+    "group": "Hardware|Media",
+    "text": "Play / pause"
+  },
+  {
+    "id": "b178",
+    "group": "Hardware|Media",
+    "text": "Next track"
+  },
+  {
+    "id": "b179",
+    "group": "Hardware|Media",
+    "text": "Previous track"
+  },
+  {
+    "id": "b180",
+    "group": "Hardware|Media",
+    "text": "Previous track"
+  },
+  {
+    "id": "b181",
+    "group": "Hardware|Media",
+    "text": "Play / pause"
+  },
+  {
+    "id": "b182",
+    "group": "Hardware|Media",
+    "text": "Next track"
+  },
+  {
+    "id": "b183",
+    "group": "Hardware|Brightness",
+    "text": "Brighter"
+  },
+  {
+    "id": "b184",
+    "group": "Hardware|Brightness",
+    "text": "Dimmer"
+  },
+  {
+    "id": "b185",
+    "group": "Hardware|Brightness",
+    "text": "Brighter"
+  },
+  {
+    "id": "b186",
+    "group": "Hardware|Brightness",
+    "text": "Dimmer"
+  },
+  {
+    "id": "b187",
+    "group": "Hardware|Brightness",
+    "text": "Brightness: this screen / all"
+  },
+  {
+    "id": "b188",
+    "group": "Zoom",
+    "text": "Zoom in at the cursor"
+  },
+  {
+    "id": "b189",
+    "group": "Zoom",
+    "text": "Zoom out"
+  },
+  {
+    "id": "b190",
+    "group": "Zoom",
+    "text": "Reset zoom"
+  },
+  {
+    "id": "b191",
+    "group": "Zoom",
+    "text": "Zoom in at the cursor"
+  },
+  {
+    "id": "b192",
+    "group": "Zoom",
+    "text": "Zoom out"
+  },
+  {
+    "id": "b193",
+    "group": "Windows|Resize",
+    "text": "Resize mode (arrows; Enter/Esc to leave)"
+  },
+  {
+    "id": "b194",
+    "group": "Windows",
+    "text": "Picture-in-picture: next corner"
+  },
+  {
+    "id": "b195",
+    "group": "Windows",
+    "text": "Picture-in-picture: the other screen"
+  },
+  {
+    "id": "b196",
+    "group": "Shell",
+    "text": "Focus session: 25 minutes (again to stop)"
+  },
+  {
+    "id": "b197",
+    "group": "Dictation",
+    "text": "Dictate (again to stop)"
+  },
+  {
+    "id": "b198",
+    "group": "Dictation",
+    "text": "Dictate (again to stop)"
+  },
+  {
+    "id": "b199",
+    "group": "Dictation",
+    "text": "Cancel dictation"
+  },
+  {
+    "id": "b200",
+    "group": "Dictation",
+    "text": "Bring back the cancelled dictation"
+  },
+  {
+    "id": "b201",
+    "group": "Dictation",
+    "text": "Teach a dictation fix"
+  },
+  {
+    "id": "b202",
+    "group": "Dictation",
+    "text": "Voxtype Studio (history, corrections, vocabulary, snippets)"
+  },
+  {
+    "id": "b203",
+    "group": "Dictation",
+    "text": "Dictate while held (tap: hands-free)"
+  },
+  {
+    "id": "b204",
+    "group": "Dictation",
+    "text": "Tap to send · hold to say a command"
+  },
+  {
+    "id": "b205",
+    "group": "Dictation",
+    "text": "Edit the selection by voice"
+  },
+  {
+    "id": "b206",
+    "group": "Pickers",
+    "text": "Find a file"
+  },
+  {
+    "id": "b207",
+    "group": "Pickers",
+    "text": "Rofi style"
+  },
+  {
+    "id": "b208",
+    "group": "Theming",
+    "text": "Wallbash mode"
+  },
+  {
+    "id": "b209",
+    "group": "Theming",
+    "text": "Lock screen layout"
+  },
+  {
+    "id": "b210",
+    "group": "Utilities",
+    "text": "Game launcher"
+  },
+  {
+    "id": "b211",
+    "group": "Apps",
+    "text": "Chrome"
+  },
+  {
+    "id": "b212",
+    "group": "Apps",
+    "text": "Brave"
+  },
+  {
+    "id": "b213",
+    "group": "Apps",
+    "text": "Zen"
+  },
+  {
+    "id": "b214",
+    "group": "Apps",
+    "text": "Zed"
+  },
+  {
+    "id": "b215",
+    "group": "Apps",
+    "text": "T3 Code"
+  },
+  {
+    "id": "b216",
+    "group": "Apps",
+    "text": "Devin"
+  },
+  {
+    "id": "b217",
+    "group": "Apps",
+    "text": "Obsidian"
+  },
+  {
+    "id": "b218",
+    "group": "Apps",
+    "text": "Notion"
+  },
+  {
+    "id": "b219",
+    "group": "Apps",
+    "text": "Discord"
+  },
+  {
+    "id": "b220",
+    "group": "Apps",
+    "text": "Telegram"
+  },
+  {
+    "id": "b221",
+    "group": "Apps",
+    "text": "WhatsApp (show / hide)"
+  },
+  {
+    "id": "b222",
+    "group": "Apps",
+    "text": "Cider"
+  },
+  {
+    "id": "b223",
+    "group": "Apps",
+    "text": "YouTube Music"
+  },
+  {
+    "id": "b224",
+    "group": "Apps",
+    "text": "SongRec"
+  },
+  {
+    "id": "b225",
+    "group": "Apps",
+    "text": "Sound settings"
+  },
+  {
+    "id": "b226",
+    "group": "Apps",
+    "text": "Wi-Fi"
+  },
+  {
+    "id": "b227",
+    "group": "Apps",
+    "text": "Ghostty"
+  },
+  {
+    "id": "b228",
+    "group": "Apps",
+    "text": "Ghostty drop-down"
+  },
+  {
+    "id": "b229",
+    "group": "Apps",
+    "text": "Ghostty floating"
+  },
+  {
+    "id": "b230",
+    "group": "Apps",
+    "text": "Stop T3 Code minimizing"
+  },
+  {
+    "id": "b231",
+    "group": "Apps",
+    "text": "kittymux panel"
+  },
+  {
+    "id": "b232",
+    "group": "Media",
+    "text": "Picture-in-picture: small / large"
+  },
+  {
+    "id": "b233",
+    "group": "Media",
+    "text": "mpv: small / large"
+  },
+  {
+    "id": "b234",
+    "group": "Media",
+    "text": "Shazam this"
+  },
+  {
+    "id": "b235",
+    "group": "Media",
+    "text": "Shazam history"
+  },
+  {
+    "id": "b236",
+    "group": "Media",
+    "text": "Video recorder picker"
+  },
+  {
+    "id": "b237",
+    "group": "Media",
+    "text": "Live wallpaper on/off"
+  },
+  {
+    "id": "b238",
+    "group": "Media",
+    "text": "Next live wallpaper"
+  },
+  {
+    "id": "b239",
+    "group": "Media",
+    "text": "Blank the other screen (again to restore)"
+  },
+  {
+    "id": "b240",
+    "group": "Workspaces|Notes",
+    "text": "Notes scratchpad"
+  },
+  {
+    "id": "b241",
+    "group": "Workspaces|Notes",
+    "text": "Move window to notes"
+  },
+  {
+    "id": "b242",
+    "group": "Columns",
+    "text": "Centre column"
+  },
+  {
+    "id": "b243",
+    "group": "Media",
+    "text": "Cider Mini Player: show / hide"
+  },
+  {
+    "id": "b244",
+    "group": "Capture",
+    "text": "T3 Code SnapShot (capture active window)"
+  }
+]

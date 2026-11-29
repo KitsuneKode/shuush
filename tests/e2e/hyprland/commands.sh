@@ -202,5 +202,6 @@ else
     say "INFO agents: no kuwai checkout with bin/kuwai-agents at $KU (E2E_KUWAI); skipped"
 fi
 
+[ "${HYPR_DESKTOP:-1}" = 1 ] && . "$A/desktop.sh"
 daemon_stop
 e2e_down

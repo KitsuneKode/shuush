@@ -3,7 +3,7 @@
 # device, nothing of the live display. tinywl is the parent; Hyprland runs nested in it.
 set -u
 A="$1"; H="$2"; DO="$3"
-W="$H/world"
+W="${HYPR_WORLD:-$H/world}"
 export HOME="$W/home" XDG_RUNTIME_DIR="$RUNDIR" XDG_CONFIG_HOME="$W/home/.config" XDG_STATE_HOME="$W/home/.local/state"
 export XDG_CACHE_HOME="$W/home/.cache" XDG_DATA_HOME="$W/home/.local/share"
 export DBUS_SESSION_BUS_ADDRESS="disabled:" DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent"

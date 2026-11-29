@@ -1,0 +1,164 @@
+# said<TAB>what is done over T3 Code on the fake desk (tests/commands/desk.py): bind:<kuwai bind>,
+# ipc:<shell call>, launch:<desktop id>, focus:<window>, keys:<chord>, op:<Hyprland op>, ask:<verb> (a card),
+# or not (nothing done, rightly: no take to scratch, no card to confirm).
+send	keys:Return
+send it	keys:Return
+scratch that	not
+undo	keys:CTRL+z
+redo	keys:CTRL+SHIFT+z
+new line	keys:SHIFT+Return
+new paragraph	keys:SHIFT+Returnx2
+press escape	keys:Escape
+press enter	keys:Return
+press shift tab	keys:SHIFT+Tab
+press control c	keys:CTRL+c
+press up three times	keys:Upx3
+copy that	keys:CTRL+c
+paste	keys:CTRL+v
+select all	keys:CTRL+a
+delete last word	keys:CTRL+BackSpace
+delete three words	keys:CTRL+BackSpacex3
+delete the last sentence	not
+scroll down	keys:Next
+scroll up	keys:Prior
+scroll to the top	keys:CTRL+Home
+go to zen	focus:0xb2
+switch to obsidian	focus:0xd5
+go to t3 code	focus:0xa1
+go to kitty	focus:0xc3
+workspace three	workspace:3
+workspace four	workspace:4
+go to workspace seven	workspace:7
+switch to workspace two	workspace:2
+next window	focus:0xb2
+previous window	focus:0xb2
+close this window	ask:close
+what can I say	help
+next agent	ipc:agents go
+confirm	not
+cancel	cancelled
+never mind	cancelled
+next monitor	bind:Next screen
+previous monitor	bind:Previous screen
+next screen	bind:Next screen
+focus the left monitor	op:focus_monitor:eDP-1
+go to the laptop screen	op:focus_monitor:eDP-1
+monitor two	op:focus_monitor:DP-3
+go to monitor one	op:focus_monitor:eDP-1
+move this to monitor one	op:move_monitor:eDP-1
+move this to the other screen	op:move_monitor:eDP-1
+move it to the left screen	bind:Window to the screen on the left
+move this to workspace four	bind:Move window to workspace 4
+move this to workspace two	bind:Move window to workspace 2
+move it to workspace nine	bind:Move window to workspace 9
+send this to workspace five	bind:Send window to workspace 5 (stay)
+move this window to the third workspace	bind:Move window to workspace 3
+next workspace	bind:Next workspace
+previous workspace	bind:Previous workspace
+an empty workspace	bind:First empty workspace on this screen
+go to an empty workspace	bind:First empty workspace on this screen
+go back	focus:0xb2
+fullscreen	bind:Fullscreen
+make it full screen	bind:Fullscreen
+maximise	bind:Maximise (bar and gaps stay)
+maximize this	bind:Maximise (bar and gaps stay)
+float this	bind:Float / tile
+tile this	bind:Float / tile
+pin this	bind:Pin on every workspace
+unpin this	bind:Pin on every workspace
+centre this	bind:Centre column
+center this window	bind:Centre column
+make it bigger	bind:Wider
+make it smaller	bind:Narrower
+wider	bind:Wider
+narrower	bind:Narrower
+swap left	bind:Move window left
+swap right	bind:Move window right
+move this left	bind:Move window left
+focus left	bind:Focus left
+focus right	bind:Focus right
+focus up	bind:Focus up
+focus down	bind:Focus down
+minimise this	bind:Minimise window
+hide this window	bind:Minimise window
+show the scratchpad	bind:Scratchpad
+move this to the scratchpad	bind:Move window to scratchpad
+open firefox	launch:firefox.desktop
+launch spotify	launch:spotify.desktop
+open obsidian	focus:0xd5
+start discord	bind:Discord
+open telegram	bind:Telegram
+open files	bind:Files
+open the calculator	launch:org.gnome.Calculator.desktop
+new terminal	bind:Terminal
+open a new terminal	bind:Terminal
+new zen window	launch:zen.desktop
+another firefox window	launch:firefox.desktop
+close zen	ask:close
+quit obsidian	ask:close
+open settings	ipc:island settings
+open the settings	ipc:island settings
+keyboard settings	ipc:island settings keyboard
+display settings	ipc:island settings displays
+open wifi	bind:Wi-Fi networks
+wifi networks	bind:Wi-Fi networks
+open bluetooth	bind:Bluetooth
+open sound	ipc:island open sound
+open displays	ipc:island settings displays
+open the launcher	ipc:island open launcher
+search for weather in paris	ipc:island launch weather in paris
+open notifications	ipc:island open notifications
+show my notifications	ipc:island open notifications
+clipboard	bind:Clipboard
+open the clipboard	bind:Clipboard
+take a screenshot	bind:Screenshot a region and annotate
+screenshot this window	bind:Screenshot the window you're in
+screenshot the screen	bind:Screenshot this monitor
+screenshot a region	bind:Screenshot a region and annotate
+screenshot everything	bind:Screenshot every monitor
+lock the screen	ipc:lock lock
+play	cmd:playerctl play
+pause the music	cmd:playerctl pause
+play pause	bind:Play / pause
+next track	bind:Next track
+skip this song	bind:Next track
+previous track	bind:Previous track
+volume up	bind:Volume up
+turn it up	bind:Volume up
+volume down	bind:Volume down
+turn the volume down	bind:Volume down
+mute	bind:Mute
+unmute	bind:Mute
+mute the mic	bind:Microphone on/off
+brightness up	bind:Brighter
+make it brighter	bind:Brighter
+brightness down	bind:Dimmer
+dim the screen	bind:Dimmer
+do not disturb	ipc:notifs setDnd true
+turn on do not disturb	ipc:notifs setDnd true
+turn off do not disturb	ipc:notifs setDnd false
+open agents	ipc:island open agents
+show me the agents panel	ipc:island open agents
+open usage	ipc:island open usage
+open the system panel	ipc:island open system
+open cleanup	ipc:island open cleanup
+open meetings	ipc:island open meeting
+open media	ipc:island open media
+show the calendar	ipc:island open calendar
+open the power menu	ipc:island open power
+open themes	ipc:island open theme
+show keyboard shortcuts	ipc:island open keys
+close the panel	ipc:island close
+run next wallpaper	bind:Next wallpaper
+next wallpaper	bind:Next wallpaper
+run screenshot a region and annotate	bind:Screenshot a region and annotate
+pick a colour	bind:Pick a colour
+run game mode on off	bind:Game mode on/off
+mission control	bind:Mission Control
+quick note	bind:Quick note (jot)
+caffeine	bind:Caffeine: keep awake (no dim, lock or sleep)
+run picture in picture next corner	bind:Picture-in-picture: next corner
+emoji	bind:Emoji
+software update	ipc:island open updates
+run the drop down terminal	bind:Drop-down terminal
+copy the text in a region	bind:Copy the text in a region (OCR)

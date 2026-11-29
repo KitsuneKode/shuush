@@ -258,7 +258,22 @@ def toml_update(text: str, section: str, key: str, value: str, entry: dict | Non
 # ── the plan ──────────────────────────────────────────────────────────────────
 
 
-def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False, commands: bool = False) -> list[dict]:
+def do_vocab_file() -> str:
+    """The command profile's terms file, written once now so the daemon finds it at start."""
+    import shuush_do
+    import shuush_do_desktop
+    path = shuush_do_desktop.vocab_path()
+    try:
+        shuush_do_desktop.write_vocabulary(shuush_do.adapter())
+    except Exception:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("[]", encoding="utf-8")
+    return str(path)
+
+
+def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False, commands: bool = False,
+         vocab_file: str = "") -> list[dict]:
     items = [
         {"key": "output.post_process.command", "value": pp_cmd},
         {"key": "output.post_process.timeout_ms", "value": 20000},
@@ -285,10 +300,15 @@ def plan(pp_cmd: str, delivery: str = "daemon", ime: bool = False, commands: boo
         items += [{"key": k, "value": False, "ime": True} for k in IME_KEYS]
     if commands:
         # The Do key's command take: its own profile, so recognition leans toward the grammar.
-        import shuush_agents
+        # With a fork that reads the profile's terms file again at each take, the command words
+        # stay inline and the names open right now go in the file `shuush do` rewrites. Either
+        # way the vocabulary is every grammar module's (shuush_do.command_terms).
         import shuush_command
-        terms = list(dict.fromkeys(shuush_command.terms() + shuush_agents.terms()))
+        import shuush_do
+        terms = list(shuush_command.CORE_TERMS) if vocab_file else shuush_do.command_terms()
         items.append({"key": "profiles.do.vocabulary.terms", "value": terms, "via": "toml"})
+        if vocab_file:
+            items.append({"key": "profiles.do.vocabulary.terms_file", "value": vocab_file, "via": "toml"})
     return items
 
 
@@ -346,8 +366,9 @@ def cmd_wire(a) -> int:
                                if man["keys"].get(k, {}).get("via", "voxtype") == "voxtype" and k in man["keys"]]
     try:
         vox = find_voxtype()
-        items = plan(a.command, delivery=delivery, ime=ime,
-                     commands=bool(shuush_caps.capabilities(vox.binary)["caps"].get("command_take")))
+        caps = shuush_caps.capabilities(vox.binary)["caps"]
+        items = plan(a.command, delivery=delivery, ime=ime, commands=bool(caps.get("command_take")),
+                     vocab_file=do_vocab_file() if caps.get("command_take") and caps.get("profile_vocab_reload") else "")
         extra_restore_keys = [k for k in DELIVERY_ONLY_KEYS if delivery != "shuush" and k in man["keys"]]
         probe_items = list(items) + [{"key": k} for k in extra_restore_keys] + giveback
         keys, cur = current_values(vox, probe_items)

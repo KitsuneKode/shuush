@@ -54,6 +54,12 @@ hearing, did, ask, miss, nothing, not, failed, cancelled, help (a command).
 Adapters: Hyprland (`hyprctl`, arguments as an array, Lua dispatchers built from
 checked values only); sway and niri (their IPC; `wtype` for keys, only while the
 target has focus); kuwai's shell for "next agent"; `SHUUSH_DO_ADAPTER` picks one.
+The desktop's commands (screens, workspaces, windows, apps, panels, media, any
+key bind by its description) are shuush_do_desktop's.
+
+    shuush do teach HEARD MEANS   HEARD now means MEANS (command-aliases.tsv)
+    shuush do list [--json]       what can be said, by area
+    shuush do vocab               write the command profile's terms file now
 """
 from __future__ import annotations
 
@@ -74,11 +80,12 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shuush_agents  # noqa: E402
 import shuush_command as grammar  # noqa: E402
+import shuush_do_desktop as desktop  # noqa: E402
 import shuush_reliability as rel  # noqa: E402
 
 # Grammar modules: asked before the core grammar, each claims only its own heads
 # (route(text, ctx) -> a receipt or None; act(plan, rt, ad, take) -> a receipt or None).
-MODULES = [shuush_agents]
+MODULES = [shuush_agents, desktop]
 
 TAP_MS = 300
 ARM_MS = 180
@@ -252,8 +259,70 @@ class Hyprland:
                         "title": str(c.get("title") or ""), "pid": c.get("pid") or 0,
                         "workspace": str(ws.get("id", "")) if isinstance(ws, dict) else "",
                         "rank": int(c.get("focusHistoryID", 99) if c.get("focusHistoryID") is not None else 99),
-                        "x": at[0] if len(at) > 0 else 0, "y": at[1] if len(at) > 1 else 0})
+                        "x": at[0] if len(at) > 0 else 0, "y": at[1] if len(at) > 1 else 0,
+                        "floating": bool(c.get("floating")), "pinned": bool(c.get("pinned")),
+                        "fullscreen": int(c.get("fullscreen") or 0)})
         return out
+
+    def monitors(self) -> list[dict]:
+        mons = _json(["hyprctl", "-j", "monitors"])
+        out = []
+        for m in mons if isinstance(mons, list) else []:
+            if isinstance(m, dict) and desktop.SCREEN_NAME.match(str(m.get("name") or "")):
+                ws = m.get("activeWorkspace") or {}
+                out.append({"name": str(m["name"]), "x": int(m.get("x") or 0), "focused": bool(m.get("focused")),
+                            "workspace": int(ws.get("id") or 0) if isinstance(ws, dict) else 0})
+        out.sort(key=lambda m: (m["x"], m["name"]))
+        return out
+
+    def op(self, op: str, plan: dict) -> bool:
+        """The desktop's window and workspace operations, by window where Hyprland can."""
+        addr = str(plan.get("address") or "")
+        win = 'window = "address:%s"' % addr if self.valid(addr) else ""
+        size = {"bigger": (60, 40), "smaller": (-60, -40), "wider": (60, 0), "narrower": (-60, 0),
+                "taller": (0, 40), "shorter": (0, -40)}
+        if op in ("fullscreen", "maximise") and win:
+            return self._dispatch('hl.dsp.window.fullscreen({ mode = "%s", %s })' % (
+                "fullscreen" if op == "fullscreen" else "maximized", win))
+        if op in ("float", "tile") and win:
+            return self._dispatch('hl.dsp.window.float({ %s, action = "%s" })' % (win, "enable" if op == "float" else "disable"))
+        if op in ("pin", "unpin") and win:
+            return self._dispatch('hl.dsp.window.pin({ %s, action = "%s" })' % (win, "enable" if op == "pin" else "disable"))
+        if op == "centre" and win:
+            return self._dispatch("hl.dsp.window.center({ %s })" % win)
+        if op in size and win:
+            x, y = size[op]
+            return self._dispatch("hl.dsp.window.resize({ %s, x = %d, y = %d, relative = true })" % (win, x, y))
+        if op in ("minimise", "scratchpad") and win:
+            return self._dispatch('hl.dsp.window.move({ %s, workspace = "special:special", follow = false })' % win)
+        if op == "move_workspace" and win:
+            n = int(plan.get("n") or 0)
+            return 1 <= n <= 10 and self._dispatch("hl.dsp.window.move({ %s, workspace = %d, follow = %s })" % (
+                win, n, "true" if plan.get("follow") else "false"))
+        name = str(plan.get("name") or "")
+        if op == "move_monitor" and win and desktop.SCREEN_NAME.match(name):
+            return self._dispatch('hl.dsp.window.move({ %s, monitor = "%s" })' % (win, name))
+        if op == "focus_monitor" and desktop.SCREEN_NAME.match(name):
+            return self._dispatch('hl.dsp.focus({ monitor = "%s" })' % name)
+        d = str(plan.get("dir") or "")
+        if op == "focus_dir" and d in ("left", "right", "up", "down"):
+            return self._dispatch('hl.dsp.focus({ direction = "%s" })' % d)
+        if op == "swap" and win and d in ("left", "right", "up", "down"):
+            return self._dispatch('hl.dsp.window.swap({ %s, direction = "%s" })' % (win, d))
+        if op == "scratchpad_show":
+            return self._dispatch('hl.dsp.workspace.toggle_special("special")')
+        if op in ("workspace_step", "workspace_empty"):
+            here = next((m for m in self.monitors() if m["focused"]), None)
+            cur = here["workspace"] if here else 0
+            if op == "workspace_step":
+                n = cur + int(plan.get("step") or 0)
+            else:
+                busy = {int((c.get("workspace") or {}).get("id") or 0) for c in self._clients() or []}
+                n = next((i for i in range(1, 11) if i not in busy), 0)
+            return self.workspace(n)
+        if op == "workspace_back":
+            return self._dispatch('hl.dsp.focus({ workspace = "previous" })')
+        return False
 
     def _dispatch(self, lua: str, legacy: list[str] | None = None) -> bool:
         code, out = _run(["hyprctl", "dispatch", lua])
@@ -475,10 +544,8 @@ def kuwai_shell() -> str:
     return os.environ.get("KUWAI_SHELL") or str(Path.home() / ".local/share/kuwai/shell")
 
 
-def next_agent() -> bool:
-    if not shutil.which("qs"):
-        return False
-    return _run(["qs", "ipc", "-p", kuwai_shell(), "call", "agents", "go"], timeout=3)[0] == 0
+def next_agent(ad=None) -> bool:
+    return desktop.kuwai(ad if ad is not None else adapter()).ipc("agents", "go")
 
 
 def panel_has_keys() -> bool:
@@ -745,8 +812,12 @@ def field_known(d: Path, win: dict) -> None:
             (d / "command_private").unlink()
 
 
-def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None, ask_field=None) -> int:
+def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None, ask_field=None,
+        vocab=None) -> int:
     rt = rt or runtime()
+    if vocab or start is None:
+        with contextlib.suppress(Exception):
+            (vocab or (lambda: desktop.write_vocabulary(adapter())))()
     wait = int(os.environ.get("SHUUSH_DO_ARM_MS", ARM_MS) or 0) - (now_ms() - int(stamp) if stamp.isdigit() else 0)
     if wait > 0:
         sleep(wait / 1000)
@@ -1203,12 +1274,63 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
     elif kind == "workspace":
         ok = ad.workspace(int(plan.get("n") or 0))
     elif kind == "agent":
-        ok = next_agent()
+        ok = next_agent(ad)
     else:
         ok = False
     if not ok:
         return emit("failed", take, cls, f"{kind} failed", rt=rt, verb=verb, say="Couldn’t do that")
     return emit("did", take, cls, rt=rt, verb=verb, say=say)
+
+
+def command_terms(ctx: dict | None = None, cap: int = grammar.MAX_TERMS) -> list[str]:
+    """The command profile's vocabulary in one place: the core grammar's words, then each
+    module's (with ctx, the names that can be said now), most likely first, once each, at
+    most `cap` (the fork's limit)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    parts = [grammar.terms()]
+    for mod in MODULES:
+        fn = getattr(mod, "terms", None)
+        if fn:
+            parts.append(fn(ctx) if fn.__code__.co_argcount else fn())
+    for part in parts:
+        for t in part:
+            t = re.sub(r"\s+", " ", str(t or "")).strip()
+            k = re.sub(r"[^a-z0-9]", "", t.lower())
+            if t and k and k not in seen and len(t) <= 40:
+                seen.add(k)
+                out.append(t)
+    return out[:cap]
+
+
+def command_groups() -> list[dict]:
+    """What can be said, by area: the core's, then each module's."""
+    out = grammar.groups()
+    for mod in MODULES:
+        fn = getattr(mod, "groups", None)
+        for a, items in (fn() if fn else []):
+            out.append({"area": a, "items": [{"say": s, "does": d} for s, d in items]})
+    return out
+
+
+def teachable(t: str, win: dict, ad) -> tuple[str, float]:
+    """The command a miss most likely meant, when it is close enough to offer: a whole
+    command (never a bare "go to"), or a key bind's description."""
+    if len(t.split()) > 6:
+        return "", 0.0
+    extra = [x for mod in MODULES if hasattr(mod, "phrases") for x in mod.phrases(ad)]
+    near, score = grammar.nearest(t, extra)
+    if score < 0.8 or not near:
+        return "", score
+    said, meant = t.split(), near.split()
+    if len(said) != len(meant):
+        if score < 0.9:
+            return "", score
+    elif any(grammar._close(a, b) < 0.7 for a, b in zip(said, meant) if a != b):
+        return "", score
+    if grammar.parse(near, alias={})["verb"] in ("miss", "nothing") and near not in extra:
+        return "", score
+    return near, score
 
 
 def keep_miss(heard: str, cls: str, near: str) -> None:
@@ -1349,10 +1471,18 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "nothing":
         return emit("nothing", take, cls, rt=rt, verb="listen", say="Say a command", hint=list(grammar.HELP[:8]))
     if v == "miss":
+        near, how_near = teachable(grammar.normalise(text), win, ad)
         if not private:
-            keep_miss(heard, cls, p.get("near", ""))
+            keep_miss(heard, cls, near or p.get("near", ""))
+        if near and not private:
+            return ask(rt, take, cls, f"Did you mean “{near}”?",
+                       [{"do": "teach", "heard": grammar.normalise(text), "means": near, "window": win,
+                         "class": cls, "verb": "teach"}], heard, verb="teach")
         return emit("miss", take, cls, rt=rt, verb="miss", heard=heard, near=p.get("near", ""))
     if v == "help":
+        k = desktop.kuwai(ad)
+        if k.available():
+            k.ipc("island", "open", "commands")
         return emit("help", take, cls, rt=rt, verb="help", say="You can say", hint=list(grammar.HELP))
     if v == "cancel":
         return dismiss(rt, ask_id=card, at=at)
@@ -1374,6 +1504,9 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "focus":
         choices, how = match_window(p["name"], ad.windows())
         if not choices:
+            r = desktop.open_named(p["name"], win, rt, ad, take, heard, private, "focus")
+            if r.get("result") != "not":
+                return r
             return emit("not", take, cls, rt=rt, verb="focus", heard=heard,
                         say=("No window called " + p["name"])[:48] if not private else "No window by that name")
         plans = [{"do": "focus", "address": w["address"], "class": w["class"], "verb": "focus",
@@ -1499,8 +1632,27 @@ def main(argv: list[str]) -> int:
     elif verb == "say" and len(argv) > 1:
         ad = adapter()
         r = route(" ".join(argv[1:]), ad.active(), ad=ad)
+    elif verb == "teach" and len(argv) == 3:
+        ok = desktop.teach(argv[1], argv[2])
+        print(f"{grammar.normalise(argv[1])} → {grammar.normalise(argv[2])}" if ok else "not taught", file=sys.stderr)
+        return 0 if ok else 1
+    elif verb == "list":
+        out = command_groups()
+        if "--json" in argv[1:]:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            for grp in out:
+                print(grp["area"])
+                for it in grp["items"]:
+                    print(f"  {it['say']}  —  {it['does']}")
+        return 0
+    elif verb == "vocab":
+        desktop.write_vocabulary(adapter())
+        print(desktop.vocab_path())
+        return 0
     else:
-        print("usage: shuush do press|release|tap|answer ASK OPTION|leave ASK|say WORDS", file=sys.stderr)
+        print("usage: shuush do press|release|tap|answer ASK OPTION|leave ASK|say WORDS|teach HEARD MEANS|list [--json]|vocab",
+              file=sys.stderr)
         return 2
     return 0 if r.get("result") in ("sent", "waiting", "commands", "did", "ask", "cancelled", "help", "status") else 1
 
