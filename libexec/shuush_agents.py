@@ -17,7 +17,10 @@ unchanged). It claims only its own heads; anything else is left to the core.
 
 The agents come from kuwai (`kuwai-agents list`, `SHUUSH_AGENTS_BIN`), captured
 when the take starts (the command take's agents.json): "allow" acts on what was
-pending when you began to speak. Every answer carries the request's own id;
+pending when you began to speak. allow, deny, allow always, stop and tell act only
+on that capture: when it is missing or unreadable nothing is done ("Say it again"),
+never on a later listing that could hold a request that came after you spoke
+(go and status, which decide nothing, may list again). Every answer carries the request's own id;
 kuwai re-reads the request before it answers and refuses when the id no longer
 matches, so a prompt that changed while you spoke is never approved. "allow
 always" and a command that can destroy something raise a card answered only by
@@ -70,6 +73,7 @@ DESTROYS = re.compile(
     r"|chmod\s+-R|chown\s+-R|find\b.*\s-delete)(?=$|[\s;&|)`])"
     r"|>\s*/dev/(?:sd|nvme|disk)|\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b|\|\s*(?:ba|z)?sh\b",
     re.IGNORECASE)
+DECIDES = ("answer", "tell", "stop")
 MATCH = 0.75
 MARGIN = 0.1
 SAY_MAX = 44
@@ -389,6 +393,9 @@ def route(text: str, ctx: dict) -> dict | None:
         return _go(hits, p, ctx)
     if v == "slash":
         return _slash(p, ctx, snap)
+    if v in DECIDES and snap is None:
+        verb = {"allow": "allow", "always": "allow_always", "deny": "deny"}.get(p.get("decision"), v)
+        return do.emit("not", take, cls, rt=rt, verb=verb, say="Say it again")
     agents = snap if snap is not None else listing()
     if agents is None:
         return do.emit("not", take, cls, rt=rt, verb=v, say="No agents to reach")

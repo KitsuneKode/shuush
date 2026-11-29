@@ -404,6 +404,24 @@ def test_scratch_that_refuses_when_the_field_no_longer_ends_with_the_take(world,
     assert do.route("scratch that", T3, rt, desk)["result"] == "did"
 
 
+def test_scratch_that_in_a_terminal_needs_the_take_seen_at_the_caret(world, monkeypatch):
+    rt, desk = world
+    last_take(rt, chars=20, text="fix the build please", addr=AGENT["address"])
+    r = do.route("scratch that", AGENT, rt, desk)
+    assert r["result"] == "not" and r["say"] == "Can’t undo here" and desk.keys == []
+    monkeypatch.setattr(do, "before_caret", lambda w: "> fix the build please and more")
+    assert do.route("scratch that", AGENT, rt, desk)["say"] == "Not removed · the text changed" and desk.keys == []
+    monkeypatch.setattr(do, "before_caret", lambda w: "> fix the build please")
+    assert do.route("scratch that", AGENT, rt, desk)["result"] == "did" and desk.keys == [("0xd4", "BackSpace", 20)]
+
+
+def test_delete_the_last_sentence_in_a_terminal_never_guesses(world):
+    rt, desk = world
+    last_take(rt, chars=20, text="One. Fix the build.", addr=AGENT["address"])
+    r = do.route("delete the last sentence", AGENT, rt, desk)
+    assert r["result"] == "not" and r["say"] == "Can’t see the text here" and desk.keys == []
+
+
 def test_delete_the_last_sentence_where_the_field_can_be_read(world, monkeypatch):
     rt, desk = world
     monkeypatch.setattr(do, "before_caret", lambda w: "First one. Second one here.")

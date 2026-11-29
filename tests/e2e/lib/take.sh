@@ -168,6 +168,7 @@ do_res() { jq -r '.result' "$E2E_RT_VOX/do.json" 2>/dev/null; }
 do_say() { jq -r '.say // ""' "$E2E_RT_VOX/do.json" 2>/dev/null; }
 do_reset() {
     rm -f "$E2E_RT_VOX/do.json" "$E2E_RT_VOX/do_ask.json" "$E2E_RT_VOX/do_take" "$E2E_RT_VOX/do_down" "$E2E_RT_VOX/do_target.json" \
+        "$E2E_RT_VOX/do_down_ask" \
         "$E2E_HOME/.local/state/shuush/do-misses.jsonl"
 }
 wtype_lines() { wc -l < "$E2E_LOGS/wtype.argv" 2>/dev/null || echo 0; }

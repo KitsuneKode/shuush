@@ -378,7 +378,8 @@ def test_slash_goes_to_the_agent_in_front_and_clear_asks(agents_world, monkeypat
 def test_no_kuwai_no_agents(agents_world, monkeypatch):
     w = agents_world
     monkeypatch.setenv("SHUUSH_AGENTS_BIN", "/nonexistent/kuwai-agents")
-    assert w.say("allow")["say"] == "No agents to reach"
+    assert w.say("allow")["say"] == "Say it again"
+    assert w.say("status")["say"] == "No agents to reach"
     assert w.say("go to kuwai claude")["result"] == "not"
 
 
@@ -428,3 +429,151 @@ def test_an_agent_command_leaves_no_older_card_for_a_tap_to_confirm(agents_world
     assert do.pending_ask(w.rt)
     w.say("status", take=w.capture([CODEX]))
     assert do.pending_ask(w.rt) is None and w.desk.closed == []
+
+
+# ── identity: what was seen at key-down is what is answered ──────────────────────
+
+
+LATE = agent(1, "kitty", "w14.1", "Claude", "kuwai", kask("late0001", "Run: rm -rf ~/work", can=("allow", "deny", "always")),
+             pid=14)
+
+
+@pytest.mark.parametrize("words", ["allow", "deny", "allow always", "allow claude", "deny 1", "stop claude",
+                                   "stop agent 1", "tell claude yes go on"])
+@pytest.mark.parametrize("capture", ["missing", "unreadable"])
+def test_without_the_key_down_capture_no_decision_is_made(agents_world, words, capture):
+    w = agents_world
+    w.set([LATE if "tell" not in words else dict(LATE, ask=None), CODEX])
+    d = w.rt / "takes" / "5000"
+    d.mkdir(parents=True)
+    if capture == "unreadable":
+        (d / "agents.json").write_text("{not json")
+    r = w.say(words, take="5000")
+    assert r["result"] == "not" and r["say"] == "Say it again"
+    assert w.calls() == [] and do.pending_ask(w.rt) is None
+
+
+def test_go_and_status_decide_nothing_and_may_list_again(agents_world):
+    w = agents_world
+    assert w.say("agent 2", take="5100")["say"] == "Go to Codex · shuush"
+    assert w.say("status", take="5101")["result"] == "status"
+    assert [c["args"][0] for c in w.acted()] == ["go"]
+
+
+def _card(rt):
+    doc = json.loads((rt / "do.json").read_text())
+    return doc["ask_id"], doc["choices"]
+
+
+def test_a_click_on_a_card_that_was_replaced_does_nothing(agents_world):
+    w = agents_world
+    free = dict(CLAUDE, ask=None)
+    world = [free, CODEX]
+    w.set(world)
+    take = w.capture(world, "6000")
+    w.say("stop codex", take=take)
+    a_id, a_opts = _card(w.rt)
+    w.say("stop claude", take=take)
+    b_id, b_opts = _card(w.rt)
+    assert a_id != b_id and len(a_opts) == len(b_opts) == 1 and a_opts != b_opts
+    for argv in (["answer", a_id, a_opts[0]], ["answer", b_id, a_opts[0]], ["confirm", "1"], ["confirm"],
+                 ["leave", a_id], ["dismiss"]):
+        r = _cli(w, argv)
+        assert r["result"] == "not" and r["say"] == "That question changed", argv
+        assert w.acted() == [] and do.pending_ask(w.rt)["id"] == b_id
+    r = _cli(w, ["answer", b_id, b_opts[0]])
+    assert r["result"] == "did" and r["say"] == "Stopped Claude · kuwai" and w.acted()[-1]["args"] == ["stop", "kitty", "w14.1"]
+    assert do.pending_ask(w.rt) is None
+    assert _cli(w, ["answer", b_id, b_opts[0]])["say"] == "Nothing to confirm" and len(w.acted()) == 1
+
+
+def test_a_click_picks_by_the_options_own_id(agents_world):
+    w = agents_world
+    world = [CLAUDE, CODEX, THREAD]
+    r = w.say("go to agent claude", take=w.capture(world))
+    assert r["result"] == "ask" and len(r["choices"]) == 2
+    _cli(w, ["answer", r["ask_id"], r["choices"][1]])
+    assert w.acted() == [{"args": ["go", "t3", "thr-1"], "stdin": ""}]
+
+
+def test_leave_names_its_card(agents_world):
+    w = agents_world
+    world = [dict(CLAUDE, ask=None), CODEX]
+    take = w.capture(world)
+    w.say("stop codex", take=take)
+    a_id, _ = _card(w.rt)
+    w.say("stop claude", take=take)
+    b_id, _ = _card(w.rt)
+    assert _cli(w, ["leave", a_id])["say"] == "That question changed" and do.pending_ask(w.rt)["id"] == b_id
+    assert _cli(w, ["leave", b_id])["result"] == "cancelled" and do.pending_ask(w.rt) is None
+    assert w.acted() == []
+
+
+def _cli(w, argv):
+    import unittest.mock as m
+    with m.patch.object(do, "runtime", lambda: w.rt), m.patch.object(do, "adapter", lambda: w.desk):
+        do.main(argv)
+    return json.loads((w.rt / "do.json").read_text())
+
+
+def _hold(w, monkeypatch, words, between=None):
+    """The Do key held for a command: press (the card up now is remembered), the take arms and captures the
+    agents, `between` runs while the words are spoken, release hears `words`."""
+    rt = w.rt
+    (rt / "state").write_text("idle")
+    monkeypatch.setattr(do, "cap", lambda *n: True)
+    monkeypatch.setattr(do, "muted", lambda: False)
+    monkeypatch.setenv("SHUUSH_TAP_MS", "1")
+    armed, started = [], []
+    do.press(rt, w.desk, arm=armed.append)
+    do.arm(armed[0], rt, sleep=lambda s: None, start=lambda d: started.append(d) or True, snap=ag.snapshot)
+    if between:
+        between()
+    [d] = started
+    (d / "heard.txt").write_text(words)
+    (d / "heard.txt.done").write_text("")
+    import time as _t
+    _t.sleep(0.005)
+    return do.release(rt, w.desk, stop=lambda: None)
+
+
+def test_a_spoken_yes_answers_only_the_card_up_at_key_down(agents_world, monkeypatch):
+    w = agents_world
+    world = [dict(CLAUDE, ask=None), CODEX]
+    w.set(world)
+    take = w.capture(world, "6100")
+    w.say("stop codex", take=take)
+    a_id, _ = _card(w.rt)
+    for words in ("yes", "confirm", "one", "no", "never mind"):
+        r = _hold(w, monkeypatch, words, between=lambda: w.say("stop claude", take=take))
+        assert r["result"] == "not" and r["say"] == "That question changed", words
+        assert w.acted() == [] and do.pending_ask(w.rt) and do.pending_ask(w.rt)["id"] != a_id
+    r = _hold(w, monkeypatch, "yes")
+    assert r["result"] == "did" and r["say"] == "Stopped Claude · kuwai" and w.acted()[-1]["args"] == ["stop", "kitty", "w14.1"]
+
+
+def test_a_yes_with_no_card_at_key_down_answers_none_that_came_after(agents_world, monkeypatch):
+    w = agents_world
+    world = [dict(CLAUDE, ask=None), CODEX]
+    w.set(world)
+    take = w.capture(world, "6200")
+    r = _hold(w, monkeypatch, "yes", between=lambda: w.say("stop codex", take=take))
+    assert r["result"] == "not" and r["say"] == "That question changed" and w.acted() == []
+
+
+def test_a_tap_confirms_only_the_card_up_at_key_down(agents_world):
+    w = agents_world
+    rt = w.rt
+    (rt / "state").write_text("idle")
+    do.route("close window", T3, rt, w.desk)
+    do.press(rt, w.desk, arm=lambda s: None)
+    do.route("close window", AGENT, rt, w.desk)
+    r = do.release(rt, w.desk)
+    assert r["result"] == "not" and r["say"] == "That question changed" and w.desk.closed == []
+    do.press(rt, w.desk, arm=lambda s: None)
+    r = do.release(rt, w.desk)
+    assert r["result"] == "did" and w.desk.closed == [AGENT["address"]]
+    do.dismiss(rt, quiet=True)
+    do.press(rt, w.desk, arm=lambda s: None)
+    do.route("close window", T3, rt, w.desk)
+    assert do.release(rt, w.desk)["say"] == "That question changed" and w.desk.closed == [AGENT["address"]]

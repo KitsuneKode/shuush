@@ -1,4 +1,4 @@
-# desc: agents by voice (the Do key held, heard through the daemon): kuwai's real kuwai-agents over fake kittymux panes (two kitty windows, a permission hook) and a fake T3 approval source; allow and deny by the request's own id, the island naming the approval while Do is held, two pending at once (numbered; a tap answers nothing), a request that changed while speaking and an agent gone (nothing answered), misheard names, tell into a pane by kitty's remote control, stop (asks by voice), status; the Do log keeps ids, never words
+# desc: agents by voice (the Do key held, heard through the daemon): kuwai's real kuwai-agents over fake kittymux panes (two kitty windows, a permission hook) and a fake T3 approval source; allow and deny by the request's own id, the island naming the approval while Do is held, two pending at once (numbered; a tap answers nothing), a request that changed while speaking and an agent gone (nothing answered), misheard names, tell into a pane by kitty's remote control, stop (asks by voice), status; no capture at key-down decides nothing (a request that came after is not answered); a card answers only by its own id (a click or a spoken yes on a replaced card does nothing); the Do log keeps ids, never words
 SCN_TIMEOUT=480
 AG=""; KUWAI_HOME=""; HOOKS=()
 
@@ -155,6 +155,52 @@ scn_run() {
     do_hold "what are the agents doing"
     check_eq "status: a short summary" "status|1 needs you · 1 working" "$(do_res)|$(do_say)"
     check_eq "status: the agents by number" "1 Claude · kuwai · Needs you|2 Codex · shuush · working" "$(jq -r '.hint | join("|")' "$E2E_RT_VOX/do.json")"
+
+    # The capture at key-down failed (kuwai-agents could not be reached), then a request came while speaking:
+    # allow decides nothing on a later listing.
+    local agbin="$KUWAI_HOME/bin/kuwai-agents"
+    sway_focus "$main_id"; sleep 0.2
+    n0=$(answers | wc -l)
+    mv "$agbin" "$agbin.off"
+    do_press "allow"
+    e2e_wait "the capture at key-down to give up" 5 bash -c \
+        "d=\$(ls -td '$E2E_RT_VOX'/takes/*/ | head -1); [ -e \"\$d/command\" ] && [ ! -e \"\$d/agents.pending\" ] && [ ! -e \"\$d/agents.json\" ]" || true
+    mv "$agbin.off" "$agbin"
+    hook_on "$MK" 9999aaaa0000bbbb "Run: npm run dist"
+    do_finish "allow"
+    check_eq "no capture at key-down: nothing decided, the island asks again" "not|Say it again" "$(do_res)|$(do_say)"
+    sleep 0.4
+    check_eq "the request that came after: not answered, still waiting" "$n0|9999aaaa0000bbbb" \
+        "$(answers | wc -l)|$(jq -r .id "$E2E_HOME/.local/state/kittymux/asks/$MK.json")"
+    do_hold "deny"
+    e2e_wait "the hook to take the answer" 3 grep -q "9999aaaa0000bbbb deny" "$AG/answers.log" || true
+    check_eq "with the capture back, deny answers it by its id" "did|hook $MK 9999aaaa0000bbbb deny" "$(do_res)|$(answers | tail -1)"
+
+    # A card answers only by its own id: a click on a card that was replaced, or a "yes" spoken over one, does nothing.
+    local a_id a_opt b_id b_opt c_id esc0
+    esc0=$(grep -c 'u001b' "$main_log" 2>/dev/null || true)
+    do_hold "stop codex"
+    a_id=$(jq -r '.ask_id // ""' "$E2E_RT_VOX/do.json"); a_opt=$(jq -r '.choices[0] // ""' "$E2E_RT_VOX/do.json")
+    do_hold "stop claude"
+    b_id=$(jq -r '.ask_id // ""' "$E2E_RT_VOX/do.json"); b_opt=$(jq -r '.choices[0] // ""' "$E2E_RT_VOX/do.json")
+    check_true "each card has its own id ($a_id, $b_id)" test -n "$a_id" -a -n "$b_id" -a "$a_id" != "$b_id"
+    e2e_env shuush do answer "$a_id" "$a_opt" >/dev/null 2>&1
+    check_eq "a click on the replaced card: nothing done, the new card still up" "not|That question changed|$b_id" \
+        "$(do_res)|$(do_say)|$(jq -r '.id // ""' "$E2E_RT_VOX/do_ask.json")"
+    e2e_env shuush do answer "$b_id" "$a_opt" >/dev/null 2>&1
+    check_eq "the right card with another card's option: nothing done" "not|That question changed" "$(do_res)|$(do_say)"
+    e2e_env shuush do leave "$a_id" >/dev/null 2>&1
+    check_eq "leave on the replaced card leaves the new one up" "not|$b_id" "$(do_res)|$(jq -r '.id // ""' "$E2E_RT_VOX/do_ask.json")"
+    do_press "yes"
+    e2e_env shuush do say "close window" >/dev/null 2>&1
+    c_id=$(jq -r '.id // ""' "$E2E_RT_VOX/do_ask.json")
+    do_finish "yes"
+    check_eq "a yes over a card that changed while speaking: nothing done, that card still up" "not|That question changed|$c_id" \
+        "$(do_res)|$(do_say)|$(jq -r '.id // ""' "$E2E_RT_VOX/do_ask.json")"
+    check_eq "no Escape reached the claude pane, no window closed" "$esc0|yes" \
+        "$(grep -c 'u001b' "$main_log" 2>/dev/null || true)|$(sway_tree | jq -e --argjson p "$main_pid" '[.. | objects | select(.pid? == $p)] | length > 0' >/dev/null && echo yes)"
+    e2e_env shuush do leave "$c_id" >/dev/null 2>&1
+    check_eq "leave by the card's own id" "cancelled" "$(do_res)"
 
     local led="$E2E_HOME/.local/state/shuush/do.jsonl"
     check_true "the Do log keeps the request ids" grep -q "\"ref\": \"kitty:$MK#1111aaaa2222bbbb\"" "$led"

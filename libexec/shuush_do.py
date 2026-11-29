@@ -7,8 +7,9 @@
                          command take ends and what was said is done
     shuush do tap        a tap, without the key
     shuush do say WORDS  route WORDS as if they were heard (tests, a stand-in for speech)
-    shuush do confirm    yes to the card the last command raised (Do tapped, or a click)
-    shuush do dismiss    no to it (Escape, or a click)
+    shuush do answer ASK OPTION   yes to the card ASK with its option OPTION (a click on the
+                         island: both ids come from the card it shows)
+    shuush do leave ASK  no to the card ASK (Escape, or a click)
 
 A tap sends: Enter in the window the last take went into, the window captured
 at that take's key-down, only while it exists and has focus; in a running take
@@ -26,8 +27,14 @@ send_shortcut), or, on sway and niri, only while it still has focus. Closing a
 window, and Ctrl+C or Ctrl+D into a terminal that may run an agent, raise a
 card first: tap Do or say "confirm" within six seconds.
 
+A card has its own id, and each of its options one. Whatever answers a card names
+the one it saw: a click the card the island shows, a tap or a spoken "yes" / "no"
+/ a number the card that was up when Do went down. When the card up now is
+another, nothing is done ("That question changed"); comparing and taking the
+card happen under one lock.
+
 Receipts: $XDG_RUNTIME_DIR/voxtype/do.json (one slot, the island reads it:
-{at_ms, result, take_id, class, say, verb, heard?, near?, options?, until_ms?})
+{at_ms, result, take_id, class, say, verb, heard?, near?, options?, until_ms?, ask_id?, choices?})
 and a row in $XDG_STATE_HOME/shuush/do.jsonl (time, result, verb, app class:
 never words, never a title). Words that matched nothing go to do-misses.jsonl
 (never from a private field), for aliases in command-aliases.tsv.
@@ -44,9 +51,11 @@ from __future__ import annotations
 import contextlib
 import difflib
 import fcntl
+import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -71,6 +80,7 @@ ASK_MS = 6000
 SCRATCH_MAX_S = 15 * 60
 SCRATCH_MAX_CHARS = 4000
 MISSES_KEPT = 500
+CHANGED = "That question changed"
 HYPR_ADDR = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 CON_ID = re.compile(r"^[0-9]{1,12}$")
 KEYSYM = re.compile(r"^(?:[a-z0-9]|F[0-9]{1,2}|Return|Escape|Tab|space|BackSpace|Delete|Home|End|Prior|Next|Up|Down|Left|Right|slash|period|comma|minus)$")
@@ -542,14 +552,15 @@ def finish_take(rt: Path) -> None:
     _run([str(toggle), "hold"], timeout=5)
 
 
-def tap(rt: Path | None = None, ad=None, **kw) -> dict:
+def tap(rt: Path | None = None, ad=None, card: str | None = None, **kw) -> dict:
+    """`card`: the card up when Do went down ("" none); None, a tap with no key (the card up now)."""
     rt = rt or runtime()
-    card = pending_ask(rt)
-    if card and card.get("voice"):
-        return emit("not", str(card.get("take_id") or ""), str(card.get("class") or ""), rt=rt, verb="confirm",
+    up = pending_ask(rt)
+    if up and up.get("voice"):
+        return emit("not", str(up.get("take_id") or ""), str(up.get("class") or ""), rt=rt, verb="confirm",
                     say="Say yes to go ahead")
-    if card:
-        return confirm(rt, ad)
+    if up:
+        return confirm(rt, ad, ask_id=card_id(rt) if card is None else card)
     take = _read(rt / "current_capture")
     d = rt / "takes" / take
     if not take.isdigit() or not d.is_dir():
@@ -622,6 +633,7 @@ def press(rt: Path | None = None, ad=None, arm=None) -> int:
     try:
         rt.mkdir(parents=True, exist_ok=True)
         _write(rt / "do_down", stamp)
+        _write(rt / "do_down_ask", json.dumps({"stamp": stamp, "ask": card_id(rt)}))
     except OSError:
         return 0
     state = _read(rt / "state") or "idle"
@@ -678,6 +690,7 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
             d.mkdir(parents=True)
             (d / "command").write_text("1")
             (d / "target_window").write_text(json.dumps(win))
+            (d / "ask_seen").write_text(seen_at(rt, stamp))
             (d / "command_private").write_text("1")
             _write(rt / "do_take", json.dumps({"stamp": stamp, "take": take, "at_ms": now_ms()}))
             if cap("take_identity"):
@@ -738,17 +751,17 @@ def release(rt: Path | None = None, ad=None, **kw) -> dict:
     rt = rt or runtime()
     down = _read(rt / "do_down")
     with _lock(rt):
-        try:
-            (rt / "do_down").unlink()
-        except OSError:
-            pass
+        card = seen_at(rt, down) if down else ""
+        for f in ("do_down", "do_down_ask"):
+            with contextlib.suppress(OSError):
+                (rt / f).unlink()
         cmd = command_take(rt, down) if down else None
     held = now_ms() - int(down) if down.isdigit() else 0
     tap_ms = int(os.environ.get("SHUUSH_TAP_MS", TAP_MS) or TAP_MS)
     if held < tap_ms:
         if cmd:
             drop_take(rt, cmd)
-        return tap(rt, ad, **kw)
+        return tap(rt, ad, card=card, **kw)
     if cmd and cmd.get("cancelled"):
         with contextlib.suppress(OSError):
             (rt / "do_take").unlink()
@@ -757,7 +770,7 @@ def release(rt: Path | None = None, ad=None, **kw) -> dict:
         return hear(rt, cmd, ad, **kw)
     state = _read(rt / "state")
     if state in LIVE or state == "transcribing" or pending_ask(rt):
-        return tap(rt, ad, **kw)
+        return tap(rt, ad, card=card, **kw)
     if not commands_on():
         return emit("commands", "", "", rt=rt)
     return emit("failed", "", "", "no command take", rt=rt, verb="listen", say="Couldn’t listen for a command")
@@ -833,7 +846,7 @@ def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=ti
         return emit("failed", take, cls, "no words came back", rt=rt, verb="listen", say="Couldn’t hear that")
     private = ((d / "command_private").exists() or (d / "pp_private").exists()
                or (rt / "sensitive_field").exists())
-    return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock)
+    return route(text, win, rt, ad, take=take, private=private, sleep=sleep, clock=clock, card=_read(d / "ask_seen"))
 
 
 # ── the router ───────────────────────────────────────────────────────────────────
@@ -955,46 +968,82 @@ def pending_ask(rt: Path) -> dict | None:
     return None
 
 
+def card_id(rt: Path) -> str:
+    return str((pending_ask(rt) or {}).get("id") or "")
+
+
+def seen_at(rt: Path, stamp: str) -> str:
+    """The card that was up when Do went down at `stamp`, "" for none."""
+    doc = _jread(rt / "do_down_ask")
+    return str(doc.get("ask") or "") if isinstance(doc, dict) and str(doc.get("stamp")) == stamp else ""
+
+
+def _same(doc: dict, ask_id: str | None) -> bool:
+    return ask_id is None or (bool(ask_id) and str(doc.get("id") or "") == ask_id)
+
+
 def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str = "", options: list[str] | None = None,
         verb: str = "", voice: bool = False, what: str = "") -> dict:
     """A card. `voice`: answered only by saying it (yes, confirm, a number) or a click, never a tap."""
     until = now_ms() + int(os.environ.get("SHUUSH_DO_ASK_MS", ASK_MS) or ASK_MS)
+    kid = "k" + secrets.token_hex(8)
+    choices = [hashlib.sha256(f"{kid}:{i}:{json.dumps(p, sort_keys=True)}".encode()).hexdigest()[:16]
+               for i, p in enumerate(plans)]
     try:
-        _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
-                                               "plans": plans, "verb": verb, "voice": voice}))
+        with _lock(rt):
+            _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
+                                                   "plans": plans, "verb": verb, "voice": voice, "id": kid,
+                                                   "choices": choices}))
     except OSError:
         return emit("failed", take, cls, "the card could not be kept", rt=rt, verb=verb, say="Couldn’t do that")
     opts = [{"n": i + 1, "say": o} for i, o in enumerate(options or [])]
     return emit("ask", take, cls, rt=rt, verb=verb, say=say, heard=heard, options=opts, until_ms=until,
-                voice=True if voice else None, what=what)
+                voice=True if voice else None, what=what, ask_id=kid, choices=choices)
 
 
-def dismiss(rt: Path | None = None, quiet: bool = False) -> dict:
+def dismiss(rt: Path | None = None, quiet: bool = False, ask_id: str | None = None) -> dict:
+    """No to the card `ask_id` (None: whichever is up)."""
     rt = rt or runtime()
-    had = pending_ask(rt)
-    with contextlib.suppress(OSError):
-        (rt / "do_ask.json").unlink()
+    with _lock(rt):
+        had = pending_ask(rt)
+        if had and not _same(had, ask_id):
+            if quiet:
+                return {"result": "not"}
+            return emit("not", str(had.get("take_id") or ""), str(had.get("class") or ""), rt=rt, verb="cancel",
+                        say=CHANGED)
+        with contextlib.suppress(OSError):
+            (rt / "do_ask.json").unlink()
     if quiet:
         return {"result": "cancelled"}
     return emit("cancelled", str((had or {}).get("take_id") or ""), str((had or {}).get("class") or ""), rt=rt,
                 verb="cancel", say="Cancelled")
 
 
-def confirm(rt: Path | None = None, ad=None, pick: int = 1, chosen: bool = False) -> dict:
+def confirm(rt: Path | None = None, ad=None, pick: int = 1, chosen: bool = False, ask_id: str | None = None,
+            option: str | None = None) -> dict:
+    """Yes to the card `ask_id` (None: whichever is up), its option `option` or number `pick`. The card is
+    compared and taken under the lock; a card that is not the one named is left as it is."""
     rt = rt or runtime()
-    doc = pending_ask(rt)
-    plans = (doc or {}).get("plans") or []
-    if doc and doc.get("voice") and len(plans) > 1 and not chosen:
-        return emit("not", str(doc.get("take_id") or ""), str(doc.get("class") or ""), rt=rt, verb="confirm",
-                    say="Say its number")
-    with contextlib.suppress(OSError):
-        (rt / "do_ask.json").unlink()
-    if not doc:
-        return emit("not", "", "", rt=rt, verb="confirm", say="Nothing to confirm")
-    if not (1 <= pick <= len(plans)):
-        return emit("not", str(doc.get("take_id") or ""), str(doc.get("class") or ""), rt=rt, verb="pick",
-                    say=f"There is no {pick}")
-    return act(plans[pick - 1], rt, ad or adapter(), str(doc.get("take_id") or ""))
+    with _lock(rt):
+        doc = pending_ask(rt)
+        if not doc:
+            with contextlib.suppress(OSError):
+                (rt / "do_ask.json").unlink()
+            return emit("not", "", "", rt=rt, verb="confirm", say="Nothing to confirm")
+        take, cls = str(doc.get("take_id") or ""), str(doc.get("class") or "")
+        plans, choices = doc.get("plans") or [], doc.get("choices") or []
+        if not _same(doc, ask_id) or (option is not None and option not in choices):
+            return emit("not", take, cls, rt=rt, verb="confirm", say=CHANGED)
+        if option is not None:
+            pick, chosen = choices.index(option) + 1, True
+        if doc.get("voice") and len(plans) > 1 and not chosen:
+            return emit("not", take, cls, rt=rt, verb="confirm", say="Say its number")
+        with contextlib.suppress(OSError):
+            (rt / "do_ask.json").unlink()
+        if not (1 <= pick <= len(plans)):
+            return emit("not", take, cls, rt=rt, verb="pick", say=f"There is no {pick}")
+        plan = plans[pick - 1]
+    return act(plan, rt, ad or adapter(), take)
 
 
 def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
@@ -1145,9 +1194,12 @@ def step(mods: list[str], key: str, times: int = 1) -> dict:
 
 
 def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "", private: bool = False,
-          sleep=time.sleep, clock=time.monotonic) -> dict:
-    """What was heard -> exactly one of: did, ask, miss, not, failed (with what the island says)."""
+          sleep=time.sleep, clock=time.monotonic, card: str | None = None) -> dict:
+    """What was heard -> exactly one of: did, ask, miss, not, failed (with what the island says).
+    `card`: the card up when Do went down ("" none); yes, no and a number answer only that one.
+    None (a stand-in for speech, `shuush do say`): the card up now."""
     rt = rt or runtime()
+    card = card_id(rt) if card is None else card
     ad = ad or adapter()
     win = win if isinstance(win, dict) else {}
     cls = str(win.get("class") or "")
@@ -1159,7 +1211,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         r = mod.route(text, ctx)
         if r is not None:
             if r.get("result") != "ask":
-                dismiss(rt, quiet=True)
+                dismiss(rt, quiet=True, ask_id=card)
             return r
     p = grammar.parse(text)
     v = p["verb"]
@@ -1173,18 +1225,18 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "help":
         return emit("help", take, cls, rt=rt, verb="help", say="You can say", hint=list(grammar.HELP))
     if v == "cancel":
-        return dismiss(rt)
+        return dismiss(rt, ask_id=card)
     if v == "deny":
         if pending_ask(rt):
-            return dismiss(rt)
+            return dismiss(rt, ask_id=card)
         return emit("not", take, cls, rt=rt, verb="deny", say="Nothing to refuse")
     if v == "confirm":
-        return confirm(rt, ad)
+        return confirm(rt, ad, ask_id=card)
     if v == "pick":
         if pending_ask(rt):
-            return confirm(rt, ad, int(p["n"]), chosen=True)
+            return confirm(rt, ad, int(p["n"]), chosen=True, ask_id=card)
         return emit("not", take, cls, rt=rt, verb="pick", say="Nothing to choose from")
-    dismiss(rt, quiet=True)
+    dismiss(rt, quiet=True, ask_id=card)
     if v == "workspace":
         return act({"do": "workspace", "n": p["n"], "say": f"Workspace {p['n']}", "verb": "workspace", "class": cls}, rt, ad, take)
     if v == "agent":
@@ -1277,7 +1329,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         return act(keys_plan(win, "Deleted the line", "delete_line", steps), rt, ad, take)
     if v == "delete_sentence":
         text_before = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
-        if text_before is None:
+        if text_before is None and not term:
             lt = last_take(rt, addr)
             text_before = lt["text"] if lt and lt["text"] else None
         n = last_sentence_len(text_before) if text_before else 0
@@ -1289,6 +1341,8 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         if not lt:
             return emit("not", take, cls, rt=rt, verb="scratch", say="Nothing to remove here")
         seen = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
+        if term and (seen is None or not lt["text"].strip()):
+            return emit("not", take, cls, rt=rt, verb="scratch", say="Can’t undo here")
         if seen is not None and lt["text"].strip() and not seen.rstrip().endswith(lt["text"].strip()):
             return emit("not", take, cls, rt=rt, verb="scratch", say="Not removed · the text changed")
         return act(keys_plan(win, "Removed the last take", "scratch", [step([], "BackSpace", lt["chars"])],
@@ -1306,18 +1360,17 @@ def main(argv: list[str]) -> int:
         r = release()
     elif verb == "tap":
         r = tap()
-    elif verb == "confirm":
-        r = confirm(pick=int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 1,
-                    chosen=len(argv) > 1 and argv[1].isdigit())
-    elif verb == "dismiss":
-        r = dismiss()
+    elif verb in ("answer", "confirm"):
+        r = confirm(ask_id=argv[1] if len(argv) > 1 else "", option=argv[2] if len(argv) > 2 else None)
+    elif verb in ("leave", "dismiss"):
+        r = dismiss(ask_id=argv[1] if len(argv) > 1 else "")
     elif verb == "cancel-take":
         r = cancel_take()
     elif verb == "say" and len(argv) > 1:
         ad = adapter()
         r = route(" ".join(argv[1:]), ad.active(), ad=ad)
     else:
-        print("usage: shuush do press|release|tap|confirm [N]|dismiss|say WORDS", file=sys.stderr)
+        print("usage: shuush do press|release|tap|answer ASK OPTION|leave ASK|say WORDS", file=sys.stderr)
         return 2
     return 0 if r.get("result") in ("sent", "waiting", "commands", "did", "ask", "cancelled", "help", "status") else 1
 
