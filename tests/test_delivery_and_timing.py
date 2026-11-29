@@ -867,3 +867,27 @@ def test_auto_submit_presses_enter_only_while_the_target_still_has_focus(tmp_pat
     monkeypatch.setattr(sd, "target_still_focused", lambda *a, **k: next(focus))
     srv._deliver_whole(job, "ship it", {}, {"PP_AUTO_SUBMIT": "1", "PP_SMART_JOIN": "0"}, rt, {})
     assert returns == [1]
+
+
+def test_a_kuwai_panel_with_the_keyboard_is_focus_moved_and_the_take_is_kept(tmp_path: Path, monkeypatch) -> None:
+    """The launcher opened mid-take takes the keyboard: nothing is typed into its search, the take is kept."""
+    import shuush_deliver as sd
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    (tmp_path / "kuwai").mkdir()
+    (tmp_path / "kuwai" / "keys").write_text("panel\n")
+    cap = tmp_path / "rt" / "takes" / "1800000000000000000"
+    cap.mkdir(parents=True)
+    (cap / "target_window").write_text(json.dumps({"address": "0xa1", "class": "kitty", "pid": 7}))
+    monkeypatch.setattr(sd, "active_window_json", lambda: {"address": "0xa1", "pid": 7})
+    assert sd.target_still_focused(cap) is False
+    typed, lost = [], []
+    monkeypatch.setattr(sd, "type_text", lambda text, env: typed.append(text) or (True, ""))
+    monkeypatch.setattr(sd, "is_private_take", lambda *a: False)
+    srv = sd.DeliveryServer(tmp_path / "sock")
+    monkeypatch.setattr(srv, "_finalize_target_lost", lambda *a, **k: lost.append(1))
+    job = sd.TakeJob(take_id="1800000000000000000", seq=1, raw="ship it", mode="default", profile="", session_id="s",
+                     capture_dir=cap, transcript_ready_ms=0)
+    srv._deliver_whole(job, "ship it", {}, {"PP_SMART_JOIN": "0"}, tmp_path / "rt", {})
+    assert typed == [] and lost == [1]
+    (tmp_path / "kuwai" / "keys").write_text("\n")
+    assert sd.target_still_focused(cap) is True

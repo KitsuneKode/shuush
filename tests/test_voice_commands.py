@@ -699,3 +699,21 @@ def test_new_line_in_a_terminal_only_where_an_agent_reads_shift_enter(world, mon
     assert r["result"] == "not" and r["say"] == "Not in this terminal" and desk.keys == []
     desk.focus_on = AGENT["address"]
     assert do.route("new line", AGENT, rt, desk)["result"] == "did" and desk.keys == [("0xd4", "SHIFT+Return", 1)]
+
+
+def test_no_key_is_pressed_while_a_kuwai_panel_has_the_keyboard(world, monkeypatch):
+    rt, desk = world
+    keys = rt.parent / "kuwai" / "keys"
+    keys.parent.mkdir()
+    keys.write_text("panel\n")
+    for words in ("send", "press escape", "paste"):
+        r = do.route(words, T3, rt, desk)
+        assert r["result"] == "not" and r["say"] == "Not done · a panel has the keyboard" and desk.keys == []
+    h = do.Hyprland()
+    monkeypatch.setattr(h, "send_keys", lambda *a, **k: (False, ""))
+    monkeypatch.setattr(h, "focused", lambda: "0xa1")
+    typed = []
+    monkeypatch.setattr(do.Key, "send_enter", lambda self, a: typed.append(a) or (True, "wtype"))
+    assert h.send_enter("0xa1") == (False, "") and typed == []
+    keys.write_text("\n")
+    assert do.route("send", T3, rt, desk)["result"] == "did"

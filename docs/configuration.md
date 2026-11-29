@@ -164,7 +164,7 @@ Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any comp
 |---|---|---|
 | `SHUUSH_TAP_MS` | 300 | shorter is a tap (send), longer a hold (a command). A tap sends once per take, within 60 s of the take being typed; in a kitty that listens for remote control, only into the pane the take went into |
 | `SHUUSH_DO_ARM_MS` | 180 | how long after the press the command take starts recording, so a tap never starts one |
-| `SHUUSH_DO_ASK_MS` | 6000 | how long a card waits for an answer, counted to the key-down of the take that answers it. Closing, quitting and Ctrl+C / Ctrl+D into a terminal are answered only by voice ("yes"), never by a tap; a key whose window lost focus asks first ("Do it in …?"). A command take never released stops after 20 s |
+| `SHUUSH_DO_ASK_MS` | 6000 | how long a card waits for an answer, counted to the key-down of the take that answers it. Closing, quitting and Ctrl+C / Ctrl+D into a terminal are answered only by voice ("yes"), never by a tap; a key whose window lost focus asks first ("Do it in …?"), and while a kuwai panel that takes the keyboard is open (the launcher; kuwai writes `$XDG_RUNTIME_DIR/kuwai/keys`) no key is pressed, no tap sends and shuush's delivery keeps the take instead of typing. A command take never released stops after 20 s |
 | `SHUUSH_DO_COMMANDS` | 1 | 0: a hold does nothing and says so |
 | `SHUUSH_DO_ADAPTER` | auto | `hyprland`, `sway`, `niri` or `key` |
 

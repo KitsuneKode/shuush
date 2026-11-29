@@ -235,8 +235,18 @@ def read_target_window(target_path: Path) -> dict | None:
         return {}
 
 
+def panel_has_keys() -> bool:
+    """A kuwai panel that takes the keyboard is open (the launcher, the notification center, …): it would
+    get the keys, whatever window has focus. kuwai's KeyOwner writes $XDG_RUNTIME_DIR/kuwai/keys."""
+    p = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "kuwai" / "keys"
+    try:
+        return p.read_text(encoding="utf-8").strip() == "panel"
+    except OSError:
+        return False
+
+
 def target_still_focused(capture_dir: Path | None, *, bad_id: bool = False, tagged: bool = False) -> bool:
-    if bad_id:
+    if bad_id or panel_has_keys():
         return False
     if capture_dir is None:
         return True

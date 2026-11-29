@@ -215,6 +215,7 @@ class Fake:
 def idle_world(tmp_path, monkeypatch):
     rt = tmp_path / "voxtype"
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     t = take_id()
     take_dir(rt, t, cls="com.t3tools.T3Code")
     (rt / "takes" / t / "disposition").write_text("delivered\n")
@@ -492,3 +493,14 @@ def test_the_daemons_handover_cancel_is_not_the_end_while_the_worker_holds_the_t
     monkeypatch.setenv("SHUUSH_DO_SETTLE_MS", "0")
     ad = Fake()
     assert do.tap(rt, ad, sleep=lambda s: None)["result"] == "sent" and ad.sent == ["0xabc"]
+
+
+def test_a_tap_sends_nothing_while_a_kuwai_panel_has_the_keyboard(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    (tmp_path / "kuwai").mkdir()
+    (tmp_path / "kuwai" / "keys").write_text("panel\n")
+    ad = Fake()
+    r = do.tap(rt, ad)
+    assert r["result"] == "moved" and r["why"] == "a panel has the keyboard" and ad.sent == []
+    (tmp_path / "kuwai" / "keys").write_text("\n")
+    assert do.tap(rt, ad)["result"] == "sent" and ad.sent == ["0xabc"]

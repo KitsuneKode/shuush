@@ -32,7 +32,9 @@ window, and Ctrl+C or Ctrl+D into a terminal that may run an agent, raise a
 card first: say "yes" or "confirm" within six seconds of pressing Do (a card's
 time is measured from the key-down of the take that answers it). Keys go only
 into the window that had focus at key-down while it still has it; when focus
-has moved, a card names the window and asks first.
+has moved, a card names the window and asks first. While a kuwai panel that
+takes the keyboard is open (the launcher, …: $XDG_RUNTIME_DIR/kuwai/keys), no
+key is pressed and a tap sends nothing.
 
 A card has its own id, and each of its options one. Whatever answers a card names
 the one it saw: a click the card the island shows, a tap or a spoken "yes" / "no"
@@ -281,7 +283,7 @@ class Hyprland:
         ok, via = self.send_keys(addr, [], "Return")
         if ok:
             return ok, via
-        return Key().send_enter(addr) if self.focused() == addr else (False, "")
+        return Key().send_enter(addr) if self.focused() == addr and not panel_has_keys() else (False, "")
 
     def focus(self, addr: str) -> bool:
         return self.valid(addr) and self._dispatch("hl.dsp.focus({ window = \"address:%s\" })" % addr,
@@ -479,6 +481,11 @@ def next_agent() -> bool:
     return _run(["qs", "ipc", "-p", kuwai_shell(), "call", "agents", "go"], timeout=3)[0] == 0
 
 
+def panel_has_keys() -> bool:
+    """A kuwai panel that takes the keyboard (the launcher, …) is open: keys would go to it."""
+    return _read(Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "kuwai" / "keys") == "panel"
+
+
 def _kitty_sock(win: dict) -> str:
     pid = str(win.get("pid") or "")
     sock = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / f"mykitty-{pid}"
@@ -539,6 +546,8 @@ def send(take: str, rt: Path, ad=None) -> dict:
         return emit("moved", take, cls, rt=rt)
     if focus is None:
         return emit("failed", take, cls, "which window has focus could not be read", rt=rt)
+    if panel_has_keys():
+        return emit("moved", take, cls, "a panel has the keyboard", rt=rt)
     d = rt / "takes" / take
     kind, at = receipt_of(take, rt)
     if kind != "delivered":
@@ -1170,6 +1179,8 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
         front = ad.focused()
         if front is None:
             return emit("not", take, cls, rt=rt, verb=verb, say="Not done · can’t tell what’s in front")
+        if panel_has_keys():
+            return emit("not", take, cls, rt=rt, verb=verb, say="Not done · a panel has the keyboard")
         if front != addr and (ad.needs_focus or not plan.get("anyway")):
             if ad.needs_focus:
                 return emit("not", take, cls, rt=rt, verb=verb, say="Not done · focus moved")
