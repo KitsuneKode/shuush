@@ -322,6 +322,19 @@ def detect_type_driver(env: dict[str, str]) -> str | None:
     return None
 
 
+def dotool_script(text: str) -> str:
+    """dotool reads one command a line: a line break in the words is an Enter,
+    never the start of another command."""
+    lines = text.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        if line:
+            out.append(f"type {line}")
+        if i < len(lines) - 1:
+            out.append("key enter")
+    return "\n".join(out) + "\n"
+
+
 def type_text(text: str, env: dict[str, str]) -> tuple[bool, str]:
     if not text:
         return True, ""
@@ -331,13 +344,15 @@ def type_text(text: str, env: dict[str, str]) -> tuple[bool, str]:
     run_env = os.environ.copy()
     if "WTYPE_KEY_GAP_US" in env:
         run_env["WTYPE_KEY_GAP_US"] = env["WTYPE_KEY_GAP_US"]
+    # The words go on stdin, never on the command line: argv is readable by
+    # every local user in /proc, and a private take is typed through here.
     try:
         if driver == "wtype":
-            r = subprocess.run(["wtype", "--", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
+            r = subprocess.run(["wtype", "-"], input=text, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
         elif driver == "ydotool":
-            r = subprocess.run(["ydotool", "type", "--key-delay", "0", "--", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
+            r = subprocess.run(["ydotool", "type", "--key-delay", "0", "--file", "-"], input=text, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
         else:
-            r = subprocess.run(["dotool"], input=f"type {text}\n", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
+            r = subprocess.run(["dotool"], input=dotool_script(text), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60, env=run_env)
         return r.returncode == 0, (r.stderr.strip() if r.returncode != 0 else "")
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)

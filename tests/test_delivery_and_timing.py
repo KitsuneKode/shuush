@@ -77,8 +77,9 @@ def make_env(tmp_path: Path, schema: str = STOCK, **extra: str) -> tuple[dict[st
         bins / "wtype",
         f"""#!{sys.executable}
 import json, sys, time
+typed = sys.stdin.read() if "-" in sys.argv[1:] else None
 with open({str(events_log)!r}, "a", encoding="utf-8") as f:
-    f.write(json.dumps({{"tool": "wtype", "args": sys.argv[1:], "t": time.monotonic()}}) + "\\n")
+    f.write(json.dumps({{"tool": "wtype", "args": sys.argv[1:], "typed": typed, "t": time.monotonic()}}) + "\\n")
 """,
     )
     _write_exec(
@@ -219,7 +220,8 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
     run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
     take_id = (p["rt"] / "take_id").read_text().strip()
     take_dir = p["rt"] / "takes" / take_id
-    (take_dir / "take_screen_ctx.json").write_text('{"password":false}')
+    (take_dir / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (take_dir / "privacy").write_text("known:atspi")
     # Pretend key was held > 300ms so release stops instead of switching to hands-free.
     (p["rt"] / "hold_start").write_text(str(int(time.time() * 1000) - 800))
     run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "release")
@@ -305,7 +307,8 @@ def test_default_delivery_off_and_graceful_degradation(tmp_path: Path) -> None:
 
     run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
     take1 = (p["rt"] / "current_capture").read_text().strip()
-    (p["rt"] / "takes" / take1 / "take_screen_ctx.json").write_text('{"password":false}')
+    (p["rt"] / "takes" / take1 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (p["rt"] / "takes" / take1 / "privacy").write_text("known:atspi")
     # Stock toggle in shuush mode MUST NOT pass --profile (profiles hardcode fallback_on_empty = true).
     assert "--profile" not in p["vt_calls"].read_text()
 
@@ -317,7 +320,8 @@ def test_default_delivery_off_and_graceful_degradation(tmp_path: Path) -> None:
     with DeliverWorker(env):
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         take2 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / take2 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / take2 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / take2 / "privacy").write_text("known:atspi")
         res_guard = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Guarded")
         assert res_guard.stdout == "Guarded"
         assert read_events(p["events"]) == []
@@ -338,11 +342,13 @@ def test_default_delivery_off_and_graceful_degradation(tmp_path: Path) -> None:
 
             run_cmd(e2, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid = (p2["rt"] / "current_capture").read_text().strip()
-            (p2["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false}')
+            (p2["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p2["rt"] / "takes" / tid / "privacy").write_text("known:atspi")
             r = run_cmd(e2, str(LIBEXEC / "voxtype-postprocess.sh"), text="Delivered")
             assert r.stdout == "", "handed-off take must print empty stdout so daemon goes idle immediately"
             wait_until(lambda: len(read_events(p2["events"])) == 1)
-            assert read_events(p2["events"])[0]["args"] == ["--", "Delivered"]
+            ev = read_events(p2["events"])[0]
+            assert ev["args"] == ["-"] and ev["typed"] == "Delivered"
 
 
 # ── Step 2: strict take ordering with overlapping takes ──────────────────────
@@ -377,7 +383,8 @@ def test_overlapping_takes_deliver_in_strict_take_order(tmp_path: Path) -> None:
             # Take 1: multi-word -> hits slow LLM (350ms).
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             t1 = (p["rt"] / "current_capture").read_text().strip()
-            (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / t1 / "privacy").write_text("known:atspi")
             r1 = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="um first slow take completed")
             assert r1.stdout == ""
 
@@ -386,14 +393,15 @@ def test_overlapping_takes_deliver_in_strict_take_order(tmp_path: Path) -> None:
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             t2 = (p["rt"] / "current_capture").read_text().strip()
             assert int(t2) > int(t1)
-            (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / t2 / "privacy").write_text("known:atspi")
             r2 = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Second")
             assert r2.stdout == ""
 
             # Wait for both to deliver.
             wait_until(lambda: len(read_events(p["events"])) == 2)
-            typed = [e["args"] for e in read_events(p["events"]) if e["tool"] == "wtype"]
-            assert typed == [["--", "First slow take completed."], ["--", "Second"]]
+            typed = [(e["args"], e["typed"]) for e in read_events(p["events"]) if e["tool"] == "wtype"]
+            assert typed == [(["-"], "First slow take completed."), (["-"], "Second")]
 
             # Both takes have timing.json and history rows in order.
             hist = p["state"] / "history.jsonl"
@@ -421,11 +429,12 @@ def test_short_typed_long_pasted_and_clipboard_policy(tmp_path: Path) -> None:
         p["clip"].write_text("user copied value")
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t1 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t1 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Short")
         wait_until(lambda: len(read_events(p["events"])) == 1)
         evs = read_events(p["events"])
-        assert evs[0]["tool"] == "wtype" and evs[0]["args"] == ["--", "Short"]
+        assert evs[0]["tool"] == "wtype" and evs[0]["args"] == ["-"] and evs[0]["typed"] == "Short"
         assert p["clip"].read_text() == "user copied value"
 
         # 2. Long text (> 300 chars) in terminal -> pasted with ctrl+shift+v, then clipboard restored!
@@ -433,7 +442,8 @@ def test_short_typed_long_pasted_and_clipboard_policy(tmp_path: Path) -> None:
         long_text = "Word " + "word " * 69  # 350 chars > 300
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t2 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t2 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=long_text)
         wait_until(lambda: len(read_events(p["events"])) >= 3)
         evs2 = read_events(p["events"])
@@ -447,12 +457,13 @@ def test_short_typed_long_pasted_and_clipboard_policy(tmp_path: Path) -> None:
         p["clip_types"].write_text("x-kde-passwordManagerHint\ntext/plain;charset=utf-8\n")
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t3 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t3 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t3 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t3 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=long_text)
         wait_until(lambda: len(read_events(p["events"])) >= 1)
         evs3 = read_events(p["events"])
         assert all(e["tool"] != "wl-copy" for e in evs3)
-        assert evs3[0]["tool"] == "wtype" and evs3[0]["args"] == ["--", long_text.strip()]
+        assert evs3[0]["tool"] == "wtype" and evs3[0]["args"] == ["-"] and evs3[0]["typed"] == long_text.strip()
         assert p["clip"].read_text() == "s3cr3t-pass"
 
         # 4. Custom threshold + PP_KEEP_ON_CLIPBOARD=1 in browser -> ctrl+v paste and keeps text on clipboard.
@@ -465,7 +476,8 @@ def test_short_typed_long_pasted_and_clipboard_policy(tmp_path: Path) -> None:
         )
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t4 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t4 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t4 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t4 / "privacy").write_text("known:atspi")
         heard = "This exceeds twenty characters easily."
         # Spoken counts from ten up are written as digits before delivery.
         medium = "This exceeds 20 characters easily."
@@ -523,7 +535,8 @@ def test_streaming_cleanup_types_incrementally_on_stock(tmp_path: Path) -> None:
         with DeliverWorker(env):
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid = (p["rt"] / "current_capture").read_text().strip()
-            (p["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / tid / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / tid / "privacy").write_text("known:atspi")
             r = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=raw)
             assert r.stdout == ""
 
@@ -533,7 +546,7 @@ def test_streaming_cleanup_types_incrementally_on_stock(tmp_path: Path) -> None:
             assert len(evs) >= 2, f"expected incremental streamed wtype chunks, got {evs}"
             # First chunk MUST have been typed BEFORE the 3rd sentence was even sent!
             assert evs[0]["t"] < sent_second_at[0], "first sentence was not typed before stream finished"
-            full_typed = "".join(e["args"][-1] for e in evs)
+            full_typed = "".join(e["typed"] or "" for e in evs)
             assert "First sentence arrives now." in full_typed and "Third sentence finishes the take." in full_typed
 
             row = json.loads(hist.read_text().splitlines()[0])
@@ -576,7 +589,8 @@ def test_target_loss_saves_recovered_and_works_on_stock(tmp_path: Path, loss_kin
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid = (p["rt"] / "current_capture").read_text().strip()
             take_dir = p["rt"] / "takes" / tid
-            (take_dir / "take_screen_ctx.json").write_text('{"password":false}')
+            (take_dir / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (take_dir / "privacy").write_text("known:atspi")
             r = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="um saved for recovery")
             assert r.stdout == ""
 
@@ -644,14 +658,15 @@ def test_private_take_never_uses_clipboard_even_when_long(tmp_path: Path) -> Non
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid = (p["rt"] / "current_capture").read_text().strip()
             take_dir = p["rt"] / "takes" / tid
-            (take_dir / "take_screen_ctx.json").write_text('{"password":false}')
+            (take_dir / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (take_dir / "privacy").write_text("known:atspi")
             r = run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text=long_secret)
             assert r.stdout == ""
 
             wait_until(lambda: (take_dir / "disposition").is_file())
             assert (take_dir / "disposition").read_text().strip() == "delivered"
             evs = read_events(p["events"])
-            assert len(evs) == 1 and evs[0]["tool"] == "wtype" and evs[0]["args"] == ["--", long_secret]
+            assert len(evs) == 1 and evs[0]["tool"] == "wtype" and evs[0]["args"] == ["-"] and evs[0]["typed"] == long_secret
             assert llm_calls == [], "private take must never reach LLM"
             assert not p["clip"].exists(), "private take must never touch clipboard"
             assert not (p["state"] / "history.jsonl").exists(), "private take must never write history"
@@ -662,7 +677,8 @@ def test_private_take_never_uses_clipboard_even_when_long(tmp_path: Path) -> Non
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             tid2 = (p["rt"] / "current_capture").read_text().strip()
             take_dir2 = p["rt"] / "takes" / tid2
-            (take_dir2 / "take_screen_ctx.json").write_text('{"password":true}')
+            (take_dir2 / "take_screen_ctx.json").write_text('{"password":true,"private":true}')
+            (take_dir2 / "privacy").write_text("private")
             p["win"].write_text(json.dumps({"address": "0x888", "pid": 88, "class": "kitty"}))
             run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="another secret")
             wait_until(lambda: (take_dir2 / "disposition").is_file())
@@ -737,22 +753,24 @@ def test_shuush_delivery_handles_append_text_auto_submit_and_smart_submit(tmp_pa
         # 1. Trailing "submit" triggers Return and strips "submit", plus appends space.
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t1 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t1 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Run tests submit")
         wait_until(lambda: len(read_events(p["events"])) == 2)
         evs = read_events(p["events"])
-        assert evs[0]["args"] == ["--", "Run tests "]
+        assert evs[0]["args"] == ["-"] and evs[0]["typed"] == "Run tests "
         assert evs[1]["args"] == ["-k", "Return"]
 
         # 2. Without trailing "submit", no Return, only append_text.
         p["events"].unlink(missing_ok=True)
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t2 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t2 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Hello world")
         wait_until(lambda: (p["rt"] / "takes" / t2 / "disposition").is_file())
         evs2 = read_events(p["events"])
-        assert len(evs2) == 1 and evs2[0]["args"] == ["--", "Hello world "]
+        assert len(evs2) == 1 and evs2[0]["args"] == ["-"] and evs2[0]["typed"] == "Hello world "
 
         # 3. PP_AUTO_SUBMIT=1 always sends Return after delivered text.
         p["events"].unlink(missing_ok=True)
@@ -762,11 +780,12 @@ def test_shuush_delivery_handles_append_text_auto_submit_and_smart_submit(tmp_pa
         )
         run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
         t3 = (p["rt"] / "current_capture").read_text().strip()
-        (p["rt"] / "takes" / t3 / "take_screen_ctx.json").write_text('{"password":false}')
+        (p["rt"] / "takes" / t3 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+        (p["rt"] / "takes" / t3 / "privacy").write_text("known:atspi")
         run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="Done")
         wait_until(lambda: len(read_events(p["events"])) == 2)
         evs3 = read_events(p["events"])
-        assert evs3[0]["args"] == ["--", "Done"]
+        assert evs3[0]["args"] == ["-"] and evs3[0]["typed"] == "Done"
         assert evs3[1]["args"] == ["-k", "Return"]
 
 
@@ -797,21 +816,23 @@ def test_cancel_and_skip_in_shuush_delivery_mode(tmp_path: Path) -> None:
             # 1. Skip active slow cleanup -> raw transcript delivered immediately!
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             t1 = (p["rt"] / "current_capture").read_text().strip()
-            (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / t1 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / t1 / "privacy").write_text("known:atspi")
             run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="raw words delivered on skip")
             time.sleep(0.15)
             run_cmd(env, str(ROOT / "bin/shuush"), "skip")
             wait_until(lambda: (p["rt"] / "takes" / t1 / "disposition").is_file(), timeout=3.0)
             assert (p["rt"] / "takes" / t1 / "disposition").read_text().strip() == "delivered"
             evs = read_events(p["events"])
-            assert evs[-1]["args"] == ["--", "raw words delivered on skip"]
+            assert evs[-1]["args"] == ["-"] and evs[-1]["typed"] == "raw words delivered on skip"
 
             # 2. Cancel active slow cleanup via `shuush cancel now` (even while voxtype state is idle!).
             p["events"].unlink(missing_ok=True)
             (p["rt"] / "state").write_text("idle")
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
             t2 = (p["rt"] / "current_capture").read_text().strip()
-            (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false}')
+            (p["rt"] / "takes" / t2 / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+            (p["rt"] / "takes" / t2 / "privacy").write_text("known:atspi")
             run_cmd(env, str(LIBEXEC / "voxtype-postprocess.sh"), text="these words should be cancelled")
             time.sleep(0.15)
             run_cmd(env, str(ROOT / "bin/shuush"), "cancel", "now")
