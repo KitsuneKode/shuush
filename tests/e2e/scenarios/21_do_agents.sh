@@ -190,8 +190,11 @@ scn_run() {
     n0=$(answers | wc -l)
     mv "$agbin" "$agbin.off"
     do_press "allow"
+    e2e_wait "the capture at key-down to start" 5 bash -c \
+        "d=\$(ls -td '$E2E_RT_VOX'/takes/*/ | head -1); [ -e \"\$d/command\" ] && [ -e \"\$d/kitty_pane\" ]" || true
+    sleep 0.5
     e2e_wait "the capture at key-down to give up" 5 bash -c \
-        "d=\$(ls -td '$E2E_RT_VOX'/takes/*/ | head -1); [ -e \"\$d/command\" ] && [ ! -e \"\$d/agents.pending\" ] && [ ! -e \"\$d/agents.json\" ]" || true
+        "d=\$(ls -td '$E2E_RT_VOX'/takes/*/ | head -1); [ ! -e \"\$d/agents.pending\" ] && [ ! -e \"\$d/agents.json\" ]" || true
     mv "$agbin.off" "$agbin"
     hook_on "$MK" 9999aaaa0000bbbb "Run: npm run dist"
     do_finish "allow"
