@@ -225,6 +225,8 @@ UP = Upstream()
 OPENROUTER = Upstream("openrouter.ai", openrouter_keys, "/api")
 ROUTES = (("/openai/v1/", UP, ""), ("/openrouter/v1/", OPENROUTER, "/openrouter"))
 MAX_BODY = 1 << 20   # a cleanup request is a few KB
+POST_PATHS = ("/openai/v1/chat/completions", "/openrouter/v1/chat/completions")
+LOCAL_HOSTS = {f"127.0.0.1:{LISTEN[1]}", f"localhost:{LISTEN[1]}"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -242,7 +244,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _from_shuush(self) -> bool:
+        """Only shuush's own scripts: a browser sends Origin or Sec-Fetch-*, and a
+        rebound name arrives with a foreign Host."""
+        if self.headers.get("Host", "") not in LOCAL_HOSTS:
+            return False
+        return not any(self.headers.get(h) for h in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Referer"))
+
     def do_GET(self) -> None:
+        if not self._from_shuush():
+            return self._reply(403, b"{}")
         url = urllib.parse.urlsplit(self.path)
         if url.path != "/warm":
             return self._reply(404, b"{}")
@@ -273,6 +284,12 @@ class Handler(BaseHTTPRequestHandler):
         return None, ""
 
     def do_POST(self) -> None:
+        if not self._from_shuush():
+            return self._reply(403, b"{}")
+        if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+            return self._reply(415, b"{}")
+        if urllib.parse.urlsplit(self.path).path not in POST_PATHS:
+            return self._reply(404, b"{}")
         up, path = self._route()
         if up is None:
             return self._reply(404, b"{}")
