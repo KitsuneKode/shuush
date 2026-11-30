@@ -304,3 +304,21 @@ export function takeLabel(state, app, away) {
     if (!app) return base;
     return base + '  ·  ' + (away ? 'back to ' + app + ' to type' : app);
 }
+
+// Where the pill is, for the host's ring ($XDG_RUNTIME_DIR/kuwai/
+// voxtype-pill-seat.json, {monitor, x, y, w, h} in the monitor's logical
+// pixels): the ring cuts a gap under it and its app tag keeps clear of it.
+// The union of where the card is now and where it is going, in whole pixels
+// outward, so a growing, folding or gliding pill is always inside it and the
+// file changes with the state, not every frame. null: nothing to say.
+export function seatRect(now, goal) {
+    const rs = [now, goal].filter(r => r && r.w > 0 && r.h > 0 && [r.x, r.y, r.w, r.h].every(Number.isFinite));
+    if (!rs.length) return null;
+    const x0 = Math.floor(Math.min(...rs.map(r => r.x))), y0 = Math.floor(Math.min(...rs.map(r => r.y)));
+    const x1 = Math.ceil(Math.max(...rs.map(r => r.x + r.w))), y1 = Math.ceil(Math.max(...rs.map(r => r.y + r.h)));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+export function seatJson(monitor, r) {
+    return r ? JSON.stringify({ monitor: String(monitor || ''), x: r.x, y: r.y, w: r.w, h: r.h }) : '';
+}

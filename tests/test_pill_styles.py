@@ -134,3 +134,17 @@ def test_the_host_palette_colours_the_pill_and_only_well_formed_ones():
     accent = accent[: accent.index("\n    }\n")]
     for key in ("writing", "listening"):
         assert '_pal("%s"' % key in accent
+
+
+def test_the_seat_is_written_atomically_while_shown_and_removed_with_the_pill():
+    view = SRC[SRC.index("id: seatFile"):]
+    view = view[: view.index("}")]
+    assert 'path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-pill-seat.json" : ""' in view
+    assert "atomicWrites: true" in view and "blockWrites: true" in view
+    assert "readonly property bool seatShown: hostSeen && visible && surfaceShown && card.opacity > 0.01 && card.width > 0" in SRC
+    push = SRC[SRC.index("function _pushSeat() {"):]
+    push = push[: push.index("\n    }\n")]
+    assert "seatDrop.running = true" in push and "seatFile.setText(t + " in push
+    assert 'command: ["rm", "-f", "--", seatFile.path]' in SRC
+    assert "onExited: if (root.seatNow) root._pushSeat()" in SRC
+    assert "P.seatRect({ x: card.x, y: card.y, w: card.width, h: card.height }," in SRC

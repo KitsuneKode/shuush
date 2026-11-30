@@ -244,3 +244,45 @@ describe("a spoken send", () => {
         expect(P.line(e.kind, { app: "kitty" })).toBe("Sent · kitty");
     });
 });
+
+describe("the pill's seat, for the host's ring", () => {
+    const inside = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+    const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+    test("whole pixels outward, the card always inside", () => {
+        const now = { x: 422.4, y: 42, w: 356.3, h: 29.5 };
+        const r = P.seatRect(now, now);
+        expect(r).toEqual({ x: 422, y: 42, w: 357, h: 30 });
+        expect(inside(now, r)).toBe(true);
+        expect(P.seatJson("DP-3", r)).toBe('{"monitor":"DP-3","x":422,"y":42,"w":357,"h":30}');
+    });
+
+    test("growing out of its dot, widening, folding and gliding under a growing island: inside the seat every frame, below the island", () => {
+        const W = 1600, cardAt = (w, h, y) => ({ x: (W - w) / 2, y, w, h });
+        const frames = [];
+        for (let m = 0; m <= 1; m += 0.1) frames.push([cardAt(12 + (356 - 12) * m, 12 + (29 - 12) * m, 42), cardAt(356, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(356 + 71 * k, 29, 42), cardAt(427, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(427 - 200 * k, 29, 42), cardAt(227, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(356, 29, 42 + 162 * k), cardAt(356, 29, 204), 42]);
+        for (const [now, goal, island] of frames) {
+            const seat = P.seatRect(now, goal);
+            expect(inside(now, seat)).toBe(true);
+            expect(inside(goal, seat)).toBe(true);
+            expect(seat.y).toBeGreaterThanOrEqual(island);
+        }
+    });
+
+    test("a tag the ring keeps clear of the seat never touches the pill", () => {
+        const seat = P.seatRect({ x: 422, y: 42, w: 356, h: 29 }, { x: 386, y: 42, w: 428, h: 29 });
+        const tagLeftOfIt = { x: seat.x - 8 - 140, y: 40, w: 140, h: 28 };
+        expect(over(tagLeftOfIt, seat)).toBe(false);
+        for (const card of [{ x: 422, y: 42, w: 356, h: 29 }, { x: 400, y: 42, w: 400, h: 29 }, { x: 386, y: 42, w: 428, h: 29 }])
+            expect(over(tagLeftOfIt, card)).toBe(false);
+    });
+
+    test("nothing showing, nothing to say", () => {
+        expect(P.seatRect(null, null)).toBeNull();
+        expect(P.seatRect({ x: 0, y: 0, w: 0, h: 0 }, { x: NaN, y: 0, w: 5, h: 5 })).toBeNull();
+        expect(P.seatJson("DP-3", null)).toBe("");
+    });
+});

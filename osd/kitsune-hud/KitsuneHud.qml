@@ -279,6 +279,47 @@ Item {
         wVel = rest ? 0 : v;
     }
     FrameAnimation { running: root.widening; onTriggered: root._springW(frameTime) }
+
+    // The seat, for the host's ring
+    // While this surface shows the pill (a host is there to read it), its
+    // rect goes to $XDG_RUNTIME_DIR/kuwai/voxtype-pill-seat.json, written
+    // atomically (a temporary file renamed over it): the ring leaves a gap
+    // under it and keeps its app tag clear of it. The first rect is written at
+    // once, later ones at most every 50 ms; the file goes when the pill does.
+    // A surface on another output (kept for when the take moves there) never
+    // writes it.
+    readonly property bool surfaceShown: { const w = root.QsWindow.window; return !w || w.visible !== false; }
+    readonly property bool seatShown: hostSeen && visible && surfaceShown && card.opacity > 0.01 && card.width > 0
+    readonly property var seatNow: seatShown
+        ? P.seatRect({ x: card.x, y: card.y, w: card.width, h: card.height },
+                     { x: _cardX(card.fullW), y: _cardY(card.fullH) + card.dropOffset, w: card.fullW, h: card.fullH })
+        : null
+    property string _seatWritten: ""
+    onSeatNowChanged: { if (seatNow && _seatWritten === "") _pushSeat(); else seatPush.start(); }
+    Timer { id: seatPush; interval: 50; onTriggered: root._pushSeat() }
+    function _pushSeat() {
+        if (!seatNow) {
+            if (_seatWritten !== "" && !seatDrop.running) { _seatWritten = ""; seatDrop.running = true; }
+            return;
+        }
+        const t = P.seatJson(screenName, seatNow);
+        if (t === _seatWritten || seatDrop.running) return;
+        _seatWritten = t;
+        seatFile.setText(t + "\n");
+    }
+    FileView {
+        id: seatFile
+        path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-pill-seat.json" : ""
+        atomicWrites: true
+        blockWrites: true
+        printErrors: false
+    }
+    // Removed, then written again if the pill came back while it went.
+    Process {
+        id: seatDrop
+        command: ["rm", "-f", "--", seatFile.path]
+        onExited: if (root.seatNow) root._pushSeat()
+    }
     onPillStyleChanged: { _gateWords(); if (!active && !lingering) maskWords = pillStyle === "words" || pillStyle === "ticker"; }
     onWishStyleChanged: if (wishStyle === "island") _checkHost()
 
@@ -1227,7 +1268,11 @@ Item {
         if (wantsPointer && _maskWas === null) { _maskWas = w.mask; w.mask = buttonsHit; }
         else if (!wantsPointer && _maskWas !== null) { w.mask = _maskWas; _maskWas = null; }
     }
-    Component.onDestruction: { const w = root.QsWindow.window; if (w && _maskWas !== null) w.mask = _maskWas; }
+    Component.onDestruction: {
+        const w = root.QsWindow.window;
+        if (w && _maskWas !== null) w.mask = _maskWas;
+        if (_seatWritten !== "" && seatFile.path) Quickshell.execDetached(["rm", "-f", "--", seatFile.path]);
+    }
 
     // ------------------------------------------------------------------
     // Level meter — modelled on ElevenLabs' BarVisualizer
