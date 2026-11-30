@@ -1,0 +1,263 @@
+// What the KitsuneHud pill says, and when: pure, so tests/hud/pill.test.mjs
+// can hold it to its words. The pill (KitsuneHud.qml) draws; this decides.
+//
+// A take is either dictation (F9, the toggles) or a command (the Do key's
+// hold). Its end is one "ending": a kind, a line, a tone, a mark the meter
+// gathers into, at most one line of words under it, and the buttons a card
+// or a recovery offers. Command results come from shuush's do.json, the
+// dictation's from the daemon's outcome.json.
+
+export const HOLD_MS = {
+    delivered: 420, raw: 1400, clipboard: 5000, recovered: 12000, private: 2600,
+    cancelled: 1400, nothing: 2200, silent: 6000, failed: 4500, untyped: 5000, stopped: 4500,
+    sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200,
+    'send-failed': 3000, commands: 1800,
+    did: 1400, 'do-ask': 6000, 'do-miss': 3200, 'do-nothing': 4500, 'do-help': 6000, 'do-not': 2600,
+    'do-failed': 3000, 'do-cancelled': 1400, 'do-status': 6000
+};
+
+// A command take shows "listening" until its key comes up and "hearing"
+// while what was said is matched; past these it is a stale receipt.
+export const LIVE_MS = { listening: 120000, hearing: 25000 };
+// A result older than this when the pill reads it is not news.
+export const FRESH_MS = 4000;
+// After its take goes idle, a command waits this long for its result.
+export const RESULT_WAIT_MS = 8000;
+export const PRESS_MS = 1500;
+export const TAP_MS = 300;
+
+const OUTCOMES = {
+    ok: 'delivered', delivered: 'delivered', output_complete: 'delivered',
+    clipboard_only: 'clipboard', recovered: 'recovered', private_not_inserted: 'private',
+    cancelled: 'cancelled', no_speech: 'nothing', too_short: 'nothing', empty: 'nothing',
+    no_input: 'silent', silent: 'silent', error: 'failed', failed: 'failed', output_failed: 'untyped',
+    daemon_died: 'stopped'
+};
+
+export function outcome(raw) {
+    return OUTCOMES[String(raw || '')] || '';
+}
+
+const TAPS = {
+    sent: 'sent', gone: 'send-gone', moved: 'send-moved', unsent: 'send-unsent', none: 'send-none',
+    failed: 'send-failed', commands: 'commands'
+};
+const COMMANDS = {
+    did: 'did', ask: 'do-ask', miss: 'do-miss', nothing: 'do-nothing', help: 'do-help', not: 'do-not',
+    cancelled: 'do-cancelled', status: 'do-status'
+};
+const CARD_ID = /^[a-z0-9]{1,40}$/;
+const AGENT_VERBS = ['allow', 'allow_always', 'deny', 'stop', 'tell', 'agent', 'slash', 'status'];
+
+function list(v, n) {
+    return (Array.isArray(v) ? v : []).slice(0, n).map(x => String(x || '')).filter(x => x);
+}
+
+export function clip(text, n) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+// The newest words of a long phrase, cut at a word: "…the newest words".
+export function tail(text, n) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (t.length <= n) return t;
+    const cut = t.indexOf(' ', t.length - n + 1);
+    return '…' + t.slice(cut > 0 ? cut + 1 : t.length - n + 1);
+}
+
+// do.json while a command take runs: {state: listening|hearing, take, at, cls, ask}.
+export function doLive(rec, now) {
+    if (!rec || typeof rec !== 'object') return null;
+    const state = String(rec.result || '');
+    const at = Number(rec.at_ms) || 0;
+    if (!LIVE_MS[state] || !(at > 0) || (Number(now) || 0) - at > LIVE_MS[state]) return null;
+    return { state, at, take: String(rec.take_id || ''), cls: String(rec.class || ''), ask: clip(rec.ask, 80) };
+}
+
+// do.json once a tap or a command has a result. A card keeps its whole life
+// (until_ms), so a pill that reads it late still shows it to the end.
+export function doEnding(rec, now) {
+    if (!rec || typeof rec !== 'object') return null;
+    const result = String(rec.result || '');
+    const command = COMMANDS[result] || (result === 'failed' && rec.verb ? 'do-failed' : '');
+    const kind = command || TAPS[result];
+    if (!kind) return null;
+    const at = Number(rec.at_ms) || 0;
+    const until = Number(rec.until_ms) || 0;
+    const card = kind === 'do-ask' && until > at;
+    const life = card ? until - at : FRESH_MS;
+    const t = Number(now) || 0;
+    if (!(at > 0) || t - at > life || at - t > FRESH_MS) return null;
+    const e = { kind, at, take: String(rec.take_id || ''), cls: String(rec.class || ''), command: !!command };
+    if (!command) return e;
+    return Object.assign(e, {
+        verb: String(rec.verb || ''), say: clip(rec.say, 80), heard: clip(rec.heard, 120), near: clip(rec.near, 60),
+        hint: list(rec.hint, 12),
+        options: (Array.isArray(rec.options) ? rec.options : []).slice(0, 5)
+            .map((o, i) => ({ n: Number(o && o.n) || i + 1, say: clip(o && o.say, 60) })),
+        voice: rec.voice === true, what: clip(rec.what, 80),
+        askId: CARD_ID.test(String(rec.ask_id || '')) ? String(rec.ask_id) : '',
+        choices: list(rec.choices, 5).filter(c => CARD_ID.test(c)),
+        until: card ? until : 0
+    });
+}
+
+// Private field or a shared screen: no words that were heard, no names, no asks.
+export function redact(e) {
+    if (!e || typeof e !== 'object') return e;
+    const agent = AGENT_VERBS.indexOf(String(e.verb || '')) >= 0;
+    const r = Object.assign({}, e, { heard: '', what: '', near: '', ask: '' });
+    if (Array.isArray(e.options)) r.options = e.options.map(o => ({ n: o.n, say: '' }));
+    if (agent || e.kind === 'do-status') r.hint = [];
+    if (agent && e.kind !== 'do-status') r.say = '';
+    if (e.verb === 'teach') r.say = '';
+    return r;
+}
+
+// `shuush do answer ASK OPTION` for the card shown and the option picked
+// (both its own ids, so a click on a card already replaced does nothing).
+export function answer(e, n) {
+    if (!e || e.kind !== 'do-ask' || !e.askId) return [];
+    const c = (e.choices || [])[(Number(n) || 1) - 1];
+    return c ? ['answer', e.askId, c] : [];
+}
+
+export function leave(e) {
+    return e && e.kind === 'do-ask' && e.askId ? ['leave', e.askId] : [];
+}
+
+export function line(kind, c) {
+    const s = c || {};
+    const to = s.app ? ' into ' + s.app : '';
+    switch (kind) {
+    case 'do-listening': return s.heard ? tail(s.heard, 40) : 'Say a command';
+    case 'do-working': return s.heard ? tail(s.heard, 40) : 'One moment';
+    case 'delivered': return 'Typed' + (s.app && !s.onTarget ? '  ·  ' + s.app : '');
+    case 'raw': return 'Cleanup failed · typed as heard';
+    case 'clipboard': return 'Copied · paste it';
+    case 'recovered': return 'Kept · the window changed';
+    case 'private': return 'Private · not typed';
+    case 'cancelled': return 'Cancelled · nothing typed';
+    case 'nothing': return 'Didn’t hear anything';
+    case 'silent': return 'The mic sent no sound';
+    case 'failed': return s.limit ? 'Too long to write out' : 'Couldn’t write that out';
+    case 'untyped': return 'Couldn’t type it' + to;
+    case 'stopped': return 'Stopped · nothing typed';
+    case 'sent': return s.app ? 'Sent · ' + s.app : 'Sent';
+    case 'send-gone': return 'Not sent · window closed';
+    case 'send-moved': return 'Not sent · focus moved';
+    case 'send-unsent': return 'Not sent · nothing typed';
+    case 'send-none': return 'Nothing to send yet';
+    case 'send-failed': return 'Couldn’t send it';
+    case 'commands': return 'Commands are off';
+    case 'did': return s.say || 'Done';
+    case 'do-ask': return s.say || ((s.options || []).length ? 'Which one?' : 'Sure?');
+    case 'do-status': return s.say || 'No agent is working';
+    case 'do-miss': return 'Didn’t catch that';
+    case 'do-nothing': return 'Say a command';
+    case 'do-help': return 'You can say';
+    case 'do-not': return s.say || 'Not done';
+    case 'do-failed': return s.say || 'Couldn’t do that';
+    case 'do-cancelled': return 'Cancelled · nothing done';
+    }
+    return '';
+}
+
+// One of the host's palette roles, or "quiet" (the pill's own text colour).
+export function tone(kind) {
+    switch (kind) {
+    case 'delivered': case 'sent': case 'did': return 'done';
+    case 'raw': case 'clipboard': case 'recovered': case 'do-ask': case 'do-not':
+    case 'send-gone': case 'send-moved': case 'send-unsent': return 'warn';
+    case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed': return 'bad';
+    case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands': return 'writing';
+    }
+    return 'quiet';
+}
+
+// What the meter gathers into: drawn strokes, never a font's glyph.
+// "" keeps the bars, lying flat (cancelled, nothing heard).
+export function mark(kind) {
+    switch (kind) {
+    case 'delivered': case 'raw': case 'clipboard': case 'did': return 'check';
+    case 'sent': return 'send';
+    case 'recovered': return 'back';
+    case 'private': return 'lock';
+    case 'do-ask': case 'do-miss': return 'question';
+    case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed':
+    case 'send-gone': case 'send-moved': case 'send-unsent': case 'do-not': return 'bang';
+    }
+    return '';
+}
+
+// The line of words under the ending, if any.
+export function words(kind, e) {
+    const s = e || {};
+    switch (kind) {
+    case 'do-ask':
+        if (s.verb === 'teach') return s.heard ? 'Heard “' + clip(s.heard, 60) + '”' : '';
+        return (s.options || []).length ? '' : s.what || '';
+    case 'do-miss': return s.heard ? '“' + clip(s.heard, 60) + '”' : '';
+    case 'do-help': case 'do-nothing': return list(s.hint, 3).join(' · ');
+    case 'do-status': return list(s.hint, 3).join(' · ');
+    }
+    return '';
+}
+
+// The card's buttons: one per option, or Leave it and Yes. A click names the
+// card and the option it saw. Hidden, the options are their numbers only.
+export function buttons(kind, e) {
+    const s = e || {};
+    if (kind === 'recovered') return [{ id: 'bring', label: 'Bring it back', primary: true }];
+    if (kind !== 'do-ask' || !s.askId) return [];
+    const opts = s.options || [];
+    const out = [{ id: 'leave', label: opts.length ? 'None' : 'Leave it', primary: false }];
+    if (opts.length) return out.concat(opts.map((o, i) => ({ id: 'pick', n: i + 1, label: o.say ? o.n + '  ' + o.say : String(o.n), primary: false })));
+    return out.concat([{ id: 'pick', n: 1, label: 'Yes', primary: true }]);
+}
+
+// How else the card can be answered, beside its buttons.
+export function hint(kind, e) {
+    const s = e || {};
+    if (kind !== 'do-ask') return '';
+    if ((s.options || []).length) return 'or say a number';
+    return s.voice ? 'or say yes' : 'or say yes · tap Do';
+}
+
+// shuush mic --json, in the pill's words: null when the mic is fine or unknown.
+export function mic(v) {
+    if (!v || typeof v !== 'object' || v.ok !== false) return null;
+    const why = String(v.why || '');
+    const line = why === 'muted' ? 'Your microphone is muted'
+        : why === 'none' ? 'No microphone is connected'
+        : 'Your microphone isn’t reaching dictation';
+    return { line, detail: clip(v.detail, 70) };
+}
+
+const PRESSES = ['hold', 'release', 'toggle', 'command', 'cancel'];
+
+// kuwai's key binds write "<kind> <n>" to $XDG_RUNTIME_DIR/kuwai/vox-press
+// before any helper runs, so the pill can answer the key in a frame.
+export function press(raw) {
+    const word = String(raw || '').trim().split(/\s+/)[0];
+    return PRESSES.indexOf(word) >= 0 ? word : '';
+}
+
+// The state a press will lead to, before the daemon says so ("" none).
+export function guess(kind, real, heldMs) {
+    const idle = !real || real === 'idle';
+    const live = real === 'recording' || real === 'streaming';
+    switch (kind) {
+    case 'hold': case 'toggle': return idle ? 'recording' : live ? 'transcribing' : '';
+    case 'command': return idle ? 'recording' : '';
+    case 'release': return live && heldMs >= TAP_MS ? 'transcribing' : '';
+    case 'cancel': return live || real === 'transcribing' ? 'idle' : '';
+    }
+    return '';
+}
+
+// Takes started and not yet ended, beyond the one on screen ("+1").
+export function queued(pending, current) {
+    return (pending || []).filter(id => id && id !== String(current || '')).length;
+}

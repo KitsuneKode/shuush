@@ -914,8 +914,20 @@ def listen_for_agents(rt: Path, d: Path, take: str, win: dict, snap) -> None:
             emit("listening", take, str(win.get("class") or ""), rt=rt, verb="listen", **pv)
 
 
+def pill_shows_commands(rt: Path) -> bool:
+    """The OSD on screen is the KitsuneHud pill, which draws a command take as one (the command
+    colour, the words heard, then the result): the take runs with the OSD on. Any other OSD
+    would draw it as dictation, so there it stays hidden (--no-osd). SHUUSH_DO_OSD=0/1 decides."""
+    env = os.environ.get("SHUUSH_DO_OSD", "")
+    if env in ("0", "1"):
+        return env == "1"
+    doc = _jread(rt / "quickshell-style.json")
+    return isinstance(doc, dict) and "/kitsune-hud/KitsuneHud.qml" in str(doc.get("custom_qml") or "")
+
+
 def start_take(d: Path) -> bool:
-    cmd = [voxtype_bin(), "record", "start", f"--file={d / 'heard.txt'}", "--no-osd", "--no-post-process"]
+    osd = [] if pill_shows_commands(d.parent.parent) else ["--no-osd"]
+    cmd = [voxtype_bin(), "record", "start", f"--file={d / 'heard.txt'}", *osd, "--no-post-process"]
     if has_do_profile():
         cmd += ["--profile", "do"]
     return _run(cmd, timeout=5)[0] == 0

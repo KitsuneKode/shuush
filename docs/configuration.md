@@ -159,6 +159,42 @@ Every style but `field` also lays the bars down into one breathing line between
 words, glows behind them with your voice, and says "Too quiet · speak up" in
 amber when three seconds pass with sound but no words.
 
+### Every take, every ending
+
+The pill shows the Do key's commands too. With KitsuneHud as the OSD, a held Do
+runs with the OSD on (any other OSD keeps `--no-osd`; `SHUUSH_DO_OSD=0|1`
+forces it): the pill listens in the writing colour, shows the words heard,
+scans while they are matched, then says the result ("Pressed Enter", "Didn’t
+catch that" with the words, "Sent · T3 Code" for a tap). It reads
+`do.json` for that; the wording and colours are `osd/kitsune-hud/pill.mjs`
+(tests: `bun test tests/hud`).
+
+Every ending has its line, its colour and a mark the meter gathers into:
+typed, "Copied · paste it", "Kept · the window changed" (with **Bring it back**),
+"Private · not typed", "Couldn’t write that out", "Couldn’t type it",
+"Stopped · nothing typed" (the daemon went away mid-take), "Didn’t hear
+anything", "Cancelled · nothing typed". With queued takes on, "+1" beside the
+clock counts a take still being written.
+
+A card that asks first ("Close kitty?", "Allow which?", "Do it in T3 Code?",
+"Did you mean …?") shows its buttons and stays for its whole time; a click
+runs `shuush do answer ASK OPTION` or `shuush do leave ASK` with the card's own
+ids. While buttons show, the pill takes the pointer over them only. A private
+field, or a host that says its screen is shared (`hide` in the host's file),
+shows no words, names or asks: a numbered card shows its numbers.
+
+When a take hears nothing, the pill asks `shuush mic --json` once and says why
+in plain words ("Your microphone isn’t reaching dictation", "Your microphone is
+muted") with **Open Sound**: the host's own Sound panel when it watches
+`$XDG_RUNTIME_DIR/kuwai/voxtype-pill-ask`, else `shuush mic --open` (a mixer).
+`shuush doctor` runs the same check.
+
+A host's key binds may write `<kind> <n>` (`hold`, `release`, `toggle`,
+`command`, `cancel`) to `$XDG_RUNTIME_DIR/kuwai/vox-press` before any helper
+runs: the pill answers in a frame and adopts the take when the daemon says so.
+`contrast` in the host's file makes the glass solid and the text stronger;
+`still` is reduced motion.
+
 ## The Do key's commands
 
 Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any compositor) and say a command; let go to do it in the window that had focus when you pressed. The grammar is closed (`shuush_command.py list`): send, new line, new paragraph, scratch that, undo, redo, press *key* (enter, escape, tab, shift tab, control *letter*, arrows, page up/down, F1 to F12, "… three times"), go to *app or window*, workspace *n*, next / previous window, scroll up / down / to the top / bottom, copy that, paste, cut that, delete last word, delete *n* words, delete the last sentence, delete the line, select all, close window, next agent, what can I say, confirm, no, cancel, and a number to choose. Beyond those, the desktop: screens, workspaces, windows, apps, kuwai's panels, media and hardware, and any kuwai shortcut by its description (docs/VOICE-COMMANDS.md has them all). Anything else does nothing; the words go to `~/.local/state/shuush/do-misses.jsonl` (never from a private field). A near miss is offered back as a card ("Did you mean …?"); tapping Do does it and keeps the alias. A line `heard<TAB>means` in `~/.config/shuush/command-aliases.tsv` (or `shuush do teach HEARD MEANS`) makes words mean a command from then on.

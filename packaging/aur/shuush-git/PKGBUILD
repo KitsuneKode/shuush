@@ -68,6 +68,7 @@ EOF
   cp -r ime/Cargo.toml ime/Cargo.lock ime/LICENSE ime/src ime/tests "$pkgdir/usr/lib/shuush/ime/"
 
   install -Dm644 osd/kitsune-hud/KitsuneHud.qml "$pkgdir/usr/share/shuush/osd/kitsune-hud/KitsuneHud.qml"
+  install -Dm644 osd/kitsune-hud/pill.mjs "$pkgdir/usr/share/shuush/osd/kitsune-hud/pill.mjs"
   install -Dm644 osd/kitsune-hud/voxtype-osd.toml "$pkgdir/usr/share/shuush/osd/kitsune-hud/voxtype-osd.toml"
   install -Dm644 config/postprocess.env.example "$pkgdir/usr/share/shuush/config/postprocess.env.example"
   install -Dm644 config/hyprland-binds.conf "$pkgdir/usr/share/shuush/config/hyprland-binds.conf"
