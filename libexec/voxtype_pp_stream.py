@@ -154,6 +154,21 @@ class Aligner:
         return self.raw[start:last_at + len(last)]
 
 
+def note_headers(resp, err: bytes) -> None:
+    """For the provider pool (PP_HEADERS_OUT, a file the cleanup made): the
+    status and headers, and an error's body (a 429 says why). Never the
+    words of an answer."""
+    path = os.environ.get("PP_HEADERS_OUT", "")
+    if not path:
+        return
+    head = f"HTTP/1.1 {resp.status}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in resp.getheaders())
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(head + "\r\n" + err.decode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
 def stream_deltas(url: str, body: dict, key: str, first_byte_s: float, idle_s: float, total_s: float):
     """Yield (content_delta, finish_reason) from an OpenAI-compatible SSE stream."""
     u = urllib.parse.urlsplit(url)
@@ -167,8 +182,10 @@ def stream_deltas(url: str, body: dict, key: str, first_byte_s: float, idle_s: f
     deadline = time.monotonic() + total_s
     conn.request("POST", path, json.dumps(body), headers)
     resp = conn.getresponse()
+    err = resp.read(2048) if resp.status != 200 else b""
+    note_headers(resp, err)
     if resp.status != 200:
-        raise ConnectionError(f"HTTP {resp.status}: {resp.read(300).decode(errors='replace')}")
+        raise ConnectionError(f"HTTP {resp.status}: {err[:300].decode(errors='replace')}")
     if conn.sock is not None:
         conn.sock.settimeout(idle_s)
     buf = b""

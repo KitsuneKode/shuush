@@ -290,6 +290,39 @@ smart_join() {
   text=" $text"
 }
 
+# What this take's cleanup says about the pool, for the pill's ending and
+# the one notification: "backup" when a backup model cleaned it because the
+# first provider is out, "off" when every provider is out and the words go
+# as heard. Read after the calls: the first take that finds a quota gone
+# already says so.
+POOL_NOTE=""
+pool_after() {
+  POOL_NOTE=""
+  case "$VIA" in private|snippet|short|skip|rules|"") return 0 ;; esac
+  # A command's edit and a speculative segment are not a take's cleanup.
+  [ "$MODE" = command ] || [ "${PP_SPEC_ROLE:-}" = segment ] && return 0
+  [ -n "$PRIMARY" ] && [ "$PRIMARY" != local ] || return 0
+  local kind name until _why now out=""
+  now=$(date +%s)
+  if [ -r "$POOL_FILE" ]; then
+    while read -r kind name until _why; do
+      [ "$kind" = block ] && [ "$name" = "$PRIMARY" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null && out=1
+    done < "$POOL_FILE"
+  fi
+  if [ -n "$out" ]; then
+    case "$VIA" in
+      passthrough) POOL_NOTE=off ;;
+      "$PRIMARY"|"$PRIMARY"-partial) ;;
+      *) POOL_NOTE=backup ;;
+    esac
+  fi
+  # Once a notice was given, the take that finds things back says so too.
+  if [ -n "$POOL_NOTE" ] || [ -e "${POOL_FILE%/*}/providers-notice" ]; then
+    python3 -I "$SCRIPT_DIR/shuush_providers.py" announce "$POOL_NOTE" "$PRIMARY" "${VIA%-partial}" \
+      </dev/null >/dev/null 2>&1 &
+  fi
+}
+
 emit() {
   local text="$1" disposition="" message=""
   if [ "$VIA" != private ] && private_marker; then emit_private; fi
@@ -317,6 +350,7 @@ emit() {
     [ "$STREAMED" = 1 ] || printf '%s' "$text"
     exit 0
   fi
+  pool_after
   if [ "$VIA" != private ] && [ -z "$CLEANUP_LAST_MS" ]; then
     local wall=${EPOCHREALTIME//[!0-9]/}
     wall=$(( wall / 1000 ))
@@ -350,7 +384,8 @@ emit() {
         --argjson llm_ms "${LLM_MS:-0}" \
         --argjson c_first "${CLEANUP_FIRST_MS:-0}" \
         --argjson c_last "${CLEANUP_LAST_MS:-0}" \
-        '{via:$via, mode:$mode, app_class:$app_class, screen_terms:$screen_terms,
+        --arg note "${POOL_NOTE:-}" \
+        '{via:$via, note:$note, mode:$mode, app_class:$app_class, screen_terms:$screen_terms,
           private:$priv, streamed:$streamed, pp_ms:$pp_ms, llm_ms:$llm_ms,
           cleanup_first_byte_ms:$c_first, cleanup_last_byte_ms:$c_last}' \
         > "${PP_META_OUT}.tmp.$$" && mv -f "${PP_META_OUT}.tmp.$$" "$PP_META_OUT"
@@ -388,7 +423,7 @@ emit() {
     else
       rm -f "$RT/pp_final"
     fi
-    printf '%s %s %s\n' "$(date +%s%3N)" "$VIA" "$TAKE" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
+    printf '%s %s %s %s\n' "$(date +%s%3N)" "$VIA" "$TAKE" "${POOL_NOTE:--}" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
   fi
   if [ "$VIA" = private ]; then
     rm -f "$CAPTURE"/take_{selection,screen_ctx.json,clip_start,clip} "$CAPTURE/command_selection"
@@ -981,9 +1016,74 @@ PP_OPENCODE_MODEL="deepseek-v4.1-flash"
 # a list: it moves to the next model itself (its "models" routing feature).
 # No NVIDIA free endpoints: their trial terms say not to send personal data.
 PP_OPENROUTER_MODELS="google/gemma-4-31b-it:free google/gemma-4-26b-a4b-it:free"
+# Only providers that keep no data and do not train on it (OpenRouter's
+# provider.data_collection = deny). A free model with no such provider
+# then has no route; PP_OPENROUTER_PRIVATE=0 allows them again.
+PP_OPENROUTER_PRIVATE=1
+# Mistral's free plan trains on requests unless that is turned off in its
+# console (Admin → Privacy); see docs/providers.md.
+PP_MISTRAL_MODEL="mistral-small-latest"
 # shellcheck source=/dev/null
 [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
 speed_providers
+
+# The provider pool (shuush_providers.py): a provider whose every key is out
+# of quota, refused or resting is skipped until its reset, read from a small
+# file so no Python starts here. PP_POOL=measured tries the best measured
+# provider first; the default keeps PP_ORDER as written.
+POOL_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/shuush/providers-pool"
+PRIMARY=${PP_ORDER%% *}
+POOL_SKIPPED=""
+POOL_KEY="" POOL_PROV="" POOL_HDR=""
+pool_order() {
+  [ -r "$POOL_FILE" ] || return 0
+  local now=$(( T0 / 1000 )) kind name until _why keep="" p r ranked="" sorted=""
+  local -A out=()
+  while read -r kind name until _why; do
+    case "$kind" in
+      block) [ "${until:-0}" -gt "$now" ] 2>/dev/null && out[$name]=1 ;;
+      rank) ranked+=" $name" ;;
+    esac
+  done < "$POOL_FILE"
+  for p in $PP_ORDER; do
+    if [ -n "${out[$p]:-}" ]; then POOL_SKIPPED+=" $p"; else keep+=" $p"; fi
+  done
+  if [ "${PP_POOL:-order}" = measured ] && [ -n "$ranked" ]; then
+    for r in $ranked; do [[ " $keep " == *" $r "* ]] && sorted+=" $r"; done
+    for p in $keep; do [[ " $sorted " == *" $p "* ]] || sorted+=" $p"; done
+    keep=$sorted
+  fi
+  [ -n "$POOL_SKIPPED" ] && printf '%s  pool  skip%s (out until reset)\n' "$(date +%T)" "$POOL_SKIPPED" >> "$PP_LOG"
+  PP_ORDER=${keep# }
+}
+# Read again at each use: the proxy may have just found the key out.
+pool_key_out() {
+  local kind name until _why now
+  [ -r "$POOL_FILE" ] || return 1
+  now=$(date +%s)
+  while read -r kind name until _why; do
+    [ "$kind" = key ] && [ "$name" = "$1" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null && return 0
+  done < "$POOL_FILE"
+  return 1
+}
+# A direct call's answer (status, rate-limit headers, a 429's reason) goes
+# to the pool in the background: the take never waits for it.
+pool_hdr() {
+  POOL_HDR=""
+  [ -n "$POOL_KEY" ] && [ "$POOL_KEY" != proxy ] && POOL_HDR=$(mktemp "$RT/pool-hdr.XXXXXX" 2>/dev/null)
+  return 0
+}
+pool_note() {  # [ms]
+  [ -n "$POOL_HDR" ] || return 0
+  if [ -s "$POOL_HDR" ]; then
+    python3 -I "$SCRIPT_DIR/shuush_providers.py" record-file "$POOL_KEY" "$POOL_PROV" "$POOL_HDR" "${1:-}" \
+      </dev/null >/dev/null 2>&1 &
+  else
+    rm -f "$POOL_HDR"
+  fi
+  POOL_HDR=""
+}
+pool_order
 
 # Wall clock for every provider together. A Groq hang used to be followed by
 # Cerebras and then a free OpenRouter model, and the streamer would sit for
@@ -1043,10 +1143,14 @@ stream_call() {  # url key body
     if [ "${PP_NO_HISTORY:-0}" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
         tdir="$CAPTURE"
     fi
-    PP_KEY="$2" PP_TIMING_DIR="$tdir" PP_STREAM_TIMING_OUT="$SDIR/stream_timing.json" \
+    local t0
+    [ "$2" = "" ] || [ "$2" = proxy ] || pool_hdr
+    t0=$(date +%s%3N)
+    PP_KEY="$2" PP_TIMING_DIR="$tdir" PP_STREAM_TIMING_OUT="$SDIR/stream_timing.json" PP_HEADERS_OUT="${POOL_HDR:-}" \
         python3 -I "$SCRIPT_DIR/voxtype_pp_stream.py" "$1" "$SDIR/body" "$SDIR/raw" "$SDIR/final" \
         2>>"$PP_LOG"
     STREAM_RC=$?
+    pool_note "$(( $(date +%s%3N) - t0 ))"
     if [ -f "$SDIR/stream_timing.json" ]; then
         CLEANUP_FIRST_MS=$(jq -r '.cleanup_first_byte // empty' "$SDIR/stream_timing.json" 2>/dev/null || true)
         CLEANUP_LAST_MS=$(jq -r '.cleanup_last_byte // empty' "$SDIR/stream_timing.json" 2>/dev/null || true)
@@ -1098,9 +1202,11 @@ try_groq() {
         stream_call "$PP_GROQ_PROXY/openai/v1/chat/completions" "" "$body" && return
         [ "$STREAM_RC" = 10 ] || return
         local skey
+        pool_key_out GROQ_API_KEY && return
         skey=$(sed -n 's/^GROQ_API_KEY\s*=\s*"\{0,1\}\([^"]*\)"\{0,1\}\s*$/\1/p' \
                   "$CONF/secrets.env" 2>/dev/null | head -1)
         [ -z "$skey" ] && return
+        POOL_KEY=GROQ_API_KEY POOL_PROV=groq
         PP_FIRST_BYTE_S=3 stream_call https://api.groq.com/openai/v1/chat/completions "$skey" "$body"
         return
     fi
@@ -1124,7 +1230,8 @@ try_groq() {
     # Verified 2026-10-10: qwen3.8-27b is the only usable cleanup model on this
     # account (gpt-oss answers dictated questions). Timeouts: connect 2.5s,
     # total 4s — past that, raw text beats waiting.
-    local key
+    local key t0
+    pool_key_out GROQ_API_KEY && { out=""; return; }
     key=$(sed -n 's/^GROQ_API_KEY\s*=\s*"\{0,1\}\([^"]*\)"\{0,1\}\s*$/\1/p' \
               "$CONF/secrets.env" 2>/dev/null | head -1)
     [ -z "$key" ] && { out=""; return; }
@@ -1134,11 +1241,16 @@ try_groq() {
         out=""
         return
     fi
+    POOL_KEY=GROQ_API_KEY POOL_PROV=groq
+    pool_hdr
+    t0=$(date +%s%3N)
     out=$(curl -fsS --connect-timeout 2 --max-time "$t" https://api.groq.com/openai/v1/chat/completions \
+        ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$key") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$body" 2>/dev/null \
         | jq -r '.choices[0].message.content // empty' \
         | strip_think)
+    pool_note "$(( $(date +%s%3N) - t0 ))"
 }
 
 # A reasoning model's <think> block, over any number of lines, and one left
@@ -1175,31 +1287,50 @@ try_compat() {  # url key body [max_seconds]
         PP_FIRST_BYTE_S=$t stream_call "$1" "$2" "$3"
         return
     fi
+    local t0
+    [ "$2" = proxy ] || pool_hdr
+    t0=$(date +%s%3N)
     out=$(curl -fsS --connect-timeout 2 --max-time "$t" "$1" \
+        ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$2") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$3" 2>/dev/null \
         | jq -r '.choices[0].message.content // empty' \
         | strip_think)
+    pool_note "$(( $(date +%s%3N) - t0 ))"
 }
 body_for() {  # model [extra-json]
     jq -nc --argjson msgs "$MESSAGES" --arg m "$1" --argjson x "${2:-{\}}" \
         '{model:$m, messages:$msgs, temperature:0.1, max_tokens:($ENV.PP_MAXTOK // "1024" | tonumber)} + $x'
 }
 # Cerebras serves the same qwen3.8-27b the prompt was tuned on with Groq.
-try_groq2()      { guard_private; try_compat https://api.groq.com/openai/v1/chat/completions "$(secret GROQ_API_KEY2)" \
+# Each sets the key's name and provider the pool files the answer under.
+try_groq2()      { guard_private; pool_key_out GROQ_API_KEY2 && return; POOL_KEY=GROQ_API_KEY2 POOL_PROV=groq2
+                   try_compat https://api.groq.com/openai/v1/chat/completions "$(secret GROQ_API_KEY2)" \
                      "$(body_for "${PP_GROQ_MODEL:-qwen/qwen3.8-27b}" '{"reasoning_effort":"none"}')" 3; }
-try_cerebras()   { guard_private; try_compat https://api.cerebras.ai/v1/chat/completions "$(secret CEREBRAS_API_KEY)" \
+try_cerebras()   { guard_private; POOL_KEY=CEREBRAS_API_KEY POOL_PROV=cerebras
+                   try_compat https://api.cerebras.ai/v1/chat/completions "$(secret CEREBRAS_API_KEY)" \
                      "$(body_for "$PP_CEREBRAS_MODEL" '{"reasoning_effort":"none"}')"; }
-try_opencode()   { guard_private; try_compat "$PP_OPENCODE_URL" "$(secret OPENCODE_API_KEY)" \
+try_opencode()   { guard_private; POOL_KEY=OPENCODE_API_KEY POOL_PROV=opencode
+                   try_compat "$PP_OPENCODE_URL" "$(secret OPENCODE_API_KEY)" \
                      "$(body_for "$PP_OPENCODE_MODEL")" 4; }
+# Mistral's API is OpenAI-compatible; a small model answers in well under a second.
+try_mistral()    { guard_private; POOL_KEY=MISTRAL_API_KEY POOL_PROV=mistral
+                   try_compat https://api.mistral.ai/v1/chat/completions "$(secret MISTRAL_API_KEY)" \
+                     "$(body_for "$PP_MISTRAL_MODEL")" 3.5; }
 try_openrouter() {
-    local first models
+    local first models extra
     guard_private
     first=${PP_OPENROUTER_MODELS%% *}
     models=$(printf '%s\n' $PP_OPENROUTER_MODELS | jq -Rsc 'split("\n") | map(select(length > 0))')
     local body key
-    body=$(body_for "$first" "{\"models\":$models}")
+    # A paid model (qwen/qwen3.8-27b, the one the prompt was tuned on) thinks
+    # first unless told not to; the free ones ignore it.
+    extra="{\"models\":$models,\"reasoning\":{\"effort\":\"none\",\"exclude\":true}"
+    [ "${PP_OPENROUTER_PRIVATE:-1}" = 1 ] && extra+=",\"provider\":{\"data_collection\":\"deny\"}"
+    extra+="}"
+    body=$(body_for "$first" "$extra")
     key=$(secret OPENROUTER_API_KEY)
+    POOL_KEY=OPENROUTER_API_KEY POOL_PROV=openrouter
     # The proxy's warm connection first (it adds the key), direct when it is down.
     [ -n "$key" ] && try_compat "$PP_GROQ_PROXY/openrouter/v1/chat/completions" proxy "$body" 5
     [ -n "$out" ] || [ "$STREAMED" = 1 ] || { [ "$STREAM" = 1 ] && [ "$STREAM_RC" != 10 ]; } \
@@ -1215,12 +1346,14 @@ for provider in $PP_ORDER; do
     fi
     t_llm=$(date +%s%3N)
     out=""
+    POOL_KEY="" POOL_PROV=""
     case "$provider" in
         local)      try_local ;;
         groq)       try_groq ;;
         groq2)      try_groq2 ;;
         cerebras)   try_cerebras ;;
         opencode)   try_opencode ;;
+        mistral)    try_mistral ;;
         openrouter) try_openrouter ;;
     esac
     LLM_MS=$(( $(date +%s%3N) - t_llm ))

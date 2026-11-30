@@ -27,6 +27,12 @@ on a 429 (free tier: ~8K tokens/min per account) the request is retried with
 the next key over the same warm connection, and that key stays current until
 it is limited too. Keys from separate accounts have separate quotas (verified
 2026-10-12); two keys from one account would share one.
+
+Each answer is noted in the provider pool (shuush_providers.py): the
+rate-limit headers, a 429 and whether it is a minute's limit or the day's
+quota, a refused key, the tokens used. A key known to be out until its reset
+is skipped without a request; when every key is out the proxy answers 429
+itself at once, and the cleanup moves on.
 """
 import http.client
 import json
@@ -34,9 +40,16 @@ import os
 import re
 import threading
 import time
+import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import shuush_providers as pool
+except ImportError:  # the proxy still forwards without the pool
+    pool = None
 
 HOST = "api.groq.com"
 LISTEN = ("127.0.0.1", 11435)
@@ -57,20 +70,73 @@ def _secrets() -> str:
         return ""
 
 
+def named_keys(pattern: str, limit: int = 0) -> list[tuple[str, str]]:
+    """(name in secrets.env, key) pairs: the pool knows a key by its name only."""
+    found = re.findall(rf'^({pattern})\s*=\s*"?([^"\n]+)"?', _secrets(), re.M)
+    return found[:limit] if limit else found
+
+
+def groq_keys() -> list[tuple[str, str]]:
+    return named_keys(r"GROQ_API_KEY\d*")
+
+
+def openrouter_named() -> list[tuple[str, str]]:
+    return named_keys(r"OPENROUTER_API_KEY", 1)
+
+
 def api_keys() -> list[str]:
-    return re.findall(r'^GROQ_API_KEY\d*\s*=\s*"?([^"\n]+)"?', _secrets(), re.M)
+    return [k for _, k in groq_keys()]
 
 
 def openrouter_keys() -> list[str]:
-    return re.findall(r'^OPENROUTER_API_KEY\s*=\s*"?([^"\n]+)"?', _secrets(), re.M)[:1]
+    return [k for _, k in openrouter_named()]
+
+
+TOKENS = re.compile(rb'"total_tokens"\s*:\s*(\d+)')
+
+
+def note(name: str, provider: str, status: int, headers, body: bytes, started: float) -> None:
+    """Tell the pool what this key's answer said. A successful answer's
+    words are never passed on: only its token count."""
+    if pool is None or not name:
+        return
+    if status == 200:
+        m = TOKENS.findall(body[-4096:] if body else b"")
+        text = f'{{"usage":{{"total_tokens":{int(m[-1])}}}}}' if m else ""
+    else:
+        text = (body or b"")[:2048].decode("utf-8", "replace")
+    try:
+        pool.record(name, provider, status, dict(headers.items()) if headers else {}, text,
+                    (time.monotonic() - started) * 1000)
+    except Exception:  # noqa: BLE001 - the pool is advice; forwarding goes on
+        pass
+
+
+def usable(named: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], float]:
+    """The keys not known to be out, and when the first out one is back."""
+    if pool is None:
+        return named, 0.0
+    try:
+        st, now = pool.load(), time.time()
+        out = [(n, k) for n, k in named if not pool.key_blocked(st, n, now)]
+        back = min((pool.key_blocked(st, n, now) for n, _ in named), default=0.0)
+    except Exception:  # noqa: BLE001
+        return named, 0.0
+    return out, back
+
+
+def all_out(back: float) -> bytes:
+    return json.dumps({"error": {"type": "quota", "message": "every key is out until its reset",
+                                 "until": int(back)}}).encode()
 
 
 class Upstream:
     """Keep-alive HTTPS connections to one host, a few at a time."""
 
-    def __init__(self, host: str = HOST, keys=api_keys, prefix: str = "") -> None:
+    def __init__(self, host: str = HOST, keys=groq_keys, prefix: str = "", provider: str = "groq") -> None:
         self.host = host
-        self.keys = keys
+        self.named = keys
+        self.provider = provider
         self.prefix = prefix     # path prefix upstream ("/api" for OpenRouter)
         self.lock = threading.Lock()          # guards the pool and key_index
         self.idle: list[tuple[http.client.HTTPSConnection, float]] = []
@@ -106,9 +172,23 @@ class Upstream:
                 conn.close()
             self.idle.clear()
 
-    def _key(self, n: int) -> str:
-        keys = self.keys()
-        return keys[(self.key_index + n) % len(keys)]
+    def keys(self) -> list[str]:
+        return [k for _, k in self.named()]
+
+    def _rotation(self) -> tuple[list[tuple[str, str]], float]:
+        """Every key once, starting with the one that last worked, minus the
+        ones known to be out."""
+        named = self.named()
+        if not named:
+            return [], 0.0
+        start = self.key_index % len(named)
+        return usable(named[start:] + named[:start])
+
+    def _advance(self, name: str) -> None:
+        names = [n for n, _ in self.named()]
+        with self.lock:
+            if name in names:
+                self.key_index = (names.index(name) + 1) % len(names)
 
     def _open(self, method: str, path: str, body: bytes | None, key: str):
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
@@ -127,19 +207,22 @@ class Upstream:
         raise RuntimeError("unreachable")
 
     def request(self, method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
-        keys = self.keys()
-        if not keys:
+        if not self.named():
             return 503, b'{"error":"no_api_key"}'
+        keys, back = self._rotation()
+        if not keys:
+            return 429, all_out(back)
         status, data = 503, b"{}"
-        for n in range(len(keys)):
-            status, data = self._send(method, path, body, self._key(0))
+        for name, key in keys:
+            started = time.monotonic()
+            status, data, headers = self._send(method, path, body, key)
+            note(name, self.provider, status, headers, data, started)
             if status != 429:
                 return status, data
-            with self.lock:
-                self.key_index = (self.key_index + 1) % len(keys)
+            self._advance(name)
         return status, data
 
-    def _send(self, method: str, path: str, body: bytes | None, key: str) -> tuple[int, bytes]:
+    def _send(self, method: str, path: str, body: bytes | None, key: str):
         conn, resp = self._open(method, path, body, key)
         try:
             data = resp.read()
@@ -150,36 +233,51 @@ class Upstream:
             conn.close()
         else:
             self._give(conn)
-        return resp.status, data
+        return resp.status, data, resp.headers
 
     def stream(self, path: str, body: bytes, start, write) -> None:
         """Relay a streamed completion: start(status, content_type) once,
         then write(bytes) per piece as the upstream sends it."""
-        keys = self.keys()
-        if not keys:
+        if not self.named():
             start(503, "application/json")
             write(b'{"error":"no_api_key"}')
             return
-        for n in range(len(keys)):
-            conn, resp = self._open("POST", path, body, self._key(0))
-            if resp.status == 429 and n + 1 < len(keys):
-                resp.read()
-                self._give(conn)
-                with self.lock:
-                    self.key_index = (self.key_index + 1) % len(keys)
-                continue
+        keys, back = self._rotation()
+        if not keys:
+            start(429, "application/json")
+            write(all_out(back))
+            return
+        for n, (name, key) in enumerate(keys):
+            started = time.monotonic()
+            conn, resp = self._open("POST", path, body, key)
+            if resp.status != 200:
+                data = resp.read()
+                note(name, self.provider, resp.status, resp.headers, data, started)
+                if resp.will_close:
+                    conn.close()
+                else:
+                    self._give(conn)
+                if resp.status == 429 and n + 1 < len(keys):
+                    self._advance(name)
+                    continue
+                start(resp.status, resp.getheader("Content-Type", "application/json"))
+                write(data)
+                return
             start(resp.status, resp.getheader("Content-Type", "text/event-stream"))
+            tail = b""
             try:
                 while True:
                     piece = resp.read1(65536)
                     if not piece:
                         break
+                    tail = (tail + piece)[-4096:]
                     write(piece)
             except (http.client.HTTPException, OSError):
                 # Caller went away (cancel, timeout) or upstream broke
                 # mid-body: the connection is half-read, never reuse it.
                 conn.close()
                 raise
+            note(name, self.provider, 200, resp.headers, tail, started)
             if resp.will_close:
                 conn.close()
             else:
@@ -222,7 +320,7 @@ class Upstream:
 
 
 UP = Upstream()
-OPENROUTER = Upstream("openrouter.ai", openrouter_keys, "/api")
+OPENROUTER = Upstream("openrouter.ai", openrouter_named, "/api", "openrouter")
 ROUTES = (("/openai/v1/", UP, ""), ("/openrouter/v1/", OPENROUTER, "/openrouter"))
 MAX_BODY = 1 << 20   # a cleanup request is a few KB
 POST_PATHS = ("/openai/v1/chat/completions", "/openrouter/v1/chat/completions")

@@ -149,3 +149,15 @@ test("long words end in an ellipsis, the newest kept", () => {
     expect(P.tail("go to the workspace with the browser in it please", 20)).toBe("…in it please");
     expect(P.clip("abcdef", 4)).toBe("abc…");
 });
+
+test('a backup model or cleanup off is said quietly on the ending', () => {
+    expect(P.cleanupNote('backup\n')).toBe('backup');
+    expect(P.cleanupNote('off')).toBe('off');
+    expect(P.cleanupNote('-')).toBe('');
+    expect(P.cleanupNote('rm -rf')).toBe('');
+    expect(P.line('delivered', { note: 'backup' })).toBe('Typed  ·  backup cleanup');
+    expect(P.line('delivered', { note: '' })).toBe('Typed');
+    expect(P.line('raw', { note: 'off' })).toBe('Typed as heard · cleanup is off');
+    expect(P.line('raw')).toBe('Cleanup failed · typed as heard');
+    expect(P.tone('delivered')).toBe('done');
+});

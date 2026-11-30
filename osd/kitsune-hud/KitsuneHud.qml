@@ -344,6 +344,9 @@ Item {
     // passing for a cleaned insert ("never a silent fallback").
     property bool deliveredRaw: false
     property string ppVia: ""
+    property string ppNote: ""
+    // The pool's note counts only for the take it was written for.
+    readonly property string takeNote: cleanupTake === takeId ? ppNote : ""
     readonly property int rawHoldMs: 1400
     // Cancelled (Escape / SUPER+SHIFT+D via voxtype-cancel.sh, which writes
     // `cancelled`): the transcript folds away, the bars lie flat and the
@@ -384,6 +387,7 @@ Item {
             const parts = text().trim().split(" ");
             root.ppVia = parts[1] || "";
             root.cleanupTake = parts[2] || "";
+            root.ppNote = P.cleanupNote(parts[3]);
         }
     }
     FileView {
@@ -1907,9 +1911,9 @@ Item {
                     : root.micDead && root.listening ? "No mic input"
                     : root.commanding ? root.cmdLine
                     : root.privateShown ? "Private"
-                    : root.deliveredRaw ? P.line("raw")
+                    : root.deliveredRaw ? P.line("raw", { note: root.takeNote })
                     : root.tooQuiet ? "Too quiet · speak up"
-                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget })
+                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget, note: root.takeNote })
                     : root.shownLabel
                 textFormat: Text.PlainText
                 font.family: root.uiFont

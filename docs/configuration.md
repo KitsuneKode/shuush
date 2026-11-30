@@ -11,7 +11,9 @@ Changes apply to the next dictation; nothing needs restarting.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PP_ORDER` | `local groq` | Providers tried in order, first answer wins: `groq`, `groq2` (a second Groq key, `GROQ_API_KEY2`), `cerebras`, `openrouter`, `opencode`, `local` (Ollama). A provider that is down is skipped at once. Put `local` alone for a fully offline setup. |
+| `PP_ORDER` | `local groq` | Providers tried in order, first answer wins: `groq`, `groq2` (a second Groq key, `GROQ_API_KEY2`), `cerebras`, `mistral`, `openrouter`, `opencode`, `local` (Ollama). A provider that is down is skipped at once, and one out of quota until its reset ([providers.md](providers.md)). Put `local` alone for a fully offline setup. |
+| `PP_POOL` | `order` | `measured`: among the providers not out of quota, the best measured on the test set goes first. |
+| `PP_OPENROUTER_PRIVATE` | `1` | OpenRouter routes only to providers that keep no data (`provider.data_collection: deny`). |
 | `PP_BUDGET_MS` | `6000` | Time for all providers together. When it runs out, your words are typed as heard (never lost). |
 | `PP_GROQ_MODEL` | `qwen/qwen3.8-27b` | Model for `groq` / `groq2`. |
 | `PP_CEREBRAS_MODEL` | `qwen-3.8-27b` | Model for `cerebras` (`CEREBRAS_API_KEY`). |

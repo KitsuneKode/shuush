@@ -1339,7 +1339,9 @@ class DeliveryServer:
             else:
                 (rt / "pp_final").unlink(missing_ok=True)
             try:
-                atomic_write_text(rt / "pp_result", f"{int(time.time() * 1000)} {via} {job.take_id}\n")
+                note = str(meta.get("note") or "-")
+                note = note if note in ("backup", "off") else "-"
+                atomic_write_text(rt / "pp_result", f"{int(time.time() * 1000)} {via} {job.take_id} {note}\n")
             except OSError:
                 pass
 

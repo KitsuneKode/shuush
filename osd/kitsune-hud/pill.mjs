@@ -34,6 +34,14 @@ const OUTCOMES = {
     daemon_died: 'stopped'
 };
 
+// The fourth word of pp_result: the provider pool's note on this take's
+// cleanup ("backup": a backup model cleaned it because the first is out of
+// quota; "off": every provider is, so the words went as heard).
+export function cleanupNote(raw) {
+    const n = String(raw || '').trim();
+    return n === 'backup' || n === 'off' ? n : '';
+}
+
 export function outcome(raw) {
     return OUTCOMES[String(raw || '')] || '';
 }
@@ -133,8 +141,11 @@ export function line(kind, c) {
     switch (kind) {
     case 'do-listening': return s.heard ? tail(s.heard, 40) : 'Say a command';
     case 'do-working': return s.heard ? tail(s.heard, 40) : 'One moment';
-    case 'delivered': return 'Typed' + (s.app && !s.onTarget ? '  ·  ' + s.app : '');
-    case 'raw': return 'Cleanup failed · typed as heard';
+    case 'delivered': {
+        const more = [s.app && !s.onTarget ? s.app : '', s.note === 'backup' ? 'backup cleanup' : ''].filter(x => x);
+        return ['Typed'].concat(more).join('  ·  ');
+    }
+    case 'raw': return s.note === 'off' ? 'Typed as heard · cleanup is off' : 'Cleanup failed · typed as heard';
     case 'clipboard': return 'Copied · paste it';
     case 'recovered': return 'Kept · the window changed';
     case 'private': return 'Private · not typed';

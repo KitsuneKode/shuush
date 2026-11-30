@@ -35,6 +35,7 @@ import shuush_vocab_harvest as vocab_harvest  # noqa: E402
 from voxtype_delivery import OUTCOMES
 from voxtype_storage import update_history
 import voxtype_pp_gate as gate  # noqa: E402
+import shuush_providers as pool  # noqa: E402
 
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "voxtype"
@@ -594,8 +595,9 @@ PROVIDERS: list[dict[str, str]] = [
     {"id": "groq", "label": "Groq #1", "model": "qwen/qwen3.8-27b (warm proxy)", "secret": "GROQ_API_KEY"},
     {"id": "groq2", "label": "Groq #2", "model": "qwen/qwen3.8-27b (backup key)", "secret": "GROQ_API_KEY2"},
     {"id": "openrouter", "label": "OpenRouter", "model": "gemma-4-31b-it:free / 26b", "secret": "OPENROUTER_API_KEY"},
-    {"id": "opencode", "label": "OpenCode", "model": "space-bunny-free", "secret": "OPENCODE_API_KEY"},
+    {"id": "opencode", "label": "OpenCode", "model": "deepseek-v4.1-flash (credits)", "secret": "OPENCODE_API_KEY"},
     {"id": "cerebras", "label": "Cerebras", "model": "qwen-3.8-27b", "secret": "CEREBRAS_API_KEY"},
+    {"id": "mistral", "label": "Mistral", "model": "mistral-small-latest", "secret": "MISTRAL_API_KEY"},
     {"id": "local", "label": "Local Ollama", "model": "qwen3:4b (127.0.0.1:11434)", "secret": ""},
 ]
 PROVIDER_BY_ID = {p["id"]: p for p in PROVIDERS}
@@ -1425,6 +1427,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
             ("corrections", "Learning"),
             ("vocab", "Vocabulary"),
             ("snippets", "Snippets"),
+            ("providers", "Providers"),
             ("settings", "Settings"),
         ]:
             btn = Gtk.ToggleButton(label=label)
@@ -1462,6 +1465,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         self.tab_stack.add_named(self._build_corrections_page(), "corrections")
         self.tab_stack.add_named(self._build_vocab_page(), "vocab")
         self.tab_stack.add_named(self._build_snippets_page(), "snippets")
+        self.tab_stack.add_named(self._build_providers_page(), "providers")
         self.tab_stack.add_named(self._build_settings_page(), "settings")
         body.append(self.tab_stack)
 
@@ -2835,6 +2839,108 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         box.append(card)
         return box
 
+    # ── Providers: what each cleanup provider has left ─────────────────
+    def _build_providers_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        head.add_css_class("kpi-card")
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        h = Gtk.Label(label="CLEANUP PROVIDERS", xalign=0, hexpand=True)
+        h.add_css_class("section-kicker")
+        top.append(h)
+        refresh = Gtk.Button(label="Check quotas", tooltip_text="Ask the providers that can say so how much is left today")
+        refresh.add_css_class("btn-ghost")
+        refresh.connect("clicked", self._on_refresh_providers)
+        top.append(refresh)
+        head.append(top)
+        self.prov_summary = Gtk.Label(xalign=0, wrap=True)
+        self.prov_summary.add_css_class("app-subtitle")
+        head.append(self.prov_summary)
+        box.append(head)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        card.add_css_class("surface-card")
+        sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                propagate_natural_width=False, propagate_natural_height=False)
+        self.prov_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.prov_list.add_css_class("data-list")
+        sc.set_child(self.prov_list)
+        card.append(sc)
+        box.append(card)
+        return box
+
+    def _render_providers(self) -> None:
+        if not hasattr(self, "prov_list"):
+            return
+        while (child := self.prov_list.get_first_child()) is not None:
+            self.prov_list.remove(child)
+        rows = pool.status(self._current_provider_order())
+        rows.sort(key=lambda r: (not r["in_use"], r["position"] or 99))
+        used = [r for r in rows if r["in_use"]]
+        first = used[0] if used else None
+        if first and first["state"] != "ready":
+            ready = next((r for r in used if r["state"] == "ready"), None)
+            back = f" until {first['reset']}" if first["reset"] else ""
+            self.prov_summary.set_text(
+                f"{first['label']} is {first['state']}{back}. "
+                + (f"Cleanup is using {ready['label']} meanwhile." if ready else "Words are typed as heard meanwhile."))
+        else:
+            self.prov_summary.set_text("Cleanup tries the providers in use from the top, and skips one that is out "
+                                       "until its quota is back. Keys stay on this computer, readable by you only.")
+        for r in rows:
+            self.prov_list.append(self._provider_row(r))
+
+    def _provider_row(self, r: dict) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        row.set_margin_top(8)
+        row.set_margin_bottom(8)
+        row.set_margin_start(10)
+        row.set_margin_end(10)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name = Gtk.Label(label=(f"{r['position']}. " if r["position"] else "") + r["label"], xalign=0)
+        name.add_css_class("kpi-label")
+        top.append(name)
+        model = Gtk.Label(label=r["model"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        model.add_css_class("app-subtitle")
+        top.append(model)
+        variant = {"ready": "clean", "no key": "neutral", "resting": "review", "busy": "review"}.get(r["state"], "danger")
+        top.append(make_pill(r["state"].capitalize() if r["in_use"] or r["state"] != "ready" else "Ready · not in use",
+                             variant if r["in_use"] or r["state"] != "ready" else "neutral"))
+        row.append(top)
+        facts = []
+        if r["reset"]:
+            facts.append(f"Back {r['reset']}")
+        if r["left"]:
+            facts.append(r["left"])
+        if r["live_calls"]:
+            facts.append(f"{r['p50_ms']} ms typical, {r['p95_ms']} ms slow ({r['live_calls']} recent calls)")
+        if r["quality"] is not None:
+            facts.append(f"Test set: {round(r['quality'] * 100)}% right, {r['bench_p50_ms']} ms ({r['measured']})")
+        facts.append(r["free"])
+        line = Gtk.Label(label=" · ".join(facts), xalign=0, wrap=True)
+        line.add_css_class("mono-num")
+        row.append(line)
+        priv = Gtk.Label(label=r["privacy"], xalign=0, wrap=True)
+        priv.add_css_class("app-subtitle")
+        row.append(priv)
+        if r["signup"] and (r["state"] in ("no key", "key refused", "no credit") or not r["in_use"]):
+            acts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            get = Gtk.LinkButton(uri=r["signup"], label="Get a key" if r["state"] == "no key" else "Open its console")
+            acts.append(get)
+            if r["secret"] in {p["secret"] for p in PROVIDERS}:
+                add = Gtk.Button(label="Add key")
+                add.add_css_class("btn-secondary")
+                add.connect("clicked", lambda *_: (self.select_tab("settings"), self.keys_btn.popup()))
+                acts.append(add)
+            row.append(acts)
+        return row
+
+    def _on_refresh_providers(self, _btn) -> None:
+        def work() -> None:
+            pool.refresh()
+            GLib.idle_add(lambda: (self._render_providers(), self.show_toast("Quotas checked"), False)[-1])
+        threading.Thread(target=work, daemon=True).start()
+
     def _on_save_snippet(self, _btn) -> None:
         trig = self.snip_trig.get_text().strip()
         buf = self.snip_body.get_buffer()
@@ -3726,7 +3832,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         self._render_history_list(live=live)
         self._refresh_kpis()
         # The other tabs render when shown: opening Studio waited on all six.
-        self._stale_tabs = {"insights", "corrections", "vocab", "snippets", "settings"}
+        self._stale_tabs = {"insights", "corrections", "vocab", "snippets", "providers", "settings"}
         self._render_shown_tab()
 
     def _render_shown_tab(self) -> None:
@@ -3740,6 +3846,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
             "corrections": self._render_corrections,
             "vocab": self._render_vocab,
             "snippets": self._render_snippets,
+            "providers": self._render_providers,
             "settings": self._refresh_settings_card,
         }[key]()
 
