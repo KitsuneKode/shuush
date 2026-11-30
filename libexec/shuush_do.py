@@ -81,11 +81,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shuush_agents  # noqa: E402
 import shuush_command as grammar  # noqa: E402
 import shuush_do_desktop as desktop  # noqa: E402
+import shuush_do_edit as edit  # noqa: E402
 import shuush_reliability as rel  # noqa: E402
 
 # Grammar modules: asked before the core grammar, each claims only its own heads
 # (route(text, ctx) -> a receipt or None; act(plan, rt, ad, take) -> a receipt or None).
-MODULES = [shuush_agents, desktop]
+MODULES = [shuush_agents, edit, desktop]
 
 TAP_MS = 300
 ARM_MS = 180

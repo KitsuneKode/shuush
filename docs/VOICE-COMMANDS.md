@@ -23,11 +23,30 @@ Settings → Dictation → Voice commands. `shuush do list` prints it.
 | Shell (kuwai) | open the launcher · search for *words* · notifications · clipboard · open settings · keyboard settings · open Wi-Fi · open Bluetooth · open sound · open displays · open agents / usage / system / cleanup / meetings / media / calendar / themes / shortcuts · close the panel · screenshot · screenshot this window · screenshot the screen · screenshot everything · lock the screen |
 | Media and hardware | play · pause · next track · previous track · volume up · volume down · volume up three times · mute · unmute · mute the mic · brightness up · brightness down · do not disturb · turn off do not disturb |
 | Any shortcut (kuwai) | run *what the shortcuts sheet calls it*: "run next wallpaper", "run picture in picture next corner". The description alone works too when only one shortcut has it: "next wallpaper", "mission control", "emoji", "caffeine" |
+| Editing what you highlighted | make this more formal · more casual · shorter · fix the grammar · translate this to Hindi (any language) · turn this into bullets · make this a table · rephrase this · summarize this · proofread this |
 | Agents | allow · deny · allow always · agent 3 · go to agent kuwai · tell codex *words* · stop claude · status · slash compact (docs/configuration.md, "Agents by voice") |
 | Answering | confirm · yes · no · cancel · never mind · one · two · the second one |
 
 Numbers can be said as words or digits ("workspace four", "workspace 4",
 "the fourth workspace"). "Please", "um" and "now" around a command are ignored.
+
+## Editing the highlighted text
+
+Highlight some text, hold Do and say how to change it: "make this more
+formal", "shorter", "fix the grammar", "translate this to Hindi", "turn this
+into bullets". It runs the same edit as Super+Ctrl+E (the cleanup's command
+mode, with the highlighted text as what to rewrite) and types the result over
+the highlight, in the window you were in.
+
+- Nothing highlighted: nothing is done, and the island says "Select something first".
+- In a terminal ("Not in a terminal"), or in a field that may be private (a
+  password field, a sign-in page, one nobody can tell), nothing is read or sent.
+- If focus moved while the edit ran, it is not typed ("Not typed · focus moved").
+- "Shorter" on its own is also the window command: it edits only when something
+  is highlighted.
+- The highlight is the primary selection. An app that keeps an old primary
+  selection after you click away could make an edit insert instead of
+  replace; highlight again if that happens.
 
 ## What asks first
 
