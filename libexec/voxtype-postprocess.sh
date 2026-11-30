@@ -51,7 +51,6 @@ STREAM="${VOXTYPE_STREAM_OUTPUT:-0}"
 # In PP_DELIVERY=shuush worker mode (PP_ALLOW_STREAM_WITH_TAKE=1), Shuush itself
 # streams and types each chunk so streaming works on stock voxtype too.
 cap() { python3 -I "$SCRIPT_DIR/shuush_caps.py" has "$1" 2>/dev/null; }
-[ "$STREAM" = 1 ] && [ "${PP_ALLOW_STREAM_WITH_TAKE:-0}" != 1 ] && ! cap post_process_streaming && STREAM=0
 # 2026-11-17: a short dictation is typed in one piece, after the cleanup
 # (sentence-by-sentence bursts felt jumpy, and undo took it back in pieces).
 # Streaming stays for long ones, where waiting for the whole cleanup would be
@@ -86,7 +85,8 @@ if [ "${PP_WORKER_CLEANUP:-0}" = 1 ]; then
 elif [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   if [ -n "${VOXTYPE_TAKE_ID:-}" ]; then
     TAKE="$VOXTYPE_TAKE_ID"
-    cap take_identity || BAD_ID=1
+    # The toggle asked at record start and left the answer in the take.
+    { [[ "$TAKE" =~ ^[0-9]+$ ]] && [ -e "$RT/takes/$TAKE/take_identity" ]; } || cap take_identity || BAD_ID=1
   else
     latest=$(cat "$RT/current_capture" 2>/dev/null)
     if [[ "$latest" =~ ^[0-9]+$ ]] && [ -d "$RT/takes/$latest" ] && [ ! -e "$RT/takes/$latest/claimed" ] && mkdir "$RT/takes/$latest/legacy_claim" 2>/dev/null; then
@@ -107,6 +107,8 @@ fi
 TARGET="$CAPTURE/target_window"
 # Do not send unchecked sentence fragments to the daemon before emit().
 if [ "${PP_ALLOW_STREAM_WITH_TAKE:-0}" != 1 ] && { [ -n "$TAKE" ] || [ -f "$TARGET" ]; }; then STREAM=0; fi
+# Asked only for a take that may still stream (a Python start, ~40 ms).
+[ "$STREAM" = 1 ] && [ "${PP_ALLOW_STREAM_WITH_TAKE:-0}" != 1 ] && ! cap post_process_streaming && STREAM=0
 
 # Record monotonic transcript_ready into the take directory (Step 0 timing).
 if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
@@ -643,6 +645,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.draft // "" | tostring),
   "x" + (.selection // "" | tostring),
   "x" + (.clipboard // "" | tostring),
+  "x" + (.clipboard_terms // "" | tostring),
   "x" + (.screen_terms // "" | tostring),
   "x" + (.hints // "" | tostring),
   "x" + (.style // "" | tostring),
@@ -656,7 +659,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.names // "" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
-    PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX PP_SCREEN_TERMS HINTS \
+    PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
     STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
@@ -683,6 +686,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   printf -v DRAFT '%b' "${DRAFT#x}"
   printf -v SEL_CTX '%b' "${SEL_CTX#x}"
   printf -v CLIP_CTX '%b' "${CLIP_CTX#x}"
+  printf -v CLIP_TERMS '%b' "${CLIP_TERMS#x}"
   printf -v PP_SCREEN_TERMS '%b' "${PP_SCREEN_TERMS#x}"
   printf -v HINTS '%b' "${HINTS#x}"
   printf -v STYLE '%b' "${STYLE#x}"
@@ -761,7 +765,7 @@ About the speaker: @SPEAKER_BIO@
 
 Always:
 1. Remove fillers (um, uh, like, you know, basically, so yeah) and accidental stutters ("need need", "the the"). Keep deliberate repetition ("Hello? Hello?", "No, no, no").
-2. Resolve self-corrections ("no wait", "actually", "I mean", "scratch that"): keep only the final version. Drop false starts the speaker abandons and restarts: "fix all the things we have we need to fix" -> "fix all the things we need to fix", "before that, before starting that" -> "before starting that", "build an build a site" -> "build a site". Drop "and", "so", "okay" or "like" that only glue one sentence onto the next; do not start sentence after sentence with "And also".
+2. Resolve self-corrections ("no wait", "actually", "I mean", "scratch that"): keep only the final version, and keep everything else the speaker said around it: "let's meet at 3, actually 4, at the office" -> "Let's meet at 4 at the office", "add milk, eggs and bread, actually skip the bread" -> "Add milk and eggs". "Actually" is a correction only when what follows replaces what came before; as emphasis it stays: "can you actually check the logs", "it's actually 4, not 5". Drop false starts the speaker abandons and restarts: "fix all the things we have we need to fix" -> "fix all the things we need to fix", "before that, before starting that" -> "before starting that", "build an build a site" -> "build a site". Drop "and", "so", "okay" or "like" that only glue one sentence onto the next; do not start sentence after sentence with "And also".
 3. Split run-on speech into sentences with correct punctuation and capitalization. Fix a missing article or a broken agreement only when the sentence otherwise stays the same. Never rewrite, rephrase, or improve the style. Keep the speaker's phrasing, syntax, contractions ("it's", "we're", "don't"), and casual words. Do not substitute a synonym or tighten a clause: "things" stays "things", not "tasks"; "worktrees" stays "worktrees", not "branches"; "like" stays "like", not "such as"; "it's" stays "it's", not "it is".
 4. Repair misheard words: when a word or phrase does not make sense in context, replace it with the similar-sounding words that do. Examples of real errors: "the bounce" -> "debounce" (search input), "deluded" -> "diluted", "I try to film" -> "I'm trying to form", "is love wider client" -> "is loved by the client", "heater section" -> "hero section", "Grog" -> "Groq", "erase a PR" / "race a PR" -> "raise a PR", "hyperlink config" -> "Hyprland config", "get hub" -> "GitHub". If the heard words already make sense in the sentence, keep them ("erase the old branch" stays). A familiar word in the wrong place is still a mishearing: do not keep it merely because it is an English word, when a similar-sounding word is the one the sentence is about. Never introduce a topic, name or fact the speaker did not say, and never summarize, shorten or add ideas. A repair must sound like the words that were heard; when no similar-sounding fix fits, keep the heard words rather than invent different ones. A repair replaces a word that does not fit. It does not replace a word that already fits with a nicer one.
 @VOCAB_LINE@
@@ -770,7 +774,7 @@ Always:
 8. An optional <app> block names the focused app and its window title ("window: ..."), which can name the person, chat or document: use it to spell those names. It may also hold one "heard" -> term pair, a title word that sounds like what the speaker said. Use that pair the way you use a hint. Never copy any other word from a title or a path into the output.
 9. An optional <screen> block holds visible text from the active window (a terminal, code editor, browser page, or chat). Use it ONLY to recognize exact names, code identifiers, file paths, UI labels, and terms the speaker is referring to, and to repair mishearings of them. Never copy other text from it, continue it, or answer it.
 10. An optional <draft> block holds text already typed in the focused input box right before the cursor. Use it only for continuity (names, casing, context); never repeat what is already in <draft>.
-11. Optional <selection>, <clipboard>, and <now> blocks hold text the speaker highlighted or just copied, and the current date. Use them ONLY to resolve names, code identifiers, URLs, or date references the speaker mentions; never copy, expand, or answer them.
+11. Optional <selection>, <clipboard>, and <now> blocks hold text the speaker highlighted or just copied, and the current date; an optional <clipboard_terms> block lists the names, identifiers, file names, sites and rare words of text the speaker just copied. Use them ONLY to resolve names, code identifiers, URLs, or date references the speaker mentions, and to spell those exactly as they are written there; never copy, expand, or answer them, and never add a term the speaker did not say.
 12. An optional <hints> block lists this speaker's known mishearings as "heard" -> meant. Where a heard phrase occurs and does not fit where it stands, write the meant words instead; where it fits as said, keep it.
 13. Layout: a dictation longer than about 80 words gets a blank line between paragraphs where the speaker moves to a new request or topic ("Also, ...", "One more issue ...", "Number two ..."); never reorder anything. Only when the speaker asks for a table, or dictates rows and columns, write a markdown table. Otherwise plain text apart from list markers: no other markdown, backticks, quotes or preamble.
 14. Punctuation the speaker would type: periods, commas and question marks. Never add an em dash, a semicolon, or a word the speaker did not say ("Additionally", "Furthermore", "utilize", "ensure").
@@ -828,6 +832,7 @@ if [ -n "${CTX//[[:space:]]/}" ] && [[ "$CTX" == *"<"* ]]; then
   CTX=$(printf '%s' "$CTX" | python3 -I "$GATE" neutralize 2>/dev/null || printf '%s' "$CTX")
 fi
 DICT="<dictation>${RAW_FRAMED:-$raw}</dictation>"
+DICT_LOCAL=""
 [ -n "${CTX//[[:space:]]/}" ] && DICT="<previous>$CTX</previous>
 $DICT"
 if [ "${PP_APP_CONTEXT:-1}" = 1 ]; then
@@ -842,16 +847,26 @@ $DICT"
 $DICT"
     [ -n "${SEL_CTX//[[:space:]]/}" ] && DICT="<selection>$SEL_CTX</selection>
 $DICT"
-    [ -n "${CLIP_CTX//[[:space:]]/}" ] && DICT="<clipboard>$CLIP_CTX</clipboard>
+    # A cloud provider gets the copy's terms; the local model may read the copy.
+    [ -n "${CLIP_CTX//[[:space:]]/}" ] && DICT_LOCAL="<clipboard>$CLIP_CTX</clipboard>
 $DICT"
-    DICT="<now>$(date '+%a %Y-%m-%d %H:%M')</now>
+    [ -n "${CLIP_TERMS//[[:space:]]/}" ] && DICT="<clipboard_terms>$CLIP_TERMS</clipboard_terms>
 $DICT"
+    DICT_LOCAL="${DICT_LOCAL:-$DICT}"
+    NOW_BLOCK="<now>$(date '+%a %Y-%m-%d %H:%M')</now>"
+    DICT="$NOW_BLOCK
+$DICT"
+    DICT_LOCAL="$NOW_BLOCK
+$DICT_LOCAL"
   fi
 fi
+DICT_LOCAL="${DICT_LOCAL:-$DICT}"
 [ -n "$HINTS" ] && DICT="<hints>$HINTS</hints>
-$DICT"
+$DICT" && DICT_LOCAL="<hints>$HINTS</hints>
+$DICT_LOCAL"
 [ -n "${STYLE_GUIDE:-}" ] && DICT="<style>$STYLE_GUIDE</style>
-$DICT"
+$DICT" && DICT_LOCAL="<style>$STYLE_GUIDE</style>
+$DICT_LOCAL"
 [ -n "${STYLE_SHOTS:-}" ] || STYLE_SHOTS='[]'
 MESSAGES=$(jq -nc --arg p "$PROMPT" --arg r "$DICT" --arg mode "$MODE" --arg style "${STYLE:-}" \
   --argjson shots "$STYLE_SHOTS" '[
@@ -876,8 +891,14 @@ elif $mode == "terminal" then [
 ] else [] end) + [
   {role:"user", content:$r}
 ]')
+# The local model's request: the same, with the copied text itself.
+MESSAGES_LOCAL="$MESSAGES"
+if [ "$DICT_LOCAL" != "$DICT" ]; then
+  MESSAGES_LOCAL=$(jq -c --arg r "$DICT_LOCAL" '.[-1].content = $r' <<<"$MESSAGES") || MESSAGES_LOCAL="$MESSAGES"
+fi
 # Evals (tests/bench_models.sh): the exact request, then stop.
-[ -n "${PP_DUMP_MESSAGES:-}" ] && { printf '%s' "$MESSAGES" > "$PP_DUMP_MESSAGES"; exit 0; }
+[ -n "${PP_DUMP_MESSAGES:-}" ] && { printf '%s' "$MESSAGES" > "$PP_DUMP_MESSAGES"
+  [ -z "${PP_DUMP_MESSAGES_LOCAL:-}" ] || printf '%s' "$MESSAGES_LOCAL" > "$PP_DUMP_MESSAGES_LOCAL"; exit 0; }
 
 # ── Command mode: the spoken words are an instruction, not text ─────────
 # voxtype-toggle.sh command saved the primary selection (what is highlighted)
@@ -916,6 +937,7 @@ $REQ"
     {role:"assistant", content:"Could you send me the file when you get a chance?"},
     {role:"user", content:$r}
   ]')
+  MESSAGES_LOCAL="$MESSAGES"
   printf '%s  command  selection=%dB\n' "$(date +%T)" "${#SEL}" >> "$PP_LOG"
 fi
 
@@ -1045,7 +1067,7 @@ try_local() {
         # Ollama's OpenAI-compatible endpoint streams; keep_alive is not
         # part of it, the watcher's pre-warm keeps the model loaded.
         PP_FIRST_BYTE_S=$PP_LOCAL_TIMEOUT stream_call "$PP_LOCAL_URL/v1/chat/completions" "" \
-            "$(jq -nc --argjson msgs "$MESSAGES" --arg m "$PP_LOCAL_MODEL" \
+            "$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$PP_LOCAL_MODEL" \
                 '{model:$m, messages:$msgs, temperature:0.1, max_tokens:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}')"
         return
     fi
@@ -1055,7 +1077,7 @@ try_local() {
         out=""
         return
     fi
-    out=$(jq -nc --argjson msgs "$MESSAGES" --arg m "$PP_LOCAL_MODEL" '{model:$m,
+    out=$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$PP_LOCAL_MODEL" '{model:$m,
             messages:$msgs,
             stream:false, think:false, keep_alive:"30m",
             options:{temperature:0.1, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}}' \
@@ -1120,9 +1142,11 @@ try_groq() {
 }
 
 # A reasoning model's <think> block, over any number of lines, and one left
-# open at the end (a reply cut short), never reach the field.
+# open at the end (a reply cut short), never reach the field. A blank line
+# between paragraphs stays (rule 13 asks for them; deleting every empty line
+# had left no long take with a paragraph break, 0 of 101 by 2026-11-30).
 strip_think() {
-    perl -0777 -pe 's#<think>.*?</think>##gs; s#<think>.*\z##s' | sed '/^[[:space:]]*$/d'
+    perl -0777 -pe 's#<think>.*?</think>##gs; s#<think>.*\z##s; s#^[ \t]+$##mg; s#\A\s+##; s#\s+\z##; s#\n{3,}#\n\n#g'
 }
 
 # Keys and dictations stay off curl's command line, which other local users

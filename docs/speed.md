@@ -87,6 +87,8 @@ The marks keep their exact time: `shuush_timing.py mark --wall-ms` converts the 
 
 Still on the path: the caps check for the take id (~38 ms), `prepare` (~35 ms) and `constrain-finish` (~35 ms).
 
+2026-11-30: the take id's answer is left in the take by the toggle at record start (`<take>/take_identity`), and the streaming check is asked only for a take that can still stream (no Shuush take can, in the daemon's delivery). Two Python start-ups (~40 ms each) are gone from every take. Daemon path, the same short take with an instant fake model: the script took 350 ms (p50) before and 230–265 ms after; the live takes' own `pp_ms - llm_ms` since 2026-11-15 was 342 ms (p50, short takes). Left: `prepare` (~55 ms) and `constrain-finish` (~70 ms), most of it Python start-up and imports (~40 ms each).
+
 ## From Hex (github.com/anomalyco/hex, MIT)
 
 Hex pastes the instant you let go because recognition streams and its default cleanup is deterministic and in process. Its Linux output path (`src/linux/paste.rs`, `src/dictation/modes/output.rs`):

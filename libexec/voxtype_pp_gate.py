@@ -104,7 +104,7 @@ NEGATIONS = frozenset(
 )
 FIRST_PERSON = frozenset("i me my mine myself im ive ill id lemme gimme".split())
 _RESERVED_TAG_RE = re.compile(
-    r"<(/?(?:dictation|previous|app|hints|screen|draft|selection|clipboard|now|instruction)\b)",
+    r"<(/?(?:dictation|previous|app|hints|screen|draft|selection|clipboard|clipboard_terms|now|instruction)\b)",
     re.I,
 )
 _ONES_VAL = {
@@ -749,6 +749,168 @@ def extract_screen_terms(text: str, limit: int = 80) -> str:
             seen_set.add(whole)
             seen.append(whole)
     return " ".join(seen[-limit:])
+
+
+# ── Clipboard terms (2026-11-30) ─────────────────────────────────────────
+# A cloud provider gets the words of a fresh copy that can be spelled wrong,
+# not the copy: names, identifiers, hosts, file names, capitalised and rare
+# words, and any copied word that sounds like a word in the take.
+
+_URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"'`]+")
+_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+_TERM_WORD = re.compile(r"[^\W_][\w'’]*(?:[.\-/][^\W_][\w'’]*)*")
+_CLIP_TERM_MAX = 40
+
+
+def _random_looking(s: str) -> bool:
+    """An id or token, not a word: long, and letters and digits mixed through it."""
+    flips = sum(1 for a, b in zip(s, s[1:]) if a.isdigit() != b.isdigit())
+    return len(s) >= 10 and (flips >= 3 or (sum(c.isdigit() for c in s) >= 4 and sum(c.isalpha() for c in s) >= 4))
+
+
+def _is_identifier(w: str) -> bool:
+    core = w.strip(".-/'’")
+    if len(core) < 2 or core.isdigit():
+        return False
+    if re.search(r"[a-z][A-Z]|[A-Z]{2,}[a-z]", core):             # camelCase, PascalCase, tRPC, JSONParser
+        return True
+    if re.search(r"[A-Za-z]_|_[A-Za-z]", core):                    # snake_case
+        return True
+    if re.search(r"[A-Za-z]-[A-Za-z]", core) and core.lower() == core and core.count("-") >= 1 \
+            and not re.fullmatch(r"[a-z]+-[a-z]+", core):          # ingress-nginx-controller, not well-known
+        return True
+    if re.search(r"[A-Za-z]\d|\d[A-Za-z]", core) and not re.fullmatch(r"\d+(?:st|nd|rd|th|am|pm|s)", core.lower()):
+        return True                                                # gpt-4o, v11, ES2022
+    if re.fullmatch(r"[A-Z]{2,}", core) and core not in ("OK", "AM", "PM"):
+        return True                                                # SQL, JP
+    return False
+
+
+def _clip_segments(token: str) -> list[str]:
+    """A path or dotted name and the parts of it a speaker would say."""
+    parts = [p for p in re.split(r"[/\\]+", token) if p and p not in (".", "..", "~")]
+    out = []
+    for p in parts:
+        p = p.strip(".:,;")
+        if not p or _random_looking(p) or len(p) > 48 or p.lower() in GENERIC:
+            continue
+        out.append(p)
+        stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", p)
+        if stem != p and len(stem) >= 3:
+            out.append(stem)
+    return out
+
+
+def clipboard_terms(text: str, heard: str = "", limit: int = _CLIP_TERM_MAX) -> str:
+    """The terms of a copy, comma-separated, in the order they appear."""
+    if not text or not text.strip() or looks_like_password(text):
+        return ""
+    for pat, rep_ in _SECRET:
+        text = pat.sub(rep_, text)
+    text = text.replace("[redacted]", " ")
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(t: str) -> None:
+        t = t.strip(" \t\n.,;:!?\"'`()[]{}<>‘’“”")
+        k = t.lower()
+        if len(t) < 2 or k in seen or k in STOP or t.isdigit() or _random_looking(t.replace("-", "")):
+            return
+        seen.add(k)
+        out.append(t)
+
+    for m in _URL_RE.finditer(text):
+        url = m.group(0).rstrip(".,;:)]}")
+        rest = re.sub(r"(?i)^(?:https?://)?(?:www\.)?", "", url)
+        host, _, path = rest.partition("/")
+        host = host.split("@")[-1].split(":")[0]
+        add(host)
+        labels = host.split(".")
+        if len(labels) >= 2 and len(labels[-2]) >= 3:
+            add(labels[-2])                                        # supabase.com -> supabase
+        for seg in _clip_segments(path.split("?")[0].split("#")[0])[:6]:
+            for piece in re.split(r"[-_.]", seg) if not _is_identifier(seg) else [seg]:
+                # Ids in a link (a document's, a room's) are nothing to spell.
+                if len(piece) >= 3 and not re.search(r"\d", piece) and piece.lower() not in GENERIC:
+                    add(piece)
+    text = _URL_RE.sub(" ", text)
+    for m in _EMAIL_RE.finditer(text):
+        add(m.group(0))
+        for piece in re.split(r"[._+-]", m.group(0).split("@")[0]):
+            if len(piece) >= 3 and piece.isalpha():
+                add(piece.capitalize())
+    text = _EMAIL_RE.sub(" ", text)
+
+    import shuush_format as fmt
+    common = fmt._common()
+    sentences = re.split(r"(?<=[.!?:])\s+|\n+", text)
+    for sent in sentences:
+        words = list(_TERM_WORD.finditer(sent))
+        i = 0
+        while i < len(words):
+            w = words[i].group(0).rstrip("'’")
+            low = w.lower()
+            if "/" in w or "\\" in w or re.search(r"\.[A-Za-z]{1,5}$", w):
+                for seg in _clip_segments(w):
+                    add(seg)
+                i += 1
+                continue
+            if w[:1].isupper() and not re.search(r"[_.]", w):
+                # A run of capitalised words is one name ("Blue Harbor Logistics", "JP Morgan").
+                j = i + 1
+                while j < len(words) and words[j].group(0)[:1].isupper() and j - i < 4 \
+                        and sent[words[j - 1].end():words[j].start()].strip() == "":
+                    j += 1
+                run = [x.group(0).rstrip("'’") for x in words[i:j]]
+                # A sentence's first word is capitalised anyway: a term only
+                # when it is not an everyday word, or starts a longer name.
+                if i == 0 and len(run) == 1 and (not common or run[0].lower() in common) and not _is_identifier(run[0]):
+                    run = []
+                if len(run) > 1:
+                    add(" ".join(run))
+                for r in run:
+                    add(r)
+                i = j
+                continue
+            if _is_identifier(w):
+                add(w)
+                i += 1
+                continue
+            if common and len(low) >= 3 and low not in common and low.isalpha():
+                add(w)                                             # debounce, kubectl, webhook
+            i += 1
+    # A copied word that sounds like what was said ("heater section" said,
+    # "hero section" copied; "tail wind" said, "Tailwind" copied), or is
+    # what was said in other letters ("drizzle" said, "Drizzle" copied).
+    if heard:
+        said = [t.key for t in tokens(heard)]
+        said_set = {k for k in said if len(k) >= 3 and k not in STOP}
+        said_pairs = {a + b for a, b in zip(said, said[1:])}
+        copied = [m.group(0) for m in re.finditer(r"[A-Za-z][A-Za-z'’]+", text)]
+        ckeys = [re.sub(r"[^a-z0-9]", "", w.lower()) for w in copied]
+        for i, (w, k) in enumerate(zip(copied, ckeys)):
+            if len(k) < 3 or k in STOP:
+                continue
+            if k in said_pairs or (k in said_set and w != w.lower() and (not common or k not in common)):
+                add(w)
+                continue
+            if k in said_set:
+                continue
+            if any(abs(len(x) - len(k)) <= 3 and _ratio(x, k) >= 0.7 for x in said_set | said_pairs):
+                add(w)
+                continue
+            # One word of a two-word phrase misheard, the other said as is.
+            for j in range(len(said) - 1):
+                a, b = said[j], said[j + 1]
+                nk = ckeys[i + 1] if i + 1 < len(ckeys) else ""
+                pk = ckeys[i - 1] if i > 0 else ""
+                if (nk and nk == b and b not in STOP and _ratio(a, k) >= 0.55) \
+                        or (pk and pk == a and a not in STOP and _ratio(b, k) >= 0.55):
+                    add(f"{w} {copied[i + 1]}" if nk == b else f"{copied[i - 1]} {w}")
+                    break
+    if len(out) > limit:
+        out = out[:limit]
+    return ", ".join(out)
 
 
 def _screen_or_vocab_ok(raw_keys: list[str], model_keys: list[str]) -> bool:
@@ -1562,6 +1724,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     draft_str = ""
     sel_str = ""
     clip_str = ""
+    clip_terms = ""
     screen_terms = ""
     field_str = ""
     join_before: str | None = None
@@ -1587,6 +1750,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
                 sel_str = screen_block(sel_raw)[:450]
             if clip_raw.strip() and not looks_like_password(clip_raw):
                 clip_str = screen_block(clip_raw)[:500]
+                # What a cloud provider gets of the copy (the local one gets clip_str).
+                clip_terms = neutralize_tags(clipboard_terms(clip_raw, heard))
             combined = "\n".join(x for x in (title, screen_str, draft_str, sel_str, clip_str, field_str) if x)
             if combined:
                 screen_terms = extract_screen_terms(combined)
@@ -1608,6 +1773,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "draft": draft_str,
         "selection": sel_str,
         "clipboard": clip_str,
+        "clipboard_terms": clip_terms,
         "screen_terms": screen_terms,
         "hints": neutralize_tags(hints),
         "style": style,

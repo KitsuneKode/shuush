@@ -58,7 +58,7 @@ PREAMBLE = re.compile(
     r"certainly|of course|okay, here)",
     re.I,
 )
-TAGS = re.compile(r"</?(dictation|previous|app|hints|screen|draft|selection|clipboard|now)>")
+TAGS = re.compile(r"</?(dictation|previous|app|hints|screen|draft|selection|clipboard|clipboard_terms|now)>")
 LIST_MARKER = re.compile(r"^\s*(\d+[.)]|[-*•])\s+")
 
 

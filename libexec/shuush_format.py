@@ -235,14 +235,26 @@ _STRONG = ["no wait", "wait no", "oh wait", "no no wait", "scratch that", "strik
            "let me rephrase", "no actually", "actually no", "oh no i mean", "no i mean", "no sorry",
            "sorry no", "no make it", "no make that", "make that", "correction"]
 _WEAK = ["i mean", "sorry", "i meant"]
+# "actually" is mostly emphasis ("can you actually check"): it corrects only
+# when what follows says a slot again ("at 3, actually 4", "send it to Rahul,
+# actually to Priya") or is one or two words in place of the last ones.
+_CAUTIOUS = ["actually"]
 _MARK_RE = re.compile(
     r"(?<![\w'])(" + "|".join(re.escape(m).replace(r"\ ", r"[\s,]+") for m in
-                              sorted(_STRONG + _WEAK, key=len, reverse=True)) + r")(?![\w'])[,.]?",
+                              sorted(_STRONG + _WEAK + _CAUTIOUS, key=len, reverse=True)) + r")(?![\w'])[,.]?",
     re.I)
+# After "actually", these say the words are added, not corrected.
+_ADDING = frozenset("too also and plus either even".split())
 # "sorry" is an apology, not a correction, after these or before these.
 _SORRY_BEFORE = frozenset("i'm im am so very really be feel felt was were is are say said not".split())
 _SORRY_AFTER = frozenset("for about to that but i'm im if".split())
-_RESTART_LEADS = ("make it ", "make that ", "call it ", "let's say ", "lets say ", "it's ", "its ")
+_RESTART_LEADS = ("make it ", "make that ", "call it ", "let's say ", "lets say ", "it's ", "its ", "it was ",
+                  "it is ", "that's ", "that is ", "it should be ")
+# "is actually", "I actually", "we're actually": the word is emphasis there.
+_ACTUALLY_BEFORE = frozenset(
+    "i we you they he she it is are was were am be been i'm we're you're they're he's she's it's that's "
+    "there's what's can could would should will do does did don't didn't doesn't not never have has had "
+    "i've we've just really so".split())
 _FUNCTION = frozenset(
     "a an the to of in on at by for with from and or but so it is are was be this that these those "
     "i we you they he she my our your their its let's lets do does did can could should would will "
@@ -297,6 +309,9 @@ def _backtrack_once(text: str) -> str:
                 continue
         if marker in ("i mean", "i meant") and _next_word(text, m.end()) in ("it", "that", "this", "what", "well"):
             continue
+        if marker == "actually" and _prev_word(text, m.start()) in _ACTUALLY_BEFORE \
+                and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:m.start()], re.I):
+            continue
         # The clause being corrected: back to the sentence start; when the
         # marker opens a sentence ("at 4. No, actually ..."), the one before.
         start = _sentence_start(text, m.start())
@@ -335,8 +350,11 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
         return None
     lk = [_key(t[0]) for t in lt]
     rk = [_key(t[0]) for t in rt]
+    cautious = marker in _CAUTIOUS
+    if cautious and (any(k in _ADDING for k in rk) or "as well" in " ".join(rk) or len(rk) > 8):
+        return None
     # "Rahul sorry Priya not Rahul": the right word replaces the wrong one.
-    if "not" in rk[1:4] and len(rk) - rk.index("not") - 1 <= 3:
+    if not cautious and "not" in rk[1:4] and len(rk) - rk.index("not") - 1 <= 3:
         n = rk.index("not")
         new, old = rk[:n], rk[n + 1:]
         if new and old:
@@ -372,11 +390,13 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
             if lk[p:p + n] != rk[:n]:
                 continue
             if n == 1:
-                # One shared word restarts only a clause start or a
-                # preposition slot: "at 4 ... at 3:30", "Let's ... let's".
-                if not (p == 0 or rk[0] in _PREPS or rk[0] == "the"):
+                # One shared word restarts only a clause start, a preposition
+                # or article slot ("at 4 ... at 3:30", "a 404 ... a 403"), or
+                # the word just said ("plan A ... plan B", "gate 12 ... gate 21").
+                near = rk[0] not in _FUNCTION and len(lk) - p <= 2
+                if not (p == 0 or rk[0] in _PREPS or rk[0] in ("the", "a", "an") or near):
                     continue
-                if rk[0] in _FUNCTION and rk[0] not in _PREPS and rk[0] != "the" and p != 0:
+                if rk[0] in _FUNCTION and rk[0] not in _PREPS and rk[0] not in ("the", "a", "an") and p != 0:
                     continue
             if len(lk) - p > 9:
                 continue
@@ -389,12 +409,23 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
                 q = p
                 while q > 0 and _kind(lt[q - 1][0]) == kind:
                     q -= 1
+                # "3 open bugs, actually 4": only the number changes; "2 kilos
+                # of rice, actually 3 kilos": the words said again too.
+                n_kind = 0
+                while n_kind < len(rt) and _kind(rt[n_kind][0]) == kind:
+                    n_kind += 1
+                again = rk[n_kind:]
+                if p < len(lk) - 1 and lk[p + 1:p + 1 + len(again)] == again:
+                    end = lt[p + len(again)][2]
+                    return left[:lt[q][1]] + right + left[end:]
                 return left[:lt[q][1]] + right
     # "postgres I mean sqlite for the cache": the right side's head words
     # replace as many words at the end of the left side.
     head = 0
     while head < len(rk) and rk[head] not in _FUNCTION:
         head += 1
+    if cautious and not (head == len(rk) and head <= 2):
+        return None
     if 1 <= head <= 3 and len(lk) >= head and all(k not in _FUNCTION for k in lk[-head:]):
         if weak and len(rk) > head and marker != "sorry" and head > 2:
             return None
@@ -995,21 +1026,25 @@ STYLES: dict[str, dict] = {
     },
 }
 
-_TERMINALS = r"ghostty|kitty|alacritty|foot|wezterm|konsole|xterm|.*terminal.*|tilix|terminator|st|urxvt"
+# kuwai's floating kitty is "float-term": any "-term" class is a terminal.
+_TERMINALS = (r"ghostty|kitty|alacritty|foot|footclient|wezterm|konsole|xterm|.*terminal.*|tilix|terminator|st|urxvt|"
+              r"(?:.*[-_])?term|ptyxis|kgx|blackbox|rio|contour|tabby")
 _EDITORS = r"neovide|cursor|code|code-oss|vscodium|zed|dev\.zed.*|jetbrains-.*|sublime_text|gvim|emacs|helix"
 _AGENT_APPS = r"com\.t3tools\.t3code|devin-desktop.*|claude|chatgpt|cursor-agent|warp"
 _CHAT_APPS = (r"zapzap|slack|discord|vesktop|webcord|telegram.*|whatsapp.*|signal.*|beeper.*|ferdium.*|franz.*|"
               r"element|fractal|nheko|teams.*|zulip|mattermost.*|caprine|.*messenger.*")
-_MAIL_APPS = r"thunderbird|betterbird|geary|evolution|mailspring|kmail|claws-mail|evolution-mail"
+_MAIL_APPS = (r"thunderbird|thunderbird-esr|betterbird|geary|evolution|mailspring|kmail|kmail2|claws-mail|evolution-mail|"
+              r"proton-mail|protonmail|proton mail")
 _DOC_APPS = r"libreoffice.*|soffice|abiword|obsidian|logseq|joplin|notion.*|anytype|appflowy|gnome-text-editor|org\.gnome\.texteditor"
 _BROWSERS = r"zen.*|firefox.*|librewolf.*|chromium.*|google-chrome.*|brave.*|vivaldi.*|microsoft-edge.*|thorium.*|floorp|waterfox"
 
 _SITE_RULES = [
-    ("agent", r"chatgpt|claude|gemini|perplexity|t3\.chat|v0 by vercel|bolt\.new|lovable|grok|deepseek|mistral|copilot"),
+    ("agent", r"chatgpt|claude|gemini|perplexity|t3[. ]chat|v0 by vercel|bolt\.new|lovable|grok|deepseek|mistral|copilot"),
     ("email", r"gmail|outlook|proton ?mail|fastmail|yahoo mail|hey\.com|zoho mail|\bmail\b|inbox"),
-    ("chat", r"whatsapp|slack|discord|telegram|messenger| / x|instagram|direct messages|teams|linkedin messaging"),
+    ("chat", r"whatsapp|slack|discord|telegram|messenger| / x|instagram|direct messages|teams|linkedin messaging|"
+             r"google chat|signal"),
     ("docs", r"google docs|notion|confluence|dropbox paper|coda|quip|hackmd|word|overleaf|medium|substack|"
-             r"github|gitlab|linear|jira|reddit|stack overflow"),
+             r"github|gitlab|linear|jira|reddit|stack overflow|pull request #\d|· issue #\d|merge request !\d"),
     ("code", r"localhost|codepen|codesandbox|stackblitz|replit"),
 ]
 _AGENT_TITLE = r"claude|codex|aider|gemini|opencode|crush|\bamp\b|goose|cursor-agent|✳|copilot"
@@ -1036,11 +1071,32 @@ def _fullmatch(pattern: str, text: str) -> bool:
         return False
 
 
+def _app_name(c: str) -> str:
+    """A reverse-DNS app id by the app's own name ("com.mitchellh.ghostty" -> "ghostty",
+    "org.telegram.desktop" -> "telegram"); any other class as it is."""
+    if c.count(".") < 2 or re.fullmatch(_AGENT_APPS, c) or re.fullmatch(_EDITORS, c) or re.fullmatch(_DOC_APPS, c):
+        return c
+    parts = [p for p in c.split(".")[1:] if len(p) > 2 and p not in ("desktop", "app", "client", "gtk", "qt")]
+    for p in reversed(parts):
+        if any(re.fullmatch(pat, p) for pat in (_TERMINALS, _CHAT_APPS, _MAIL_APPS, _DOC_APPS, _EDITORS, _BROWSERS)):
+            return p
+    return c
+
+
 def resolve_style(cls: str, title: str, mode: str, cfg: dict | None = None) -> str:
     """The destination family for this take."""
     cfg = cfg if cfg is not None else load_style_config()
     c = (cls or "").strip().lower()
     t = (title or "").strip().lower()
+    # A person or chat the owner writes to in their own way, named in the title
+    # ("Mom (DM) - Slack", "Rao Legal - WhatsApp"): before anything else.
+    for fam, spec in cfg.items():
+        if not isinstance(spec, dict):
+            continue
+        for r in spec.get("recipients", []) or []:
+            if isinstance(r, str) and r.strip() and t \
+                    and re.search(r"(?<![\w])" + re.escape(r.strip().lower()) + r"(?![\w])", t):
+                return fam if fam in STYLES or "guide" in spec else "default"
     for fam, spec in cfg.items():
         if not isinstance(spec, dict):
             continue
@@ -1052,6 +1108,7 @@ def resolve_style(cls: str, title: str, mode: str, cfg: dict | None = None) -> s
                 return fam if fam in STYLES or "guide" in spec else "default"
     if mode == "chat":
         return "chat"
+    c = _app_name(c)
     if re.fullmatch(_TERMINALS, c or "-"):
         return "agent" if re.search(_AGENT_TITLE, t) else "code"
     if re.fullmatch(_AGENT_APPS, c or "-"):

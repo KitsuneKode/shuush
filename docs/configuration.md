@@ -58,6 +58,7 @@ command_case = true                # a one-line shell command is lowercase, no p
 steps = ["punctuation", "entities", "numbers"]   # only these rules before the model, in this order
 
 [email]
+recipients = ["Rao Legal"]         # a name in the window title picks this style, in any app
 apps = ["org.kde.kmail2"]
 replacements = { "kind regards" = "Kind regards", "acme corp" = "ACME Corp." }   # whole words, any case
 polish = true                      # after the model: no space before punctuation, sentence capitals, "I"
@@ -67,6 +68,8 @@ model = false                      # rules only: no provider is asked for this s
 ```
 
 The steps, in their default order: `punctuation` (spoken punctuation and quotes), `fillers` (um, uh, erm, ah, hmm), `backtrack` (self-corrections), `entities` (emails, URLs, paths, flags), `lists`, `numbers`. A style's `replacements` run after them. With `model = false` the text is typed from the steps, the style's touches and the join alone, like a take no provider answered (it shows as `rules` in history). `polish` is on for every style but `chat` and `code`.
+
+`recipients` is for the people you write to differently from the app's usual style: a Slack DM titled "Rao Legal (DM) - Acme - Slack" under `[email]` gets the email style, and a name under `[chat]` makes an email to that person casual. It only works where the window title names them (Slack, Discord, Telegram and most mail compose windows do; WhatsApp's desktop apps do not).
 
 A broken file is ignored (the built-in styles apply). `shuush doctor` shows the styles in use, and for the ones you changed their steps, whether the model runs, and how many replacements they have.
 

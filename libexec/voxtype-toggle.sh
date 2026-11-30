@@ -319,6 +319,8 @@ start() {  # [profile]
     # The durable journal's first line for this take (no text, no wait).
     ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
     if cap take_identity; then
+        # The cleanup reads this answer back instead of asking again (~40 ms).
+        : > "$dir/take_identity"
         printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/take_id" || exit 1
     else
         rm -f "$rt/take_id"

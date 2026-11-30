@@ -394,7 +394,8 @@ def test_postprocess_prep_json_byte_identical_to_legacy_jq(tmp_path: Path) -> No
             assert "Hyprland" in user_msg
             assert "\\012 and \\c and %s" in user_msg
             assert "ghp_" not in user_msg
-            assert "<clipboard>fresh clipboard value</clipboard>" in user_msg
+            # A cloud provider gets the copy's terms only; these three words have none.
+            assert "<clipboard" not in user_msg and "fresh clipboard value" not in user_msg
         elif name == "multiline_snippet":
             assert p_new.stdout == "Thanks,\nM"
         elif name == "private_app":
@@ -426,10 +427,15 @@ def test_postprocess_skips_live_wl_paste_when_prehashed(tmp_path: Path) -> None:
         screen_ctx=ctx,
         pre_hash_clip=f"{h}\n{now_s}\n",
         pre_clip_cached=clip,
+        extra_env={"PP_DUMP_MESSAGES_LOCAL": str(d1 / "local.json")},
     )
     assert p1.returncode == 0
     assert pastes1 == 0
-    assert "<clipboard>cached_identifier_xyz</clipboard>" in json.loads(msg1)[-1]["content"]
+    cloud = json.loads(msg1)[-1]["content"]
+    assert "<clipboard_terms>cached_identifier_xyz</clipboard_terms>" in cloud and "<clipboard>" not in cloud
+    # The local model may read the copy itself.
+    local = json.loads((d1 / "local.json").read_text())[-1]["content"]
+    assert "<clipboard>cached_identifier_xyz</clipboard>" in local and "<clipboard_terms>" not in local
 
     # Case B: clipboard was hashed at record start and is stale (> 15s old) -> 0 wl-paste calls
     d2 = tmp_path / "stale_prehashed"
@@ -446,7 +452,7 @@ def test_postprocess_skips_live_wl_paste_when_prehashed(tmp_path: Path) -> None:
     )
     assert p2.returncode == 0
     assert pastes2 == 0
-    assert "<clipboard>" not in json.loads(msg2)[-1]["content"]
+    assert "<clipboard" not in json.loads(msg2)[-1]["content"]
 
     # Case C: marked secret at record start -> 0 wl-paste calls, no <clipboard>
     d3 = tmp_path / "secret_prehashed"
@@ -461,7 +467,7 @@ def test_postprocess_skips_live_wl_paste_when_prehashed(tmp_path: Path) -> None:
     )
     assert p3.returncode == 0
     assert pastes3 == 0
-    assert "<clipboard>" not in json.loads(msg3)[-1]["content"]
+    assert "<clipboard" not in json.loads(msg3)[-1]["content"]
 
     # Case D: no take_clip_start -> falls back to live wl-paste
     d4 = tmp_path / "fallback_live"
@@ -476,7 +482,7 @@ def test_postprocess_skips_live_wl_paste_when_prehashed(tmp_path: Path) -> None:
     )
     assert p4.returncode == 0
     assert pastes4 == 2
-    assert "<clipboard>live_clip_value</clipboard>" in json.loads(msg4)[-1]["content"]
+    assert "<clipboard_terms>live_clip_value</clipboard_terms>" in json.loads(msg4)[-1]["content"]
 
 
 # ── 3. Real WPM: header-aware WAV + voxtype-review.py + Studio insights ──────

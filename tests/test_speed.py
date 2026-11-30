@@ -639,3 +639,32 @@ def test_two_quick_pastes_give_back_the_users_clipboard(tmp_path, monkeypatch):
     assert clip["text"] == " Second part."
     time.sleep(0.4)
     assert clip["text"] == "user copied value"   # the original, not the first part
+
+
+# ── The take id's answer from record start (2026-11-30) ─────────────────────────
+
+
+@pytest.mark.parametrize("marker", [True, False])
+def test_the_cleanup_reads_the_take_ids_answer_from_the_take(tmp_path: Path, marker: bool) -> None:
+    """The toggle asked voxtype at record start (take_identity in the take): the cleanup
+    does not start Python to ask again. Without that answer it still asks, and the stock
+    fake (no take ids) makes the take private, as before."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _write_exec(fake_bin / "hyprctl", "#!/bin/sh\nexit 1\n")
+    env = _sandbox_env(tmp_path, fake_bin)
+    take = "1796000000000000001"
+    d = tmp_path / "rt/voxtype/takes" / take
+    d.mkdir(parents=True)
+    (d / "target_window").write_text(json.dumps({"address": "0x1", "class": "zen", "title": "Docs", "pid": 0}))
+    (d / "take_screen_ctx.json").write_text(json.dumps({"password": False, "private": False, "known": "atspi"}))
+    (d / "privacy").write_text("known:atspi")
+    if marker:
+        (d / "take_identity").write_text("")
+    (tmp_path / "rt/voxtype/current_capture").write_text(take)
+    dump = tmp_path / "messages.json"
+    env.update(VOXTYPE_TAKE_ID=take, VOXTYPE_STREAM_OUTPUT="1", PP_DUMP_MESSAGES=str(dump))
+    p = subprocess.run(["bash", str(LIBEXEC / "voxtype-postprocess.sh"), "default"],
+                       input="please check the build logs", text=True, capture_output=True, env=env, timeout=20)
+    assert p.returncode == 0
+    assert dump.exists() == marker

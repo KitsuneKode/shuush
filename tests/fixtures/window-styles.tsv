@@ -1,0 +1,51 @@
+# class	title	profile	style    (window classes and titles as Hyprland reports them; the owner's recorded ones first)
+com.t3tools.T3Code	T3 Code	agent	agent
+kitty	~/Projects/rice	terminal	code
+kitty	~	terminal	code
+float-term	~	default	code
+float-term	✳ Claude Code	default	agent
+kitty	✳ Claude Code	terminal	agent
+kitty	codex	terminal	agent
+kitty	nvim README.md	terminal	code
+com.mitchellh.ghostty	~/src/app	default	code
+com.mitchellh.ghostty	claude	default	agent
+org.wezfurlong.wezterm	zsh	default	code
+footclient	~	default	code
+org.gnome.Ptyxis	~	default	code
+Alacritty	Alacritty	terminal	code
+code	app.ts - shop - Visual Studio Code	terminal	code
+dev.zed.Zed	main.rs — api	terminal	code
+zapzap	WhatsApp	chat	chat
+com.rtosta.zapzap	WhatsApp	default	chat
+whatsapp-for-linux	WhatsApp	default	chat
+zen	(3) WhatsApp — Zen Browser	default	chat
+Slack	Ishaan Verma (DM) - Acme - Slack	chat	chat
+Slack	#eng-backend (Channel) - Acme - Slack	chat	chat
+zen	Slack | Ishaan Verma | Acme — Zen Browser	default	chat
+firefox	general (Channel) - Acme - Slack — Mozilla Firefox	default	chat
+discord	@ishaan - Discord	chat	chat
+vesktop	#general | Server - Vesktop	default	chat
+org.telegram.desktop	Telegram (3)	default	chat
+org.signal.Signal	Signal	default	chat
+zen	Google Chat — Zen Browser	default	chat
+zen	Chat | Microsoft Teams — Zen Browser	default	chat
+zen	Messages / X — Zen Browser	default	chat
+zen	Inbox (3) - someone@gmail.com - Gmail — Zen Browser	default	email
+zen	Re: Contract draft - someone@gmail.com - Gmail — Zen Browser	default	email
+zen	Mail - Ishaan Verma - Outlook — Zen Browser	default	email
+thunderbird	Write: Re: Contract - Thunderbird	default	email
+org.mozilla.Thunderbird	Inbox - Mozilla Thunderbird	default	email
+org.gnome.Geary	Inbox	default	email
+proton-mail	Proton Mail	default	email
+zen	ChatGPT — Zen Browser	default	agent
+zen	Claude — Zen Browser	default	agent
+zen	T3 Chat — Zen Browser	default	agent
+zen	Gemini — Zen Browser	default	agent
+Claude	Claude	default	agent
+zen	Untitled document - Google Docs — Zen Browser	default	docs
+zen	Fix login redirect · Pull Request #343 · owner/repo — Zen Browser	default	docs
+obsidian	Notes - Obsidian	terminal	docs
+libreoffice-writer	Report.odt - LibreOffice Writer	default	docs
+org.gnome.Nautilus	Files	default	default
+zen	YouTube — Zen Browser	default	default
+	 	default	default

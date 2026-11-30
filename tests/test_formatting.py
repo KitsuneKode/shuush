@@ -501,3 +501,94 @@ def test_after_the_model_names_breaks_list_markers_and_chat_questions():
     assert fmt.post_llm("are you coming to the party tonight", "", "chat", cfg={}) == \
         "are you coming to the party tonight?"
     assert fmt.post_llm("see you there", "", "chat", cfg={}) == "see you there"
+
+
+# ── Destination by window (2026-11-30): recorded classes and titles ─────────────
+
+def _window_rows():
+    rows = []
+    for line in (Path(__file__).parent / "fixtures" / "window-styles.tsv").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            rows.append(tuple(line.split("\t")))
+    return rows
+
+
+@pytest.mark.parametrize("cls,title,profile,want", _window_rows())
+def test_the_window_picks_its_style(cls, title, profile, want):
+    assert fmt.resolve_style(cls, title, profile, {}) == want
+
+
+def test_a_recipient_named_in_the_title_picks_their_style():
+    cfg = {"email": {"recipients": ["Rao Legal"]}, "chat": {"recipients": ["Mom"]}}
+    assert fmt.resolve_style("Slack", "Rao Legal (DM) - Acme - Slack", "chat", cfg) == "email"
+    assert fmt.resolve_style("zen", "Re: Dinner - Mom - Gmail — Zen Browser", "default", cfg) == "chat"
+    assert fmt.resolve_style("Slack", "Momentum (Channel) - Acme - Slack", "chat", cfg) == "chat"
+    assert fmt.resolve_style("zen", "Inbox - Gmail", "default", cfg) == "email"
+
+
+# ── "actually" corrects only a slot said again (2026-11-30) ─────────────────────
+
+@pytest.mark.parametrize("heard,want", [
+    ("let's meet at 3 actually 4", "let's meet at 4"),
+    ("the deadline is friday actually monday", "the deadline is Monday"),
+    ("send it to rahul actually send it to priya", "send it to priya"),
+    ("assign the bug to ankit actually to meera", "assign the bug to meera"),
+    ("we have 3 open bugs actually 4", "we have 4 open bugs"),
+    ("buy 2 kilos of rice actually 3 kilos", "buy 3 kilos of rice"),
+    ("the api returns a 404 actually a 403", "the api returns a 403"),
+    ("let's go with plan a actually plan b", "let's go with plan b"),
+    ("set the alarm for 6 am actually 6 30", "set the alarm for 6 30"),
+    ("tag it as a bug actually as a feature request", "tag it as a feature request"),
+])
+def test_actually_takes_back_a_slot_said_again(heard, want):
+    assert fmt.pre_llm(heard) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "i actually like the blue one and the red one",
+    "can you actually check if the build passes",
+    "the movie is actually three hours long",
+    "it's actually 4 not 5 like you said",
+    "i'm actually free at 3 and at 4",
+    "it was 10 degrees actually which is cold for march",
+    "the app crashed twice actually three times today",
+    "the kids are 6 and 8 actually 7 and 9 as well",
+    "we spent 3 hours actually and still didn't finish",
+    "there are actually two ways to do this",
+])
+def test_actually_as_emphasis_stays(heard):
+    assert fmt.backtrack(heard) == heard
+
+
+# ── Clipboard terms for a cloud provider (2026-11-30) ──────────────────────────
+
+@pytest.mark.parametrize("copied,heard,want", [
+    ("Hi team, Ishaan from the platform group will run the demo on Friday. Thanks, Meera",
+     "reply to ishan", ["Ishaan", "Meera"]),
+    ("export function useDebouncedSearch(query: string) {", "refactor use debounced search", ["useDebouncedSearch"]),
+    ("https://supabase.com/docs/guides/auth/row-level-security", "read the super base guide", ["supabase.com", "supabase"]),
+    ("M  src/components/CheckoutForm.tsx", "revert checkout form", ["CheckoutForm.tsx", "CheckoutForm"]),
+    ("The hero section on the landing page needs a new headline.", "rewrite the heater section", ["hero section"]),
+    ("Venue: Taj Mahal Palace, Colaba", "book the taj mahal palace", ["Taj Mahal Palace", "Colaba"]),
+    ("We validate every request with zod.", "use a zod schema", ["zod"]),
+])
+def test_clipboard_terms_keep_what_can_be_misspelt(copied, heard, want):
+    got = [t.strip() for t in gate.clipboard_terms(copied, heard).split(",")]
+    for w in want:
+        assert w in got, (w, got)
+
+
+def test_clipboard_terms_leave_the_rest_of_the_copy_out():
+    copied = "Can you send me the report by tomorrow? The numbers look off to me."
+    got = gate.clipboard_terms(copied, "sounds good")
+    for w in ("send", "report", "numbers", "look", "Can", "The"):
+        assert w not in [t.strip() for t in got.split(",")]
+
+
+def test_clipboard_terms_never_carry_a_secret_or_a_link_id():
+    copied = ("key sk-abcdefghijklmnop1234567890 and https://docs.google.com/document/d/1AbC2dEf3GhI4jKl5MnO/edit "
+              "and token ghp_abcdefghijklmnopqrstuvwxyz0123")
+    got = gate.clipboard_terms(copied, "")
+    assert "sk-" not in got and "ghp_" not in got and "1AbC2dEf3GhI4jKl5MnO" not in got
+    assert "docs" in got
+    assert gate.clipboard_terms("Tr0ub4dor&3xyz", "") == ""
