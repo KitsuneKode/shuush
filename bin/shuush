@@ -63,6 +63,7 @@ Usage:
                            Manage the Shuush delivery queue worker (PP_DELIVERY=shuush)
   shuush doctor [--json]   Check voxtype, GPU, compositor, Wayland, AT-SPI, services, delivery mode & daemon caps
   shuush caps [list|has CAP...|--refresh]
+  shuush mic [--json|--open]  Does the microphone reach dictation? (--open: a sound mixer)
                            What the running voxtype supports (stock or fork), as JSON
   shuush wire [--dry-run] [--delivery daemon|shuush]
                            Set [output.post_process], profiles & OSD in config.toml (voxtype config set) and record the old values
@@ -201,6 +202,18 @@ doctor() {
   rel_hint="$(jq -r '.hint // ""' <<<"$rel_json" 2>/dev/null)"
   check "reliability" '[ "$rel_status" != warn ]' "$rel_label" "$rel_hint"
 
+  local mic_json mic_ok mic_label mic_hint
+  mic_json="$(python3 -I "$LIBEXEC/shuush_mic.py" --json 2>/dev/null || echo '{}')"
+  mic_ok="$(jq -r '.ok // true' <<<"$mic_json" 2>/dev/null)"
+  if [ "$mic_ok" = false ]; then
+    mic_label="$(jq -r '.say' <<<"$mic_json" 2>/dev/null)"
+    mic_hint="$(jq -r '.detail // ""' <<<"$mic_json" 2>/dev/null)"
+  else
+    mic_label="The microphone reaches dictation$(jq -r 'if (.source // "") != "" then " (" + .source + ")" else "" end' <<<"$mic_json" 2>/dev/null)"
+    mic_hint=""
+  fi
+  check "mic" '[ "$mic_ok" != false ]' "$mic_label" "${mic_hint:-open Sound and choose your microphone as the input}"
+
   local caps_json
   caps_json="$(python3 -I "$LIBEXEC/shuush_caps.py" 2>/dev/null || echo '{}')"
 
@@ -239,6 +252,7 @@ wire_config() {
     # Seed KitsuneHud & starter files if missing (supports AUR /usr installs too)
     if [ -n "$SHARE_DIR" ]; then
       [ -f "$CONF/osd/kitsune-hud/KitsuneHud.qml" ] || install -m 0644 "$SHARE_DIR/osd/kitsune-hud/KitsuneHud.qml" "$CONF/osd/kitsune-hud/KitsuneHud.qml"
+      [ -f "$CONF/osd/kitsune-hud/pill.mjs" ] || [ ! -f "$SHARE_DIR/osd/kitsune-hud/pill.mjs" ] || install -m 0644 "$SHARE_DIR/osd/kitsune-hud/pill.mjs" "$CONF/osd/kitsune-hud/pill.mjs"
       [ -f "$CONF/osd/kitsune-hud/voxtype-osd.toml" ] || install -m 0644 "$SHARE_DIR/osd/kitsune-hud/voxtype-osd.toml" "$CONF/osd/kitsune-hud/voxtype-osd.toml"
       [ -f "$CONF/postprocess.env" ] || install -m 0644 "$SHARE_DIR/config/postprocess.env.example" "$CONF/postprocess.env"
     fi
@@ -305,6 +319,7 @@ case "$cmd" in
   wire|wire-config) wire_config "$@" ;;
   unwire)      unwire_config "$@" ;;
   caps)        exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
+  mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
   recover)     recover "$@" ;;
   do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;
   build-wtype) exec "$LIBEXEC/shuush-build-wtype.sh" "$@" ;;

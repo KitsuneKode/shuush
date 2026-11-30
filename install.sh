@@ -65,6 +65,7 @@ chmod 0755 "$BIN_DIR/shuush-studio"
 
 # Install KitsuneHud Quickshell OSD style package
 install -m 0644 "$SRC/osd/kitsune-hud/KitsuneHud.qml" "$CONF_DIR/osd/kitsune-hud/KitsuneHud.qml"
+install -m 0644 "$SRC/osd/kitsune-hud/pill.mjs" "$CONF_DIR/osd/kitsune-hud/pill.mjs"
 install -m 0644 "$SRC/osd/kitsune-hud/voxtype-osd.toml" "$CONF_DIR/osd/kitsune-hud/voxtype-osd.toml"
 
 # Seed starter config files only if missing

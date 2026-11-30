@@ -221,13 +221,13 @@ def test_correction_writers_and_studio_undo(tmp_path, box, monkeypatch):
 
 @pytest.mark.skipif(shutil.which("qs") is None, reason="Quickshell not installed")
 @pytest.mark.parametrize("private,kind,take,check,label", [
-    (True, "private_not_inserted", "11", False, "Private · not inserted"),
+    (True, "private_not_inserted", "11", False, "Private · not typed"),
     (False, "delivered", "11", True, ""),
     (False, "delivered", "12", False, ""),
-    (False, "clipboard_only", "11", False, "Clipboard only"),
-    (False, "recovered", "11", False, "Target changed · saved in Studio"),
-    ("late", "failed", "11", False, "Delivery failed"),
-    (False, "cancelled", "11", False, "Cancelled"),
+    (False, "clipboard_only", "11", False, "Copied · paste it"),
+    (False, "recovered", "11", False, "Kept · the window changed"),
+    ("late", "failed", "11", False, "Couldn’t write that out"),
+    (False, "cancelled", "11", False, "Cancelled · nothing typed"),
 ])
 def test_hud_private_words_and_terminal_check(tmp_path, box, private, kind, take, check, label):
     rt = tmp_path / "rt/voxtype"
@@ -236,6 +236,7 @@ def test_hud_private_words_and_terminal_check(tmp_path, box, private, kind, take
         (rt / "sensitive_field").touch()
     _write_exec(tmp_path / "bin/shuush", '#!/bin/sh\necho \'{"caps":{"sensitive_field":true,"take_identity":true}}\'')
     (tmp_path / "KitsuneHud.qml").symlink_to(ROOT / "osd/kitsune-hud/KitsuneHud.qml")
+    (tmp_path / "pill.mjs").symlink_to(ROOT / "osd/kitsune-hud/pill.mjs")
     # Exercise the actual component (including zero-length marker reads and exit animation)
     # in an offscreen Qt process with a private runtime and no surface, input, or audio.
     (tmp_path / "shell.qml").write_text("""
@@ -260,7 +261,7 @@ ShellRoot {
                     outcome: Quickshell.env("RESULT_KIND")}));
                 hud.daemonState = "idle";
             } else {
-                console.log("RECEIPT=" + JSON.stringify([hud.confirmed, hud.terminalLabel]));
+                console.log("RECEIPT=" + JSON.stringify([hud.confirmed, hud.terminalLabel || hud.noteLine]));
                 Qt.quit();
             }
             phase++;

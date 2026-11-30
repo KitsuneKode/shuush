@@ -33,11 +33,20 @@
 //   status  never words: meter, state and clock; the host shows them elsewhere
 //   island  nothing here: the host (kuwai) shows the take in its island; only
 //           while that host is alive, else VOXTYPE_OSD_PILL or the ticker
+//
+// Every take is the pill's: dictation and the Do key's commands alike. A
+// command take (shuush's do.json says "listening") is drawn in the writing
+// colour with the words heard, then its result; a tap's result (Enter sent)
+// and a card that asks first are endings with no take behind them. What each
+// ending says, its colour and the mark the meter gathers into come from
+// pill.mjs. Cards and recoveries have buttons: while they show, the surface
+// takes the pointer over those buttons only.
 
 import QtQuick
 import Quickshell
 import Quickshell.Io
 import QtQuick.Effects
+import "pill.mjs" as P
 
 Item {
     id: root
@@ -108,6 +117,10 @@ Item {
         return /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
     }
     property bool hostStill: false
+    // The host's screen is being shared (no words, names or asks) and its
+    // high contrast setting (solid glass, stronger text).
+    property bool hostHide: false
+    property bool hostContrast: false
     property real glideK: 1069
     property real glideC: 57.5
     FileView {
@@ -121,6 +134,8 @@ Item {
             try { w = JSON.parse(text() || "{}") || {}; } catch (e) { w = {}; }
             root.hostSeen = true;
             root.hostStill = w.still === true;
+            root.hostHide = w.hide === true;
+            root.hostContrast = w.contrast === true;
             root.hostPalette = w.palette && typeof w.palette === "object" ? w.palette : ({});
             root._checkHost();
             const g = w.glide || {};
@@ -134,7 +149,7 @@ Item {
             });
         }
         onLoadFailed: {
-            root.hostSeen = false; root.hostStill = false; root.hostPalette = ({});
+            root.hostSeen = false; root.hostStill = false; root.hostHide = false; root.hostContrast = false; root.hostPalette = ({});
             root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; });
         }
     }
@@ -146,9 +161,10 @@ Item {
     property bool hostAlive: false
     readonly property bool islandHidden: pillStyle === "island"
     visible: !islandHidden
-    FileView { id: hostPidFile; path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-host.pid" : ""; blockLoading: true; printErrors: false }
+    FileView { id: hostPidFile; blockAllReads: true; path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-host.pid" : ""; blockLoading: true; printErrors: false }
     FileView {
         id: hostProc
+        blockAllReads: true
         blockLoading: true
         printErrors: false
         onLoaded: { const c = (text() || "").trim(); root.hostAlive = c === "qs" || c === "quickshell"; }
@@ -237,7 +253,8 @@ Item {
     // emptied: an empty write there is the end-of-session clear, which can
     // land before the idle state does (separate file watches), and taking
     // it folded the pill back to "Polishing" under the delivered check.
-    onLiveTextChanged: if (_isActive(vstate) && !finalShown && (liveText !== "" || vstate !== "transcribing")) shownText = liveText
+    // A command's words are its label, never a transcript: they're not typed.
+    onLiveTextChanged: if (_isActive(vstate) && !cmdTake && !finalShown && (liveText !== "" || vstate !== "transcribing")) shownText = liveText
 
     // ------------------------------------------------------------------
     // Cleaned text
@@ -287,7 +304,7 @@ Item {
             const at = Number(nl > 0 ? raw.substring(0, nl) : 0);
             const cleaned = nl > 0 ? root._cap(raw.substring(nl + 1)) : "";
             if (!(at >= Math.min(root.localStart, root.startedAt) - 100) || cleaned.length === 0) return;
-            if (!(root.polishing || root.lingering || root.active)) return;
+            if (!(root.polishing || root.exiting || root.active)) return;
             const heard = root.transcriptShown;
             const words = cleaned.split(" ");
             let changed = heard.length > 0 ? root._changedWords(heard.split(" "), words) : [];
@@ -310,7 +327,11 @@ Item {
     // the meter's place first. "Delivered" comes from the daemon's
     // output_done marker (written only on success), never from the idle
     // edge, which also ends cancelled, empty and failed sessions.
-    property bool lingering: false
+    property bool exiting: false
+    // OsdSurface keeps the surface up while this is true: a take's exit, an
+    // ending or a card with no take behind it, a key the daemon hasn't
+    // answered yet, a command waiting for its result.
+    readonly property bool lingering: exiting || note !== null || cmdWaiting || (_isActive(vstate) && !_isActive(daemonState))
     property bool confirmed: false
     property string takeId: ""
     property string terminalLabel: ""
@@ -349,6 +370,7 @@ Item {
 
     FileView {
         id: takeFile
+        blockAllReads: true
         path: root._runtimeDir + "/voxtype/take_id"
         blockLoading: true
         printErrors: false
@@ -366,9 +388,13 @@ Item {
     }
     FileView {
         id: outcomeFile
+        blockAllReads: true
         path: root._runtimeDir + "/voxtype/outcome.json"
         blockLoading: true
+        watchChanges: true
         printErrors: false
+        onFileChanged: reload()
+        onLoaded: root._settleQueue(text())
     }
 
     function terminalOutcome(record) {
@@ -405,9 +431,15 @@ Item {
     property bool privateTake: false
     // The daemon's own marker, or shuush-ime's (PP_IME=shuush), on any daemon.
     readonly property bool checkSensitive: capabilities !== null && (capabilities.sensitive_field !== false || capabilities.shuush_ime === true)
-    readonly property bool hideWords: capabilities === null || (checkSensitive && sensitiveField) || privateTake
+    // A private field (the daemon's marker, the take's own), or the host's
+    // screen being shared: no words, and a card names nothing.
+    readonly property bool privateNow: (checkSensitive && sensitiveField) || privateTake
+    readonly property bool privateShown: capabilities === null || privateNow
+    readonly property bool hidden: privateNow || hostHide
+    readonly property bool hideWords: capabilities === null || hidden
     FileView {
         id: sensitiveFile
+        blockAllReads: true
         path: root.checkSensitive ? root._runtimeDir + "/voxtype/sensitive_field" : ""
         blockLoading: true
         watchChanges: true
@@ -415,12 +447,13 @@ Item {
         onFileChanged: reload()
         onLoaded: {
             root.sensitiveField = true;
-            if (root.active || root.lingering) root.privateTake = true;
+            if (root.active || root.exiting) root.privateTake = true;
         }
         onLoadFailed: error => { root.sensitiveField = error !== FileViewError.FileNotFound; }
     }
     FileView {
         id: privateFile
+        blockAllReads: true
         path: root.capabilities && root.capabilities.take_identity && root.takeId ? root._runtimeDir + "/voxtype/takes/" + root.takeId + "/pp_private" : ""
         watchChanges: true
         blockLoading: true
@@ -727,25 +760,32 @@ Item {
         const newRecording = vstate === "transcribing" && (next === "recording" || next === "streaming");
         vstate = next;
         if (!_isActive(next)) {
+            pending = [];
             if (wasActive && islandHidden) {
                 _finishExit();
+            } else if (wasActive && cmdTake) {
+                // A command's words are matched once its key is up: the
+                // pill scans until shuush says what was done.
+                cmdWaiting = true;
+                resultWait.restart();
             } else if (wasActive) {
-                lingering = true;
+                exiting = true;
                 exitGrace.restart();
-            } else {
+            } else if (note === null) {
                 _finishExit();
             }
         } else if (!wasActive || newRecording) {
             if (wishStyle === "island") _checkHost();
-            takeFile.reload();
-            const id = takeFile.text().trim();
-            takeId = /^[0-9]+$/.test(id) ? id : "";
+            _adopt();
+            // A card still asking stays (it lives its whole time) and comes
+            // back when the take is over; any other ending gives way.
+            if (note && !(note.kind === "do-ask" && note.until > Date.now())) { note = null; noteHold.stop(); }
+            cmdWaiting = false;
+            resultWait.stop();
+            micVerdict = null;
+            _micAsked = false;
             sessionFile.reload();
             terminalLabel = "";
-            privateTake = false;
-            sensitiveFile.reload(); sensitiveFile.text();
-            if (checkSensitive && sensitiveField) privateTake = true;
-            if (takeId) { privateFile.reload(); privateFile.text(); }
             shownAccent = _accentFor(next);
             shownLabel = _labelFor(next);
             // Fresh session (possibly cutting a previous exit short): clear
@@ -757,7 +797,7 @@ Item {
             wasCancelled = false;
             cancelArmed = false;
             badge.gather = 0; badge.pop = 0; badge.draw = 0;
-            lingering = false;
+            exiting = false;
             liveText = "";
             shownText = "";
             wordsWait.stop();
@@ -788,7 +828,15 @@ Item {
     }
 
     function _finishExit() {
-        lingering = false;
+        exiting = false;
+        cmdWaiting = false;
+        resultWait.stop();
+        cmdTake = false;
+        const card = note && note.kind === "do-ask" && note.until > Date.now() + 300 ? note : null;
+        note = null;
+        noteHold.stop();
+        answered = false;
+        badge.gather = 0; badge.pop = 0; badge.draw = 0;
         confirmed = false;
         deliveredRaw = false;
         wasCancelled = false;
@@ -803,6 +851,8 @@ Item {
         _changedAt = 0;
         level = 0;
         _tickPrev = ""; tickOldText = ""; tickFreshText = "";
+        // A card that a take covered is still asking: it comes back.
+        if (card) _showNote(card);
     }
     // The ticker waits a moment for the host to say where the window is, so
     // it opens there instead of opening on the screen and jumping.
@@ -819,14 +869,20 @@ Item {
         interval: 80
         onTriggered: {
             outcomeFile.reload();
-            let kind = "";
-            try { kind = root.terminalOutcome(JSON.parse(outcomeFile.text())); } catch (e) {}
+            let rec = null, raw = "";
+            try { rec = JSON.parse(outcomeFile.text()); raw = root.terminalOutcome(rec); } catch (e) {}
+            // An older daemon's "ok" may have been a clipboard fallback: no check for it.
+            const kind = raw === "output_complete" ? "" : P.outcome(raw);
             const delivered = kind === "delivered";
             root.deliveredRaw = delivered && root.ppVia === "passthrough" && root.cleanupTake === root.takeId;
             root.wasCancelled = kind === "cancelled";
-            const labels = {output_complete: "Output complete", clipboard_only: "Clipboard only", recovered: "Target changed · saved in Studio",
-                cancelled: "Cancelled", failed: "Delivery failed", private_not_inserted: "Private · not inserted"};
-            root.terminalLabel = labels[kind] || "";
+            // Everything but typed and cancelled is an ending of its own: a
+            // mark, the words for it, and what to do (bring it back, Sound).
+            if (kind && !delivered && !root.wasCancelled) {
+                root._showNote({ kind: kind, at: Number(rec.at_ms) || Date.now(), take: String(rec.take_id || ""), limit: rec.limit_reached === true });
+                return;
+            }
+            root.terminalLabel = raw === "output_complete" ? "Output complete" : root.wasCancelled ? P.line("cancelled") : "";
             if (root.terminalLabel) root.shownText = "";
             root.cancelArmed = false;
             root.confirmed = delivered;
@@ -847,7 +903,7 @@ Item {
     // Reduced motion: fade only.
     SequentialAnimation {
         id: exitSeq
-        PauseAnimation { duration: root.deliveredRaw || root.terminalLabel ? root.rawHoldMs : root.confirmed ? root.confirmHoldMs : 0 }
+        PauseAnimation { duration: root.note !== null ? 0 : root.deliveredRaw || root.terminalLabel ? root.rawHoldMs : root.confirmed ? root.confirmHoldMs : 0 }
         ScriptAction { script: card.settled = false }
         ParallelAnimation {
             NumberAnimation { target: card; property: "morph"; to: root.reducedMotion ? 1.0 : 0.0; duration: root.reducedMotion ? 0 : 240; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeInOut }
@@ -859,10 +915,279 @@ Item {
         ScriptAction { script: root._finishExit() }
     }
     onConfirmedChanged: if (confirmed) badge.play()
+    onMarkNowChanged: if (markNow !== "" && !confirmed) badge.play()
     // The OSD process is often spawned with daemonState already "recording",
     // so the change handler alone would miss the first session's edge.
     Component.onCompleted: _applyState(daemonState)
-    onDaemonStateChanged: _applyState(daemonState)
+    onDaemonStateChanged: {
+        // The daemon answering a key the pill already showed: the take is
+        // the daemon's now; read what the guess had to leave stale.
+        if (guessed && _isActive(daemonState)) {
+            guessed = false;
+            pressEnd.stop();
+            if (_isActive(vstate)) { _adopt(); sessionFile.reload(); targetWindowFile.reload(); }
+        }
+        _applyState(daemonState);
+    }
+
+    // ------------------------------------------------------------------
+    // Commands, endings, cards, a key just pressed
+    // The Do key's hold is a command take: the daemon's usual states, its
+    // words matched at release instead of typed. shuush says how it goes in
+    // do.json: "listening" (written before the daemon starts, with the take's
+    // id), "hearing" once the key is up, then the result. The take is drawn in
+    // the command colour with the words heard; after it the meter scans until
+    // the result lands, and the result is an ending.
+    //
+    // An ending (`note`) is anything the pill says once a take is over, and
+    // what a tap or a card says with no take at all. It holds the surface up
+    // by itself, grows out of the dot if nothing was showing, and otherwise
+    // the pill morphs into it: one object, a new state. A card lives its whole
+    // time: a take that starts over it covers it, and it comes back after.
+    property bool cmdTake: false
+    property var doing: null
+    property bool cmdWaiting: false
+    property var note: null
+    property double _lastDoAt: 0
+    property string noteApp: ""
+    readonly property color cmdColor: _pal("writing", "#A9A4FF")
+    readonly property color badColor: _pal("bad", _color("error", "#F2594D"))
+    function _tone(t) {
+        return t === "done" ? checkColor : t === "warn" ? warnColor : t === "bad" ? badColor
+             : t === "writing" ? cmdColor : t === "listening" ? _pal("listening", listenAccent) : fg;
+    }
+    // Until its result lands, a command keeps its own words ("One moment").
+    readonly property bool commanding: cmdTake && (active || cmdWaiting)
+    readonly property string cmdLine: commanding ? P.line(listening ? "do-listening" : "do-working", { heard: hideWords ? "" : liveText }) : ""
+    // While a command listens over an agent, the approval "allow" would answer.
+    readonly property string cmdAsk: commanding && doing && doing.ask && !hidden ? doing.ask : ""
+    readonly property bool noteOn: note !== null && !active
+    readonly property var seen: noteOn ? (hidden ? P.redact(note) : note) : null
+    readonly property string noteKind: seen ? seen.kind : ""
+    readonly property var micSaid: P.mic(micVerdict)
+    readonly property string noteLine: !seen ? ""
+        : noteKind === "silent" && micSaid ? micSaid.line
+        : P.line(noteKind, { app: noteApp, onTarget: onTarget, limit: seen.limit, say: seen.say, options: seen.options })
+    readonly property string noteWords: !seen ? "" : noteKind === "silent" && micSaid ? micSaid.detail : P.words(noteKind, seen)
+    readonly property color noteColor: _tone(seen ? P.tone(noteKind) : "")
+    readonly property bool noteWarns: seen !== null && (P.tone(noteKind) === "warn" || P.tone(noteKind) === "bad")
+    readonly property string markNow: seen ? P.mark(noteKind) : ""
+    // Bars lie flat for an ending with no mark; they gather into one that has.
+    readonly property bool flat: wasCancelled || (noteOn && markNow === "")
+    readonly property bool marked: confirmed || (noteOn && markNow !== "")
+    // The microphone isn't reaching the take: said while it listens, with Sound.
+    readonly property bool micWarn: listening && micDead && micSaid !== null
+    readonly property var buttons: micWarn || (noteKind === "silent" && micSaid) ? [{ id: "sound", label: "Open Sound", primary: true }]
+        : seen ? P.buttons(noteKind, seen) : []
+    readonly property string buttonHint: seen ? P.hint(noteKind, seen) : ""
+    property bool answered: false
+    readonly property string bodyWords: noteOn ? noteWords : cmdAsk
+    readonly property bool bodyOn: !hasText && !tickerOn && (bodyWords !== "" || buttons.length > 0)
+
+    FileView {
+        path: root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/do.json" : ""
+        watchChanges: true
+        blockLoading: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root._settleDo(text())
+    }
+    function _short(name) { return name.length > 24 ? name.substring(0, 23) + "…" : name; }
+    function _settleDo(raw) {
+        let rec = null;
+        try { rec = JSON.parse(raw || "null"); } catch (e) { rec = null; }
+        const now = Date.now();
+        const l = P.doLive(rec, now);
+        if (l) {
+            if (l.at < _lastDoAt) return;
+            _lastDoAt = l.at;
+            doing = l;
+            doLiveEnd.interval = P.LIVE_MS[l.state];
+            doLiveEnd.restart();
+            if (l.cls) destClass = _short(_appName(l.cls));
+            // "listening" lands before the daemon's state: the take that
+            // starts next is this one. Arriving late, it names the take on screen.
+            if (l.state === "listening" && _isActive(vstate) && (takeId ? l.take === takeId : now - l.at < 3000)) cmdTake = true;
+            return;
+        }
+        const e = P.doEnding(rec, now);
+        if (!e || e.at <= _lastDoAt) return;
+        _lastDoAt = e.at;
+        doing = null;
+        doLiveEnd.stop();
+        answered = false;
+        _showNote(e);
+    }
+    Timer { id: doLiveEnd; onTriggered: root.doing = null }
+    Timer { id: resultWait; interval: P.RESULT_WAIT_MS; onTriggered: { root.cmdWaiting = false; exitSeq.start(); } }
+    Timer { id: noteHold; onTriggered: root._leave() }
+    function _showNote(e) {
+        if (!e || islandHidden) return;
+        const showing = card.opacity > 0.01 && card.morph > 0.5 && !exitSeq.running;
+        exitGrace.stop();
+        exitSeq.stop();
+        resultWait.stop();
+        cmdWaiting = false;
+        exiting = false;
+        confirmed = false;
+        deliveredRaw = false;
+        wasCancelled = false;
+        terminalLabel = "";
+        cancelArmed = false;
+        shownText = "";
+        wordsOk = false;
+        noteApp = e.cls ? _short(_appName(e.cls)) : destClass;
+        note = e;
+        if (e.kind === "silent") _askMic();
+        noteHold.interval = e.kind === "do-ask" && e.until > 0 ? Math.max(1000, e.until - Date.now()) : (P.HOLD_MS[e.kind] || 2000);
+        noteHold.restart();
+        if (active) return;
+        if (!showing) { card.dropOffset = 0; entrance.restart(); }
+    }
+    function _leave() {
+        if (active) { note = null; return; }
+        exitSeq.start();
+    }
+
+    // Takes started and not ended yet: with queued takes on, one is written
+    // while the next is heard ("+1").
+    property var pending: []
+    readonly property int queued: active && !cmdTake ? P.queued(pending, takeId) : 0
+    function _settleQueue(raw) {
+        let rec = null;
+        try { rec = JSON.parse(raw || "null"); } catch (e) { rec = null; }
+        const id = rec && rec.take_id ? String(rec.take_id) : "";
+        if (id && pending.indexOf(id) >= 0) pending = pending.filter(x => x !== id);
+    }
+    function _adopt() {
+        takeFile.reload();
+        const id = takeFile.text().trim();
+        takeId = /^[0-9]+$/.test(id) ? id : "";
+        privateTake = false;
+        sensitiveFile.reload(); sensitiveFile.text();
+        if (checkSensitive && sensitiveField) privateTake = true;
+        if (takeId) { privateFile.reload(); privateFile.text(); }
+        cmdTake = !!doing && doing.state === "listening" && (takeId ? doing.take === takeId : Date.now() - doing.at < 3000);
+        if (takeId && !cmdTake && _isActive(daemonState) && pending.indexOf(takeId) < 0) pending = pending.concat([takeId]);
+    }
+
+    // The key, before the daemon: kuwai's binds write "<kind> <n>" to
+    // $XDG_RUNTIME_DIR/kuwai/vox-press before any helper starts, so the pill
+    // answers F9 in a frame and adopts the take when the daemon says so. A
+    // guess the daemon never confirms lapses (PRESS_MS) into what it says.
+    property double pressAt: 0
+    property bool guessed: false
+    FileView {
+        path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/vox-press" : ""
+        watchChanges: true
+        blockLoading: true
+        blockAllReads: true
+        printErrors: false
+        onFileChanged: { reload(); root._pressed(P.press(text())); }
+    }
+    Timer { id: pressEnd; interval: P.PRESS_MS; onTriggered: { root.guessed = false; root._applyState(root._isActive(root.daemonState) ? root.daemonState : "idle"); } }
+    function _pressed(kind) {
+        if (!kind || islandHidden) return;
+        const now = Date.now();
+        const g = P.guess(kind, vstate, now - pressAt);
+        if ((kind === "hold" || kind === "toggle" || kind === "command") && g === "recording") pressAt = now;
+        if (g === "") return;
+        guessed = true;
+        pressEnd.restart();
+        if (g === "idle") {
+            if (commanding) return;
+            vstate = "idle";
+            exiting = true;
+            wasCancelled = true;
+            terminalLabel = P.line("cancelled");
+            shownText = "";
+            cancelArmed = false;
+            exitSeq.restart();
+            return;
+        }
+        _applyState(g);
+    }
+
+    // The daemon gone mid-take (a crash, a restart) leaves its state file
+    // saying "recording": the pill would listen forever. Its pid is checked
+    // every 10 s while a take runs, by reading /proc (no process started).
+    FileView { id: daemonPid; blockAllReads: true; path: root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/pid" : ""; blockLoading: true; printErrors: false }
+    FileView { id: daemonComm; blockLoading: true; blockAllReads: true; printErrors: false; onLoadFailed: root._daemonGone() }
+    Timer { interval: 10000; repeat: true; running: root.active && !root.guessed; onTriggered: root._checkDaemon() }
+    function _checkDaemon() {
+        daemonPid.reload();
+        const pid = (daemonPid.text() || "").trim();
+        if (!/^[0-9]+$/.test(pid)) return;
+        const at = "/proc/" + pid + "/comm";
+        if (daemonComm.path !== at) daemonComm.path = at;
+        else daemonComm.reload();
+        daemonComm.text();
+    }
+    function _daemonGone() {
+        if (!active) return;
+        vstate = "idle";
+        cmdTake = false;
+        _showNote({ kind: "stopped", at: Date.now(), take: takeId });
+    }
+
+    // Mic health: a take that hears nothing (no signal 2.5 s in, or a silent
+    // ending) asks shuush once why, in plain words, and offers Sound. A
+    // virtual input with nothing feeding it (an effects chain whose
+    // microphone was renamed) is the case that looked like a broken pill.
+    property var micVerdict: null
+    property bool _micAsked: false
+    Process {
+        id: micProbe
+        command: ["sh", "-c", "exec shuush mic --json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { root.micVerdict = JSON.parse(text); } catch (e) { root.micVerdict = null; }
+            }
+        }
+    }
+    function _askMic() { if (_micAsked || micProbe.running) return; _micAsked = true; micProbe.running = true; }
+    onMicDeadChanged: if (micDead && listening) _askMic()
+    // The host opens its own Sound panel (it watches this file); without one, shuush picks a mixer.
+    FileView { id: hostAsk; path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-pill-ask" : ""; printErrors: false }
+    function _run(args) { Quickshell.execDetached(args); }
+    function _press(b) {
+        if (!b || answered) return;
+        if (b.id === "sound") {
+            if (hostAlive) hostAsk.setText(JSON.stringify({ open: "sound", at: Date.now() }) + "\n");
+            else _run(["sh", "-c", "exec shuush mic --open"]);
+            return;
+        }
+        if (b.id === "bring") {
+            _run(["sh", "-c", "if command -v shuush >/dev/null 2>&1; then exec shuush recover; fi; exec voxtype record recover"]);
+            noteHold.stop();
+            _leave();
+            return;
+        }
+        const args = b.id === "leave" ? P.leave(note) : P.answer(note, b.n);
+        if (!args.length) return;
+        answered = true;
+        _run(["sh", "-c", 'command -v shuush >/dev/null 2>&1 && exec shuush do "$@"', "sh"].concat(args));
+    }
+
+    // Buttons take the pointer: while they show, the surface's input region
+    // is their row and nothing else (it is click-through everywhere else).
+    readonly property bool wantsPointer: bodyOn && buttons.length > 0 && card.opacity > 0.5 && visible
+    property var _maskWas: null
+    Region {
+        id: buttonsHit
+        x: Math.round(card.x + inner.x + body.x + buttonRow.x)
+        y: Math.round(card.y + inner.y + body.y + buttonRow.y)
+        width: Math.ceil(buttonRow.childrenRect.width)
+        height: Math.ceil(buttonRow.childrenRect.height)
+    }
+    onWantsPointerChanged: _syncPointer()
+    function _syncPointer() {
+        const w = root.QsWindow.window;
+        if (!w || !("mask" in w)) return;
+        if (wantsPointer && _maskWas === null) { _maskWas = w.mask; w.mask = buttonsHit; }
+        else if (!wantsPointer && _maskWas !== null) { w.mask = _maskWas; _maskWas = null; }
+    }
+    Component.onDestruction: { const w = root.QsWindow.window; if (w && _maskWas !== null) w.mask = _maskWas; }
 
     // ------------------------------------------------------------------
     // Level meter — modelled on ElevenLabs' BarVisualizer
@@ -915,10 +1240,11 @@ Item {
     readonly property bool tooQuiet: calmMeter && listening && feeding && !micDead && !speaking
         && liveText === "" && elapsed >= 3
     readonly property bool feeding: audio !== null && audio.running
-    // `lingering`: the exit keeps the scan; without it the idle edge read
-    // as "speaking" for a frame and the bars flared to full height.
+    // `exiting`: the exit keeps the scan; without it the idle edge read
+    // as "speaking" for a frame and the bars flared to full height. A
+    // command being matched after its key came up scans too.
     readonly property string meterMode:
-        (polishing || lingering) ? "thinking"
+        (polishing || exiting || cmdWaiting) ? "thinking"
       : !feeding  ? "connecting"
       : speaking  ? "speaking"
       :             "listening"
@@ -987,12 +1313,12 @@ Item {
                 : root.meterMode === "thinking"   ? 90
                 :                                   500
         repeat: true
-        running: (root.active || root.lingering) && !root.islandHidden && !root.reducedMotion && root.meterMode !== "speaking"
+        running: (root.active || root.lingering) && !root.islandHidden && !root.reducedMotion && root.meterMode !== "speaking" && !root.flat
         onTriggered: root.tick++
     }
 
     function _highlighted(i) {
-        if (wasCancelled) return false;
+        if (flat) return false;
         const n = barCount;
         switch (meterMode) {
         case "speaking":
@@ -1014,7 +1340,7 @@ Item {
 
     function _barHeight(i) {
         const maxH = 16 * ts, minH = 3;
-        if (wasCancelled) return minH;
+        if (flat) return minH;
         if (calmMeter && (meterMode === "speaking" || meterMode === "listening")) {
             const b = bars.length === barCount ? bars[i] : 0;
             return Math.max(minH, Math.min(maxH, minH + b * (maxH - minH)));
@@ -1070,6 +1396,7 @@ Item {
     property color shownAccent: accent
     onAccentChanged: if (_isActive(vstate)) shownAccent = accent
     function _accentFor(s) {
+        if (cmdTake) return cmdColor;
         return s === "transcribing" ? _pal("writing", _color("transcribing", "#F2CC4D"))
              : s === "streaming"    ? _pal("listening", listenAccent !== "" ? listenAccent : _color("streaming", "#66C7FF"))
              :                        _pal("listening", _color("recording", "#F2594D"));
@@ -1190,7 +1517,7 @@ Item {
         // Held for as long as a transcript is on screen, not just while the
         // clock shows: releasing it at stop widened the wrap area, so words
         // jumped back up a line the moment recording ended.
-        readonly property real trailW: (clock.wanted || root.hasText || root.tickerOn) ? clock.width + root.gap + 4 : 0
+        readonly property real trailW: (clock.wanted || root.hasText || root.tickerOn) ? clock.width + root.gap + 4 + (queueTag.visible ? queueTag.width + 6 : 0) : 0
         readonly property real textMaxW: root.maxCardWidth - 2 * root.padX - meterW - root.gap - trailW
 
         // Targets come from the text's final layout; the ease-out animates the
@@ -1239,9 +1566,17 @@ Item {
         property real peakTickW: 0
         onTickWChanged: if (root.tickerOn && tickW > peakTickW) peakTickW = tickW
         readonly property real fullW: Math.min(root.maxCardWidth,
-                        chrome + (root.hasText ? holdTextW : root.tickerOn ? Math.max(tickW, peakTickW) : status.implicitWidth))
-        readonly property real fullH: root.pillStyle === "ticker" && !root.hasText ? tickH
+                        chrome + (root.hasText ? holdTextW : root.tickerOn ? Math.max(tickW, peakTickW)
+                                : Math.max(status.implicitWidth, root.bodyOn ? body.naturalW : 0)))
+        // One line of the pill: what an ending's words and buttons sit under.
+        readonly property real rowH: root.pillStyle === "ticker" && !root.hasText ? tickH
+                                   : Math.max(Math.round(34 * root.ts), status.implicitHeight + 18)
+        readonly property real bodyH: root.bodyOn ? body.implicitHeight - Math.round(4 * root.ts) + Math.round(7 * root.ts) : 0
+        readonly property real fullH: root.bodyOn ? rowH + bodyH
+                                    : root.pillStyle === "ticker" && !root.hasText ? tickH
                                     : Math.max(Math.round(34 * root.ts), (root.hasText ? viewH : status.implicitHeight) + 18)
+        // The first line stays where it was while the body opens under it.
+        readonly property real lift: root.bodyOn ? Math.max(0, (inner.height - rowH) / 2) : 0
         // The ticker is one line and its padding at any text size, so at 2x it
         // still fits under a window without reaching its last row.
         FontMetrics { id: tickLine; font: transcript.font }
@@ -1265,7 +1600,7 @@ Item {
 
         // Glass: a dark tint over the compositor's blur. 0.58 stays above
         // the blur rule's ignore_alpha (0.5), so the whole pill is blurred.
-        color: Qt.alpha(root._color("background", "#111114"), root.reducedTransparency ? 0.95 : 0.58)
+        color: Qt.alpha(root._color("background", "#111114"), root.reducedTransparency || root.hostContrast ? 0.95 : 0.58)
         border.width: 1
         // Briefly tinted by the delivered badge (flash 0..1), else a hairline.
         property real flash: 0
@@ -1323,7 +1658,7 @@ Item {
             radius: Math.max(0, card.radius - 1)
             color: "transparent"
             border.width: 1
-            border.color: Qt.alpha("#ffffff", 0.07)
+            border.color: Qt.alpha("#ffffff", root.hostContrast ? 0.16 : 0.07)
         }
 
         // Everything inside the pill fades with the open/close morph. While
@@ -1345,30 +1680,31 @@ Item {
             anchors.left: parent.left
             anchors.leftMargin: root.padX
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: -card.lift
             spacing: 2.5
-            // Delivered: the bars converge into the badge (see badge.gather),
-            // fading only as they arrive at the centre.
-            opacity: root.confirmed ? Math.max(0, Math.min(1, (1 - badge.gather) / 0.35)) : 1.0
+            // An ending with a mark: the bars converge into the badge (see
+            // badge.gather), fading only as they arrive at the centre.
+            opacity: root.marked ? Math.max(0, Math.min(1, (1 - badge.gather) / 0.35)) : 1.0
 
             Repeater {
                 model: root.barCount
                 delegate: Rectangle {
                     required property int index
                     width: 3
-                    height: root.confirmed ? root._barHeight(index) + (3 - root._barHeight(index)) * badge.gather
-                                           : root._barHeight(index)
+                    height: root.marked ? root._barHeight(index) + (3 - root._barHeight(index)) * badge.gather
+                                        : root._barHeight(index)
                     // Slide toward the centre bar (one bar pitch = 3 + 2.5).
-                    transform: Translate { x: root.confirmed ? (root.centerBar - index) * 5.5 * badge.gather : 0 }
+                    transform: Translate { x: root.marked ? (root.centerBar - index) * 5.5 * badge.gather : 0 }
                     radius: 1.5
                     anchors.verticalCenter: parent.verticalCenter
                     // Unlit bars are neutral, so "speaking" (all lit) reads
                     // clearly against the single blinking bar of "listening".
                     // The 160ms colour fade gives the thinking scan a short tail.
-                    color: root.confirmed ? badge.tone
+                    color: root.marked ? badge.tone
                          : root._highlighted(index) ? root.shownAccent : Qt.alpha(root.fg, 0.22)
                     opacity: calmLine.on ? 0 : 1
                     Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
-                    Behavior on height { enabled: !root.confirmed && !(root.calmMeter && root.listening); NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
+                    Behavior on height { enabled: !root.marked && !(root.calmMeter && root.listening); NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
                     Behavior on color  { ColorAnimation  { duration: 160; easing.type: Easing.InOutQuad } }
                 }
             }
@@ -1383,7 +1719,7 @@ Item {
             radius: height / 2
             blur: 10
             color: root.shownAccent
-            opacity: root.calmMeter && root.meterMode === "speaking" && !root.confirmed ? Math.min(0.55, 0.6 * root.glow) : 0
+            opacity: root.calmMeter && root.meterMode === "speaking" && !root.marked ? Math.min(0.55, 0.6 * root.glow) : 0
             visible: opacity > 0.01
         }
         // Between words (calm meter) the bars lie down into one line that
@@ -1430,23 +1766,34 @@ Item {
         //  - The pill's edge takes the same tone for a moment.
         // No halo ring: at this frequency it was decoration.
         // Amber instead of green when the text went in uncleaned.
+        // Every other ending with a mark plays the same way in its own tone
+        // and mark (pill.mjs: send, back, lock, question, bang). One ending
+        // following another while the badge is up only redraws the mark,
+        // in the new tone: the bars don't come back to gather again.
         // Reduced motion: disc and tick appear in place, no scale or draw.
         Item {
             id: badge
-            width: 18
-            height: 18
+            // Grows with the text (2x text, a 36 px badge): the mark is read with the words.
+            width: Math.round(18 * root.ts)
+            height: width
             anchors.centerIn: meter
-            visible: root.confirmed
-            readonly property color tone: root.deliveredRaw ? root.warnColor : root.checkColor
+            visible: root.marked
+            readonly property color tone: root.confirmed ? (root.deliveredRaw ? root.warnColor : root.checkColor) : root.noteColor
+            readonly property string shape: root.confirmed ? "check" : root.markNow
+            onShapeChanged: check.requestPaint()
+            onToneChanged: check.requestPaint()
             property real gather: 0
             property real pop: 0
             property real draw: 0
             function play() {
                 badgeIn.stop();
+                redraw.stop();
                 if (root.reducedMotion) { gather = 1; pop = 1; draw = 1; return; }
+                if (gather >= 1 && pop >= 1) { draw = 0; redraw.start(); return; }
                 gather = 0; pop = 0; draw = 0;
                 badgeIn.start();
             }
+            NumberAnimation { id: redraw; target: badge; property: "draw"; to: 1; duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeInOut }
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width; height: width; radius: width / 2
@@ -1460,27 +1807,44 @@ Item {
                 property real progress: badge.draw
                 visible: progress > 0
                 onProgressChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                // Each mark is strokes in the 18 px badge, drawn in order by
+                // arc length; a dot is a stroke a fraction of a pixel long.
+                // check: short leg down-right, corner, long leg up-right.
+                readonly property var strokes: ({
+                    check: [[[5.3, 9.3], [8.0, 12.0], [13.0, 6.3]]],
+                    bang: [[[9, 4.6], [9, 10.3]], [[9, 13.2], [9, 13.35]]],
+                    question: [[[6.4, 7.0], [6.9, 5.5], [8.0, 4.7], [9.5, 4.6], [10.9, 5.3], [11.5, 6.6], [11.1, 8.0], [9.9, 8.9], [9.1, 9.9], [9.0, 10.7]], [[9, 13.2], [9, 13.35]]],
+                    send: [[[12.8, 5.0], [12.8, 10.6], [5.4, 10.6]], [[7.8, 8.2], [5.4, 10.6], [7.8, 13.0]]],
+                    back: [[[12.6, 13.0], [12.6, 9.6], [12.0, 8.0], [10.6, 7.0], [9.0, 6.8], [5.6, 6.8]], [[7.8, 4.6], [5.6, 6.8], [7.8, 9.0]]],
+                    lock: [[[6.0, 9.0], [12.0, 9.0], [12.0, 13.6], [6.0, 13.6], [6.0, 9.0]], [[7.3, 9.0], [7.3, 7.2], [7.8, 5.9], [9.0, 5.3], [10.2, 5.9], [10.7, 7.2], [10.7, 9.0]]]
+                })
                 onPaint: {
                     const ctx = getContext("2d");
                     ctx.reset();
-                    // short leg down-right, corner, long leg up-right
-                    const pts = [[5.3, 9.3], [8.0, 12.0], [13.0, 6.3]];
-                    const seg = [Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]),
-                                 Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1])];
-                    let left = (seg[0] + seg[1]) * progress;
+                    ctx.scale(width / 18, height / 18);
+                    const lines = strokes[badge.shape] || strokes.check;
+                    const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+                    let total = 0;
+                    for (const pts of lines) for (let i = 0; i + 1 < pts.length; i++) total += len(pts[i], pts[i + 1]);
+                    let left = total * progress;
                     ctx.lineWidth = 2.0;
                     ctx.lineCap = "round";
                     ctx.lineJoin = "round";
                     ctx.strokeStyle = badge.tone;
-                    ctx.beginPath();
-                    ctx.moveTo(pts[0][0], pts[0][1]);
-                    for (let i = 0; i < 2 && left > 0; i++) {
-                        const t = Math.min(1, left / seg[i]);
-                        ctx.lineTo(pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t,
-                                   pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t);
-                        left -= seg[i];
+                    for (const pts of lines) {
+                        if (left <= 0) break;
+                        ctx.beginPath();
+                        ctx.moveTo(pts[0][0], pts[0][1]);
+                        for (let i = 0; i + 1 < pts.length && left > 0; i++) {
+                            const seg = len(pts[i], pts[i + 1]);
+                            const t = Math.min(1, left / seg);
+                            ctx.lineTo(pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t,
+                                       pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t);
+                            left -= seg;
+                        }
+                        ctx.stroke();
                     }
-                    ctx.stroke();
                 }
             }
             ParallelAnimation {
@@ -1507,7 +1871,7 @@ Item {
             anchors.left: meter.right
             anchors.leftMargin: root.gap
             anchors.verticalCenter: parent.verticalCenter
-            anchors.verticalCenterOffset: root.hasText ? 0 : root._onBaseline(status)
+            anchors.verticalCenterOffset: root.hasText ? 0 : root._onBaseline(status) - card.lift
             // A viewport onto the transcript, sized from the card's animated
             // geometry. Clipping here works because it happens inside the
             // card's layer, before the shadow effect composites it.
@@ -1531,14 +1895,21 @@ Item {
                 Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
                 // A muted mic or wrong source sends pure digital silence; say
                 // so instead of "Listening" to nothing for the whole take.
-                readonly property bool warn: (root.micDead && root.listening) || root.deliveredRaw || (root.tooQuiet && !root.wasCancelled && !root.cancelArmed)
-                text: root.terminalLabel ? root.terminalLabel
-                    : root.hideWords ? "Private"
+                readonly property bool warn: root.noteOn ? root.noteWarns
+                    : (root.micDead && root.listening) || root.deliveredRaw || (root.tooQuiet && !root.wasCancelled && !root.cancelArmed)
+                // A long question or name ends in "…" inside the pill.
+                width: Math.min(implicitWidth, Math.max(0, card.textMaxW))
+                elide: Text.ElideRight
+                text: root.noteOn ? root.noteLine
+                    : root.terminalLabel ? root.terminalLabel
                     : root.cancelArmed ? "Esc again to cancel"
-                    : root.deliveredRaw ? "Cleanup failed · typed as heard"
+                    : root.micWarn ? root.micSaid.line
                     : root.micDead && root.listening ? "No mic input"
+                    : root.commanding ? root.cmdLine
+                    : root.privateShown ? "Private"
+                    : root.deliveredRaw ? P.line("raw")
                     : root.tooQuiet ? "Too quiet · speak up"
-                    : root.confirmed && root.calmMeter ? (root.destClass.length > 0 && !root.onTarget ? "Typed  ·  " + root.destClass : "Typed")
+                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget })
                     : root.shownLabel
                 textFormat: Text.PlainText
                 font.family: root.uiFont
@@ -1547,9 +1918,11 @@ Item {
                 font.variableAxes: root.fontAxes(13 * root.ts, 510)
                 font.letterSpacing: root.track13
                 renderType: Text.NativeRendering
-                color: warn ? root.warnColor : root.fg
+                color: !warn ? root.fg : root.noteOn ? root.noteColor : root.warnColor
                 // The hint shows over a transcript too (it hides for 600ms).
-                opacity: root.cancelArmed ? 0.78 : root.hasText || root.tickerOn ? 0 : (root.wasCancelled ? 0.55 : 0.78)
+                // An ending that only reports (nothing heard) reads quieter.
+                opacity: root.cancelArmed ? 0.78 : root.hasText || root.tickerOn ? 0
+                       : root.wasCancelled ? 0.55 : root.noteOn && root.flat && !warn ? 0.62 : root.hostContrast ? 1 : 0.78
             }
 
             Item {
@@ -1784,6 +2157,105 @@ Item {
             }
         }
 
+        // -- an ending's words and buttons --------------------------------
+        // Under the first line, aligned with its text: at most one line of
+        // words (what was heard, the hints, what a card is about) and the
+        // buttons a card or a recovery offers, with how else to answer. The
+        // pill grows to hold them (one height morph) and the first line stays
+        // where it was. Buttons are 26 px pills: 13 px radius under the card's
+        // 5 px bottom padding is its 18 px corner, concentric. Press: 0.97.
+        Column {
+            id: body
+            readonly property real naturalW: Math.max(bodyWords.visible ? Math.ceil(bodyWords.implicitWidth) : 0,
+                                                      buttonRow.visible ? Math.ceil(buttonRow.childrenRect.width) : 0)
+            x: root.padX + card.meterW + root.gap
+            y: card.rowH - Math.round(4 * root.ts)
+            width: Math.max(0, inner.width - x - root.padX)
+            spacing: Math.round(6 * root.ts)
+            visible: opacity > 0
+            opacity: root.bodyOn ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
+            Text {
+                id: bodyWords
+                visible: text !== ""
+                text: root.bodyWords
+                width: Math.min(implicitWidth, Math.max(0, card.textMaxW))
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                textFormat: Text.PlainText
+                font.family: root.uiFont
+                font.pixelSize: Math.round(13 * root.ts)
+                font.variableAxes: root.fontAxes(13 * root.ts, 400)
+                font.letterSpacing: root.track13
+                renderType: Text.NativeRendering
+                color: root.fg
+                opacity: root.hostContrast ? 0.86 : 0.62
+            }
+            Flow {
+                id: buttonRow
+                visible: root.buttons.length > 0
+                width: Math.max(0, card.textMaxW)
+                spacing: Math.round(6 * root.ts)
+                Repeater {
+                    model: root.buttons
+                    delegate: Rectangle {
+                        id: btn
+                        required property var modelData
+                        readonly property bool primary: modelData.primary === true
+                        readonly property color tint: root.micWarn ? root.warnColor : root.noteColor
+                        width: Math.min(Math.ceil(btnLabel.implicitWidth) + 2 * Math.round(11 * root.ts), Math.round(220 * root.ts))
+                        height: Math.round(26 * root.ts)
+                        radius: height / 2
+                        color: primary ? Qt.alpha(tint, hit.containsMouse ? 0.36 : 0.26) : Qt.alpha("#ffffff", hit.containsMouse ? 0.16 : 0.09)
+                        Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
+                        border.width: 1
+                        border.color: Qt.alpha("#ffffff", root.hostContrast ? 0.24 : primary ? 0.12 : 0.08)
+                        opacity: root.answered ? 0.45 : 1
+                        scale: hit.pressed && !root.reducedMotion ? 0.97 : 1
+                        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData.label
+                        Accessible.onPressAction: root._press(modelData)
+                        Text {
+                            id: btnLabel
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 2 * Math.round(11 * root.ts))
+                            elide: Text.ElideRight
+                            text: btn.modelData.label
+                            textFormat: Text.PlainText
+                            font.family: root.uiFont
+                            font.pixelSize: Math.round(13 * root.ts)
+                            font.weight: Font.Medium
+                            font.variableAxes: root.fontAxes(13 * root.ts, 510)
+                            font.letterSpacing: root.track13
+                            renderType: Text.NativeRendering
+                            color: root.fg
+                        }
+                        MouseArea {
+                            id: hit
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: root.answered ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            onClicked: root._press(btn.modelData)
+                        }
+                    }
+                }
+                Text {
+                    visible: text !== ""
+                    text: root.buttonHint
+                    height: Math.round(26 * root.ts)
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    font.family: root.uiFont
+                    font.pixelSize: Math.round(12 * root.ts)
+                    font.variableAxes: root.fontAxes(12 * root.ts, 400)
+                    renderType: Text.NativeRendering
+                    color: root.fg
+                    opacity: root.hostContrast ? 0.75 : 0.5
+                }
+            }
+        }
+
         // -- polishing shimmer --------------------------------------------
         // ElevenLabs "Shimmering Text": while the cleanup runs, whatever the
         // pill says (transcript or "Polishing") rests dimmed and a soft band
@@ -1842,12 +2314,42 @@ Item {
             }
         }
 
+        // -- queued takes ------------------------------------------------
+        // With queued takes on, one is still being written while this one is
+        // heard: "+1" beside the clock, until it lands.
+        Rectangle {
+            id: queueTag
+            visible: root.queued > 0 && clock.wanted
+            anchors.right: clock.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: clock.verticalCenter
+            height: Math.round(18 * root.ts)
+            width: queueText.implicitWidth + Math.round(12 * root.ts)
+            radius: height / 2
+            color: Qt.alpha(root.fg, 0.12)
+            Accessible.name: root.queued === 1 ? "One more take is being written" : root.queued + " more takes are being written"
+            Text {
+                id: queueText
+                anchors.centerIn: parent
+                text: "+" + root.queued
+                textFormat: Text.PlainText
+                font.family: root.uiFont
+                font.pixelSize: Math.round(12 * root.ts)
+                font.weight: Font.Medium
+                font.variableAxes: root.fontAxes(12 * root.ts, 510)
+                font.features: { "tnum": 1 }
+                renderType: Text.NativeRendering
+                color: root.fg
+                opacity: 0.8
+            }
+        }
+
         // -- clock ------------------------------------------------------
         Text {
             id: clock
             readonly property bool wanted: root.listening
             visible: opacity > 0
-            opacity: wanted ? 0.5 : 0
+            opacity: wanted ? (root.hostContrast ? 0.75 : 0.5) : 0
             Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
             anchors.right: parent.right
             anchors.rightMargin: root.padX
