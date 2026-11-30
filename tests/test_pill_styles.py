@@ -157,3 +157,11 @@ def test_the_seat_is_written_atomically_while_shown_and_removed_with_the_pill():
     assert 'command: ["rm", "-f", "--", seatFile.path]' in SRC
     assert "onExited: if (root.seatNow) root._pushSeat()" in SRC
     assert "P.seatRect({ x: card.x, y: card.y, w: card.width, h: card.height }," in SRC
+
+
+def test_a_late_frame_never_makes_the_pill_leap():
+    # A long take laid out at once stalls a frame; the glide and the width spring
+    # advance by one 30 Hz frame at most after it (a 64 px leap in 18 ms was seen).
+    assert "readonly property real springStepMax: 1 / 30" in SRC
+    assert SRC.count("Math.min(dt, springStepMax)") == 2
+    assert "Math.min(dt, 0.05)" not in SRC

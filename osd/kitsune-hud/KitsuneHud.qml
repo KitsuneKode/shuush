@@ -268,10 +268,13 @@ Item {
         slideX = fromX - Math.round(_cardX(card.width));
         slideY = fromY - Math.round(_cardY(card.height) + card.dropOffset);
     }
+    // A frame that came late (a long take laid out at once) advances the
+    // springs by one 30 Hz frame at most, so the pill never leaps after it.
+    readonly property real springStepMax: 1 / 30
     function _slide(dt) {
         if (reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
         const k = glideK, c = glideC;
-        let t = Math.min(dt, 0.05), x = slideX, y = slideY, vx = slideVX, vy = slideVY;
+        let t = Math.min(dt, springStepMax), x = slideX, y = slideY, vx = slideVX, vy = slideVY;
         while (t > 0) {
             const h = Math.min(t, 0.002);
             vx += (-k * x - c * vx) * h; x += vx * h;
@@ -292,7 +295,7 @@ Item {
     readonly property bool widening: card.settled && !reducedMotion && (Math.abs(card.fullW - wNow) > 0.25 || Math.abs(wVel) > 5)
     function _springW(dt) {
         const k = glideK, c = glideC, goal = card.fullW;
-        let t = Math.min(dt, 0.05), x = wNow - goal, v = wVel;
+        let t = Math.min(dt, springStepMax), x = wNow - goal, v = wVel;
         while (t > 0) {
             const h = Math.min(t, 0.002);
             v += (-k * x - c * v) * h; x += v * h;
