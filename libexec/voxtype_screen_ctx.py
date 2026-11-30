@@ -323,6 +323,48 @@ def _focus_kind(node, role: str, ss, Atspi) -> str:
     return f"role:{role or 'none'}"
 
 
+def _extents(node, Atspi) -> list[int] | None:
+    """[x, y, w, h] of a node in its window's own pixels, or None."""
+    try:
+        e = node.get_extents(Atspi.CoordType.WINDOW)
+        v = [int(getattr(e, k)) for k in ("x", "y", "width", "height")]
+    except Exception:
+        return None
+    return v if v[2] > 0 and v[3] > 0 else None
+
+
+def field_box(node, roots, Atspi) -> dict | None:
+    """Where the focused field is, for the pill to sit just above it: its box in
+    the window's pixels, and the window frame's size (a toolkit that draws its
+    own shadow reports a frame larger than the window the compositor places;
+    the host takes the margin off). No text, only numbers."""
+    b = _extents(node, Atspi)
+    if not b:
+        return None
+    out = {"x": b[0], "y": b[1], "w": b[2], "h": b[3]}
+    for r in roots:
+        f = _extents(r, Atspi)
+        if f:
+            out["frame"] = {"w": f[2], "h": f[3]}
+            break
+    return out
+
+
+def write_field_box(path: str, address: str, box: dict) -> None:
+    """$XDG_RUNTIME_DIR/voxtype/field_box.json, atomically: kuwai reads it the
+    moment it changes and seats the pill above the field."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"address": address, **box}, fh)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def _focused_by_collection(roots, Atspi, deadline: float) -> list:
     """The focused nodes under roots, asked of the app in one call where it can
     answer (Gecko, Chromium); None when no root has the interface."""
@@ -381,10 +423,13 @@ def _decide(focus: str, app_found: bool, cls: str, tty: tuple[str, str] | None,
 
 
 def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: int = 500,
-            sensitivity_only: bool = False, atspi=None, proc: str = "/proc") -> dict | None:
+            sensitivity_only: bool = False, atspi=None, proc: str = "/proc",
+            box_out: tuple[str, str] | None = None) -> dict | None:
     """What the field the take goes into is, and (unless sensitivity_only) the
     text around it. None when there is no accessibility bus and nothing else
-    tells the field's kind; callers treat that as private."""
+    tells the field's kind; callers treat that as private. box_out (path,
+    window address): the focused text field's box is written there the moment
+    the field is found (write_field_box), before the rest of the walk."""
     tty = tty_state(pid, proc) if TERMINAL_CLASS.match(cls or "") else None
     Atspi = atspi if atspi is not None else _load_atspi()
     focus = ""
@@ -402,11 +447,18 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         return {"password": password, "private": private, "known": known, "why": why,
                 "draft": "", "screen": "", "source": "none"}
 
+    boxed = False
+
     def note(node, role, ss):
-        nonlocal focus
+        nonlocal focus, boxed
         kind = _focus_kind(node, role, ss, Atspi)
         if kind == "password" or focus in ("", "none") or (kind == "text" and focus.startswith("role:")):
             focus = kind
+        if box_out and not boxed and kind == "text":
+            b = field_box(node, roots, Atspi)
+            if b:
+                write_field_box(box_out[0], box_out[1], b)
+                boxed = True
 
     # The focus first, in one call where the app can answer it: a large page
     # can use up the walk's budget before the walk reaches the field.
@@ -554,7 +606,13 @@ def main(argv: list[str]) -> int:
     cls = argv[2] if len(argv) > 2 else ""
     title = argv[3] if len(argv) > 3 else ""
     budget = float(os.environ.get("PP_SCREEN_BUDGET_S", "0.25"))
-    res = collect(pid, cls, title, budget_s=budget, sensitivity_only="--sensitivity-only" in argv[4:])
+    rest = argv[4:]
+    box_out = None
+    if "--field-box" in rest and "--address" in rest:
+        i, j = rest.index("--field-box"), rest.index("--address")
+        if i + 1 < len(rest) and j + 1 < len(rest) and rest[i + 1] and rest[j + 1]:
+            box_out = (rest[i + 1], rest[j + 1])
+    res = collect(pid, cls, title, budget_s=budget, sensitivity_only="--sensitivity-only" in rest, box_out=box_out)
     if res is None:
         return 3          # no accessibility bus: no answer, which the privacy guard reads as "unknown"
     sys.stdout.write(json.dumps(res, ensure_ascii=False))

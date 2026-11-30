@@ -70,11 +70,18 @@ class _Node:
     def get_collection_iface(self):
         return None
 
+    def get_extents(self, _coord):
+        e = self.d.get("extents")
+        if not e:
+            raise RuntimeError("no extents")
+        return SimpleNamespace(x=e[0], y=e[1], width=e[2], height=e[3])
+
 
 class FakeAtspi:
     Role = SimpleNamespace(PASSWORD_TEXT="password text")
     StateType = SimpleNamespace(FOCUSED="focused", EDITABLE="editable", SHOWING="showing", VISIBLE="visible",
                                 DEFUNCT="defunct", ACTIVE="active")
+    CoordType = SimpleNamespace(WINDOW="window")
     Text = None
 
     def __init__(self, *names):
@@ -421,3 +428,38 @@ def test_the_streamer_drops_think_blocks_split_across_deltas(tmp_path):
     for word in ("secret", "reasoning", "more", "thought", "think"):
         assert word not in shown, (word, shown)
     assert "Hello" in r.stdout and "done" in r.stdout
+
+
+# ── the field's box, for the pill to sit above it ───────────────────────────────
+
+
+def test_the_focused_fields_box_is_written_the_moment_it_is_found(tmp_path):
+    out = tmp_path / "field_box.json"
+    r = sc.collect(120, "firefox", "", sensitivity_only=True, atspi=FakeAtspi("firefox-chat-box"), box_out=(str(out), "0xabc"))
+    assert r["private"] is False
+    assert json.loads(out.read_text()) == {"address": "0xabc", "x": 250, "y": 760, "w": 900, "h": 64, "frame": {"w": 1400, "h": 900}}
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("fixture,pid,cls", [
+    ("chromium-password-entry", 200, "chromium"),     # a password field: no box
+    ("firefox-button-focused", 100, "firefox"),       # not a text field
+    ("t3code-no-tree", 2926511, "com.t3tools.T3Code"),  # no tree to ask
+    ("firefox-textarea", 100, "firefox"),             # a field with no extents recorded
+])
+def test_no_box_where_there_is_no_text_field_or_no_extents(fixture, pid, cls, tmp_path):
+    out = tmp_path / "field_box.json"
+    sc.collect(pid, cls, "", sensitivity_only=True, atspi=FakeAtspi(fixture), box_out=(str(out), "0xabc"))
+    assert not out.exists()
+
+
+def test_the_box_is_only_numbers():
+    box = sc.field_box(_Node({"role": "entry", "name": "secret words", "extents": [1, 2, 3, 4]}), [], FakeAtspi())
+    assert box == {"x": 1, "y": 2, "w": 3, "h": 4}
+
+
+def test_the_toggle_clears_the_last_box_and_asks_for_this_one():
+    t = (ROOT / "libexec/voxtype-toggle.sh").read_text()
+    assert 'rm -f "$rt/field_box.json"' in t
+    assert 'args+=(--field-box "$rt/field_box.json" --address "$w_addr")' in t
+    assert t.index('rm -f "$rt/field_box.json"') < t.index('ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py"')

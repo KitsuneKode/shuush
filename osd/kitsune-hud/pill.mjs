@@ -322,3 +322,42 @@ export function seatRect(now, goal) {
 export function seatJson(monitor, r) {
     return r ? JSON.stringify({ monitor: String(monitor || ''), x: r.x, y: r.y, w: r.w, h: r.h }) : '';
 }
+
+// What the pill may show of the take's words, for every style. `text`: the
+// words in the pill itself; `ticker`: the ticker's one line of the newest.
+// Never while the words are in the field (live_in_field), whatever the style:
+// the field shows them, and the pill saying them again is the double reading.
+// ok: the take's words have passed the pill's own wait (wordsOk); top: the
+// pill sits under the island (the ticker stays one line there).
+export function wordsShown(o) {
+    const s = o || {};
+    const some = !!s.ok && !s.inField && (Number(s.length) || 0) > 0;
+    const style = String(s.style || '');
+    const text = some && style !== 'status' && style !== 'island' && !(style === 'ticker' && s.top);
+    return { text, ticker: some && style === 'ticker' && !text && !s.cancelArmed };
+}
+
+// Where the pill sits over a window the host has seated it on (logical
+// pixels of the take's monitor). field: its bottom just above the focused
+// field (`gap` over it), centred on the field, kept inside the window; the
+// pill grows upward from there, away from the field (a card not yet sized
+// sits as a point there). No field: null, the pill's own seam and
+// inside-corner rules apply.
+export function aboveField(t, w, h, gap, inset) {
+    const f = t && t.field;
+    if (!f || !(f.w > 0) || !(f.h > 0)) return null;
+    w = Math.max(0, Number(w) || 0); h = Math.max(0, Number(h) || 0);
+    const lo = t.x + inset, hi = t.x + t.w - inset - w;
+    const x = hi < lo ? t.x + (t.w - w) / 2 : Math.max(lo, Math.min(hi, f.x + (f.w - w) / 2));
+    return { x, y: Math.max(t.y + inset, f.y - gap - h) };
+}
+
+// Whether the pill waits before it enters: the host (kuwai) said where the
+// take's pill sits only for an earlier take, or is still finding the window
+// or its field. A host that says nothing of seats is never waited for.
+export function holdForHost(o) {
+    const s = o || {};
+    if (!s.seen || !s.seat) return false;
+    if (s.wait) return true;
+    return !(s.takeAt > 0 && Math.abs(s.takeAt - (Number(s.start) || 0)) < 1500);
+}

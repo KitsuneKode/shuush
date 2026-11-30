@@ -209,6 +209,9 @@ start() {  # [profile]
     ln -s "$dir/target_window" "$dir/window.link" && mv -Tf "$dir/window.link" "$rt/target_window" || exit 1
     # A thicker border on that window until the text lands. Color is left alone.
     "$SCRIPT_DIR/voxtype-outline.sh" on >/dev/null 2>&1 || true
+    # The focused field's box, for the pill to sit above it: the last take's
+    # is gone before this one's can be read (voxtype_screen_ctx.py writes it).
+    rm -f "$rt/field_box.json"
     # Superwhisper-style context capture at record start: highlighted primary
     # selection, clipboard baseline hash, AND AT-SPI/kitty screen+draft context
     # all run in the background while you speak, so stop->type pays 0 ms for them.
@@ -223,6 +226,8 @@ start() {  # [profile]
         # or a field nobody can tell is private (voxtype_screen_ctx.py).
         args=()
         [ "${sc_on:-1}" = 1 ] || args+=(--sensitivity-only)
+        w_addr=$(jq -r '.address // empty' <<< "$win")
+        [ -n "$w_addr" ] && args+=(--field-box "$rt/field_box.json" --address "$w_addr")
         ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "$w_pid" "$w_cls" "$w_title" "${args[@]}") || ctx=""
         verdict=$(jq -r 'if (.private | type) != "boolean" then "unknown:no answer"
                          elif .password == true then "private"

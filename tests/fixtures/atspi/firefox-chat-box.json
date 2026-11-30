@@ -1,0 +1,80 @@
+{
+ "note": "Gecko: a chat page's message box (a contenteditable entry) low in the window; extents in the window's pixels.",
+ "apps": [
+  {
+   "pid": 120,
+   "role": "application",
+   "name": "Firefox",
+   "states": [],
+   "children": [
+    {
+     "role": "frame",
+     "name": "Chat \u00b7 Mozilla Firefox",
+     "states": [
+      "active",
+      "showing",
+      "visible"
+     ],
+     "extents": [
+      0,
+      0,
+      1400,
+      900
+     ],
+     "children": [
+      {
+       "role": "document-web",
+       "name": "Chat",
+       "states": [
+        "showing",
+        "visible",
+        "focusable"
+       ],
+       "extents": [
+        0,
+        80,
+        1400,
+        820
+       ],
+       "children": [
+        {
+         "role": "paragraph",
+         "name": "",
+         "states": [
+          "showing",
+          "visible"
+         ],
+         "extents": [
+          200,
+          200,
+          900,
+          40
+         ],
+         "children": []
+        },
+        {
+         "role": "entry",
+         "name": "Message",
+         "states": [
+          "showing",
+          "visible",
+          "focused",
+          "focusable",
+          "editable"
+         ],
+         "extents": [
+          250,
+          760,
+          900,
+          64
+         ],
+         "children": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

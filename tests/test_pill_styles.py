@@ -29,7 +29,8 @@ def test_words_style_never_waits_and_status_never_shows_words():
     gate = SRC[SRC.index("function _gateWords()"):]
     gate = gate[: gate.index("\n    }\n")]
     assert 'pillStyle === "status"' in gate and "wordsOk = false" in gate
-    assert 'pillStyle === "words"' in gate and "wordsOk = true" in gate
+    # words: no wait, but never the words the field already shows.
+    assert 'pillStyle === "words"' in gate and "wordsOk = !liveInField" in gate
 
 
 def test_the_ticker_is_one_line_at_every_text_size():
@@ -70,8 +71,13 @@ def test_the_ticker_draws_words_as_plain_text():
 
 
 def test_no_host_no_wait_for_one():
-    # Under the island the seat is known before the take starts: no wait for a window either.
-    assert 'if (pillStyle === "ticker" && hostSeen && !onTarget && !seatTop) entranceHold.restart();' in SRC
+    # A host that names no seats: under the island the seat is known before the take starts,
+    # no wait for a window either. One that names them is waited for only by the ticker.
+    hold = SRC[SRC.index("function _holdForHost() {"):]
+    hold = hold[: hold.index("\n    }\n")]
+    assert 'return pillStyle === "ticker" && hostSeen && !onTarget && !seatTop;' in hold
+    assert 'if (hostSeen && hostSeat !== "") return pillStyle === "ticker" && P.holdForHost(' in hold
+    assert "if (_holdForHost()) { if (card.morph < 0.01) card.opacity = 0; entranceHold.restart(); }" in SRC
 
 
 def test_under_the_island_the_pill_sits_top_centre_on_its_screen():
@@ -82,8 +88,11 @@ def test_under_the_island_the_pill_sits_top_centre_on_its_screen():
     assert y.split("\n")[1].strip() == "if (seatTop) return _onScreen(underY, root.height - h);"
     assert "const v = underMap ? underMap[screenName] : undefined;" in SRC
     # The window seat never applies under the island, and the ticker stays one line there.
-    assert 'if (seatTop || pillStyle !== "ticker"' in SRC
-    assert '!(pillStyle === "ticker" && seatTop)' in SRC
+    assert "readonly property bool onTarget: !seatTop && targetFits" in SRC
+    assert 'if (pillStyle !== "ticker" || !targetCurrent) return false;' in SRC
+    assert "top: seatTop" in SRC
+    # A host that names seats puts it there only when it says so, or when the window won't hold it.
+    assert 'readonly property bool seatTop: underY >= 0 && (hostSeat === "" || hostSeat === "island" || !targetFits)' in SRC
 
 
 def test_width_moves_on_the_hosts_spring_never_a_jump():

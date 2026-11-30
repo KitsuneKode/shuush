@@ -25,13 +25,15 @@
 // from the resolved config (position / margin_px / offset_x / offset_y).
 //
 // Four ways to show a take (pillStyle):
-//   ticker  the newest words on one line (the default). Under a host's
-//           island (kuwai's `under`) it sits top centre on the take's screen
-//           and stays one line; with a host that says only where the window
-//           is, on its bottom edge (inside its corner when maximised), the
-//           whole take where the field can't show it
+//   ticker  the newest words on one line (the default). Where the host
+//           (kuwai) seats it: just above the focused field (a chat app's
+//           composer), on the window's bottom edge (a terminal; inside its
+//           corner when maximised), or under its island (fullscreen, a window
+//           it can't see), where it stays one line; the whole take where the
+//           field can't show it
 //   field   words here only where the field can't show them
-//   words   every word here, a sliding window of the newest; for preedit off
+//   words   every word here, a sliding window of the newest, unless the
+//           field shows them (no style ever says the field's words twice)
 //   status  never words: meter, state and clock; the host shows them elsewhere
 //   island  nothing here: the host (kuwai) shows the take in its island; only
 //           while that host is alive, else VOXTYPE_OSD_PILL or the ticker
@@ -93,9 +95,13 @@ Item {
     // Style, text size and target
     // A host shell that draws this pill (kuwai) states its wishes beside its
     // host pid file: {"style", "textScale", "target": {address, monitor, x, y,
-    // w, h, seam}} in $XDG_RUNTIME_DIR/kuwai/voxtype-pill.json, the target in
-    // the monitor's logical pixels; seam is the y of the line the host draws
-    // under the window, when it draws one outside it. `glide` is the spring
+    // w, h, seam, field}} in $XDG_RUNTIME_DIR/kuwai/voxtype-pill.json, the
+    // target in the monitor's logical pixels; seam is the y of the line the
+    // host draws under the window, when it draws one outside it; field the
+    // focused field's box, when the host knows it. `seat` is where the host
+    // wants the pill: "field" (just above that field), "seam" (the window's
+    // bottom edge) or "island" (under its island); `wait` that it is still
+    // finding the window or its field, `at` when it saw the take start. `glide` is the spring
     // the host moves its ring with ({stiffness, damping}), so the pill follows
     // a moving window the same way; `still` is the host's reduced motion.
     // Without a host: VOXTYPE_OSD_PILL and VOXTYPE_OSD_TEXT_SCALE, else the
@@ -145,17 +151,21 @@ Item {
             root.glideC = Number(g.damping) > 0 ? Number(g.damping) : 57.5;
             const t = w.target;
             root.hostAway = w.away === true;
+            root.hostWait = w.wait === true;
+            root.hostTakeAt = Number(w.at) || 0;
             root._moveTo(() => {
                 root.wishStyle = root._style(w.style) || root.envStyle;
                 root.textScale = root._scale(w.textScale) || root.envScale;
                 root.targetBox = t && t.w > 0 && t.h > 0 ? t : null;
                 root.underMap = w.under && typeof w.under === "object" ? w.under : ({});
+                root.hostSeat = ["field", "seam", "island"].indexOf(String(w.seat)) >= 0 ? String(w.seat) : "";
             });
+            if (entranceHold.running && !root._holdForHost()) { entranceHold.stop(); entrance.restart(); }
         }
         onLoadFailed: {
             root.hostSeen = false; root.hostStill = false; root.hostHide = false; root.hostContrast = false; root.hostPalette = ({});
-            root.hostAway = false;
-            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; root.underMap = ({}); });
+            root.hostAway = false; root.hostWait = false; root.hostTakeAt = 0;
+            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; root.underMap = ({}); root.hostSeat = ""; });
         }
     }
     readonly property real ts: textScale
@@ -171,11 +181,17 @@ Item {
     // once it is again; otherwise the take is kept, with Bring it back).
     property var underMap: ({})
     property bool hostAway: false
+    property string hostSeat: ""
+    property bool hostWait: false
+    property real hostTakeAt: 0
     readonly property real underY: {
         const v = underMap ? underMap[screenName] : undefined;
         return typeof v === "number" && isFinite(v) && v >= 0 ? v : -1;
     }
-    readonly property bool seatTop: underY >= 0
+    // A host that names seats (kuwai) puts the pill under its island only for
+    // a fullscreen window, a window it can't see, or one the pill can't sit
+    // on; one that doesn't name them keeps it there whenever it has an island.
+    readonly property bool seatTop: underY >= 0 && (hostSeat === "" || hostSeat === "island" || !targetFits)
 
     // Hidden for the island style only while the host that asked for it is
     // running: its pid file sits beside the wishes, and a host that died (the
@@ -206,14 +222,19 @@ Item {
     // screen, big enough to hold the pill with room around it. Anything else
     // (a tiny window, one on another monitor, no host) keeps the screen spot.
     property string targetAddress: ""
-    readonly property string screenName: { const w = root.QsWindow.window; return w && w.screen ? String(w.screen.name) : ""; }
-    readonly property bool onTarget: {
+    property string screenName: { const w = root.QsWindow.window; return w && w.screen ? String(w.screen.name) : ""; }
+    readonly property bool targetCurrent: { const t = targetBox; return !!t && (!t.address || t.address === targetAddress); }
+    readonly property bool targetFits: {
         const t = targetBox;
-        if (seatTop || pillStyle !== "ticker" || !t || (t.address && t.address !== targetAddress)) return false;
+        if (pillStyle !== "ticker" || !targetCurrent) return false;
         if (t.monitor && screenName && t.monitor !== screenName) return false;
         return t.w >= maxCardWidth + 48 && t.h >= 160 * ts
             && t.x >= 0 && t.y >= 0 && t.x + t.w <= width + 1 && t.y + t.h <= height + 1;
     }
+    readonly property bool onTarget: !seatTop && targetFits
+    // Just above the focused field, when the host seats it there.
+    readonly property bool onField: onTarget && hostSeat === "field" && !!targetBox.field
+    readonly property int fieldGap: Math.round(6 * ts)
     readonly property int targetInset: Math.round(8 * ts)
     // How far the pill may reach into the window from the line under it: a
     // pill at 2x text centred on the line covered a composer's last row.
@@ -237,7 +258,10 @@ Item {
     property real slideVY: 0
     readonly property bool sliding: slideX !== 0 || slideY !== 0 || slideVX !== 0 || slideVY !== 0
     function _moveTo(apply) {
-        const was = (onTarget || seatTop) && (active || lingering) && card.opacity > 0;
+        // Only a pill on screen glides: one still waiting to enter (a dot not
+        // yet grown, hidden while the entrance waits for the host) takes its
+        // seat at once.
+        const was = (onTarget || seatTop) && (active || lingering) && card.opacity > 0 && card.morph > 0.01;
         const fromX = card.x, fromY = card.y;
         apply();
         if (!was || !(onTarget || seatTop) || reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
@@ -600,12 +624,12 @@ Item {
     }
     // Decided only while the take is on: the marker goes after the text
     // lands, and taking that mid-exit would flash the words under the check.
-    // words: every word, no wait (preedit is off there). status: never.
+    // words: every word, no wait, unless the field shows them. status: never.
     // ticker: wordsOk gates both its forms, as field is: words already in
     // the field are never shown again in the pill.
     function _gateWords() {
         if (pillStyle === "status") { wordsWait.stop(); _askedField = false; wordsOk = false; return; }
-        if (pillStyle === "words") { wordsWait.stop(); _askedField = false; if (active) wordsOk = true; return; }
+        if (pillStyle === "words") { wordsWait.stop(); _askedField = false; if (active) wordsOk = !liveInField; return; }
         if (liveInField) { wordsWait.stop(); _askedField = false; wordsOk = false; return; }
         if (!wordsOk && active && transcriptShown !== "" && !wordsWait.running) wordsWait.restart();
     }
@@ -662,7 +686,8 @@ Item {
     readonly property string transcriptShown: hideWords ? "" : _cap(shownText)
     // Under the island the ticker stays one line: the pill never grows a
     // second line mid-take.
-    readonly property bool hasText: wordsOk && transcriptShown.length > 0 && !(pillStyle === "ticker" && seatTop)
+    readonly property var wordsNow: P.wordsShown({ style: pillStyle, ok: wordsOk, inField: liveInField, length: transcriptShown.length, top: seatTop, cancelArmed: cancelArmed })
+    readonly property bool hasText: wordsNow.text
 
     // ------------------------------------------------------------------
     // Streaming word reveal
@@ -760,7 +785,7 @@ Item {
     // with a 4px rise while the line glides left by their width (one motion
     // for the whole update, never a stagger per word). The left edge fades
     // the oldest words out through a mask. A revised word swaps in place.
-    readonly property bool tickerOn: pillStyle === "ticker" && !hasText && wordsOk && !liveInField && transcriptShown.length > 0 && !cancelArmed
+    readonly property bool tickerOn: wordsNow.ticker
     property string tickOldText: ""
     property string tickFreshText: ""
     property string _tickPrev: ""
@@ -903,7 +928,8 @@ Item {
             glow = 0;
             _tickPrev = ""; tickOldText = ""; tickFreshText = ""; card.peakTickW = 0;
             maskWords = pillStyle === "words" || pillStyle === "ticker";
-            if (pillStyle === "ticker" && hostSeen && !onTarget && !seatTop) entranceHold.restart();
+            sessionSeenAt = Date.now();
+            if (_holdForHost()) { if (card.morph < 0.01) card.opacity = 0; entranceHold.restart(); }
             else entrance.restart();
         }
     }
@@ -937,8 +963,21 @@ Item {
     }
     // The ticker waits a moment for the host to say where the window is, so
     // it opens there instead of opening on the screen and jumping.
-    Timer { id: entranceHold; interval: 180; onTriggered: entrance.restart() }
-    onOnTargetChanged: if (onTarget && entranceHold.running) { entranceHold.stop(); entrance.restart(); }
+    // The pill enters where it will stay: while the host is still finding
+    // this take's window or its field (at most entranceHold), it waits, so it
+    // never shows at the last take's seat or under the island first and then
+    // moves. Only the ticker sits on windows; the other styles never wait. A
+    // host that names no seats is waited for only until the pill is on its
+    // window, as before.
+    function _holdForHost() {
+        if (hostSeen && hostSeat !== "") return pillStyle === "ticker" && P.holdForHost({ seen: hostSeen, seat: hostSeat, wait: hostWait, takeAt: hostTakeAt, start: sessionSeenAt });
+        return pillStyle === "ticker" && hostSeen && !onTarget && !seatTop;
+    }
+    // When this pill saw the take begin (localStart can be moved to the
+    // daemon's own stamp later; this one isn't).
+    property double sessionSeenAt: 0
+    Timer { id: entranceHold; interval: 360; onTriggered: entrance.restart() }
+    onOnTargetChanged: if (onTarget && entranceHold.running && !_holdForHost()) { entranceHold.stop(); entrance.restart(); }
     // Masked fades (words, ticker): latched at the start of a take, so the
     // layer never switches while the pill is drawing one.
     property bool maskWords: pillStyle === "words" || pillStyle === "ticker"
@@ -1531,6 +1570,8 @@ Item {
     }
     function _cardX(w) {
         if (seatTop) return _onScreen((root.width - w) / 2, root.width - w);
+        const above = onField ? P.aboveField(targetBox, w, card.height, fieldGap, targetInset) : null;
+        if (above) return _onScreen(above.x, root.width - w);
         if (onTarget) {
             const t = targetBox, inside = !_seated(card.height);
             const x = inside && insideSeat === "left" ? Math.max(0, t.x) + targetInset
@@ -1549,6 +1590,8 @@ Item {
     // inside its bottom edge, at insideSeat.
     function _cardY(h) {
         if (seatTop) return _onScreen(underY, root.height - h);
+        const above = onField ? P.aboveField(targetBox, card.width, h, fieldGap, targetInset) : null;
+        if (above) return _onScreen(above.y, root.height - h);
         if (onTarget) {
             const t = targetBox, bottom = t.y + t.h;
             const y = _seated(h) ? Math.max(Number(t.seam) - h / 2, bottom - seatReach)

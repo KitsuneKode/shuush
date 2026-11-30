@@ -1,6 +1,7 @@
 // The pill's words and choices (osd/kitsune-hud/pill.mjs). Run: bun test tests/hud
 import { describe, expect, test } from "bun:test";
 import * as P from "../../osd/kitsune-hud/pill.mjs";
+import { readFileSync } from "node:fs";
 
 const now = 1_800_000_000_000;
 
@@ -284,5 +285,58 @@ describe("the pill's seat, for the host's ring", () => {
         expect(P.seatRect(null, null)).toBeNull();
         expect(P.seatRect({ x: 0, y: 0, w: 0, h: 0 }, { x: NaN, y: 0, w: 5, h: 5 })).toBeNull();
         expect(P.seatJson("DP-3", null)).toBe("");
+    });
+});
+
+describe("the field's words are never said twice", () => {
+    const styles = ["ticker", "field", "words", "status", "island"];
+    test("no style shows words while live_in_field exists, on the window or under the island", () => {
+        for (const style of styles) for (const top of [false, true]) for (const cancelArmed of [false, true]) {
+            const w = P.wordsShown({ style, ok: true, inField: true, length: 40, top, cancelArmed });
+            expect(w).toEqual({ text: false, ticker: false });
+        }
+    });
+    test("without the marker: the words where each style says them", () => {
+        expect(P.wordsShown({ style: "ticker", ok: true, length: 9, top: true })).toEqual({ text: false, ticker: true });
+        expect(P.wordsShown({ style: "ticker", ok: true, length: 9, top: false })).toEqual({ text: true, ticker: false });
+        expect(P.wordsShown({ style: "words", ok: true, length: 9 }).text).toBe(true);
+        expect(P.wordsShown({ style: "field", ok: true, length: 9 }).text).toBe(true);
+        expect(P.wordsShown({ style: "status", ok: true, length: 9 })).toEqual({ text: false, ticker: false });
+        expect(P.wordsShown({ style: "ticker", ok: false, length: 9 })).toEqual({ text: false, ticker: false });
+        expect(P.wordsShown({ style: "ticker", ok: true, length: 0, top: true })).toEqual({ text: false, ticker: false });
+    });
+    test("the pill's words and ticker come from that one rule, and the words style waits for the marker too", () => {
+        const qml = readFileSync(new URL("../../osd/kitsune-hud/KitsuneHud.qml", import.meta.url), "utf8");
+        expect(qml).toContain("readonly property bool hasText: wordsNow.text");
+        expect(qml).toContain("readonly property bool tickerOn: wordsNow.ticker");
+        expect(qml).toContain("inField: liveInField");
+        expect(qml).toContain('if (active) wordsOk = !liveInField;');
+    });
+});
+
+describe("where the host seats the pill", () => {
+    const t = { x: 300, y: 120, w: 1000, h: 720, field: { x: 440, y: 680, w: 720, h: 140 } };
+    test("above the field: bottom a gap over it, centred on it", () => {
+        const p = P.aboveField(t, 300, 40, 6, 8);
+        expect(p).toEqual({ x: 440 + (720 - 300) / 2, y: 680 - 6 - 40 });
+    });
+    test("kept inside the window: a field at its edge, or the top", () => {
+        expect(P.aboveField({ ...t, field: { x: 300, y: 680, w: 100, h: 40 } }, 300, 40, 6, 8).x).toBe(308);
+        expect(P.aboveField({ ...t, field: { x: 1200, y: 680, w: 100, h: 40 } }, 300, 40, 6, 8).x).toBe(300 + 1000 - 8 - 300);
+        expect(P.aboveField({ ...t, field: { x: 440, y: 130, w: 720, h: 40 } }, 300, 40, 6, 8).y).toBe(128);
+    });
+    test("no field: the pill's own rules; a card not sized yet: a point where it will grow from", () => {
+        expect(P.aboveField({ ...t, field: null }, 300, 40, 6, 8)).toBeNull();
+        expect(P.aboveField(null, 300, 40, 6, 8)).toBeNull();
+        expect(P.aboveField(t, 0, 0, 6, 8)).toEqual({ x: 440 + 720 / 2, y: 680 - 6 });
+    });
+    test("it waits to enter only for a host that names seats, while that host has not caught up with the take", () => {
+        const start = 1_800_000_000_000;
+        expect(P.holdForHost({ seen: true, seat: "field", takeAt: start + 3, start })).toBe(false);
+        expect(P.holdForHost({ seen: true, seat: "seam", wait: true, takeAt: start + 3, start })).toBe(true);
+        expect(P.holdForHost({ seen: true, seat: "seam", takeAt: start - 60000, start })).toBe(true);
+        expect(P.holdForHost({ seen: true, seat: "island", takeAt: 0, start })).toBe(true);
+        expect(P.holdForHost({ seen: true, seat: "", takeAt: 0, start })).toBe(false);
+        expect(P.holdForHost({ seen: false, seat: "seam", wait: true, start })).toBe(false);
     });
 });
