@@ -448,6 +448,13 @@ def delete_ok(keys: list[str], i1: int, i2: int, surfaces: list[str] | None = No
     # drop either the first or the second copy.
     if len(span) == 1 and _stutter_at(keys, i1):
         return True
+    # A restart said again word for word ("what is the what is the current
+    # situation"): the copy that stays says it all, so the meaning can't
+    # change. Never a span with a number in it ("1 2 3 1 2 3" is a code).
+    n = len(span)
+    if 2 <= n <= 6 and not any(k in NUMBER or any(c.isdigit() for c in k) for k in span) and (
+            keys[i2:i2 + n] == span or (i1 >= n and keys[i1 - n:i1] == span)):
+        return True
     return False
 
 
@@ -2293,6 +2300,16 @@ def _selftest() -> int:
                        " | Works like magic. | That's okay. | So much better this way. | Apples and oranges."
                        " | I had had enough of it. | No no no, don't do that. | We need to fix it."
                        " | All the disks in the fastfetch.")
+    check("a restart said word for word goes; numbers and two items stay",
+          " | ".join(constrain(r, m) for r, m in [
+              ("What is the what is the current situation of this", "What is the current situation of this?"),
+              ("so the idea is so the idea is we cache the tokens", "So the idea is we cache the tokens."),
+              ("I do not want I do not want blue", "I do not want blue."),
+              ("my code is 1 2 3 1 2 3", "My code is 1 2 3."),
+              ("fix the header fix the footer", "Fix the footer."),
+          ]),
+          lambda s: s == "What is the current situation of this? | So the idea is we cache the tokens."
+                       " | I do not want blue. | My code is 1 2 3 1 2 3. | Fix the header fix the footer.")
     check("trivial short takes",
           f"{is_trivial('Apple Music')},{is_trivial('New thread.')},{is_trivial('um okay')},"
           f"{is_trivial('the the')},{is_trivial('Go home', hints='x')},{is_trivial('erase a PR')}",
