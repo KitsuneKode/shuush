@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -185,6 +186,12 @@ def stage_case(box: Path, case: dict) -> Path:
         "before_caret": ctx.get("before_caret", "")}))
     if "field" in ctx:
         (rt / "field_text.json").write_text(json.dumps(ctx["field"]))
+    if ctx.get("clipboard"):
+        # Copied during the take: the toggle's clipboard capture at key-down.
+        clip = ctx["clipboard"]
+        (take / "take_clip").write_text(clip, encoding="utf-8")
+        digest = hashlib.sha256(clip.encode("utf-8")).hexdigest()
+        (take / "take_clip_start").write_text(f"{digest}\n{int(time.time())}\n")
     return take
 
 
@@ -250,6 +257,9 @@ def calls_so_far() -> int:
 def cmd_run(a) -> int:
     root = Path(a.root).resolve()
     cases = load_cases(Path(a.cases), a.only)
+    drop = {k for k in (a.drop_ctx or "").split(",") if k}
+    for c in cases:
+        c["ctx"] = {k: v for k, v in (c.get("ctx") or {}).items() if k not in drop}
     out_path = Path(a.out) if a.out else RESULTS / f"{a.label}-{'live' if a.live else 'offline'}.jsonl"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     kept: dict[str, dict] = {}
@@ -449,6 +459,7 @@ def main(argv: list[str]) -> int:
     r.add_argument("--retry", action="store_true",
                    help="run only the cases not in the results yet or that no provider answered")
     r.add_argument("--sleep", type=float, default=2.5, help="seconds between live calls (provider rate limits)")
+    r.add_argument("--drop-ctx", default="", help="context keys to leave out (e.g. clipboard), for a baseline")
     r.add_argument("-v", "--verbose", action="store_true")
     s = sub.add_parser("score")
     s.add_argument("results")
