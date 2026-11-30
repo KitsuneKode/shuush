@@ -203,9 +203,12 @@ click. Six seconds, then it goes.
 confirmation card. The island already shows what is asked (the tool and the
 command, from kittymux's ask file or T3's request). Then:
 
-- "allow" or "deny" acts only when exactly one ask is pending in the captured
-  context: the focused pane's, else the only one anywhere. With two or more
-  waiting, the island numbers them and expects "allow two" or "allow kuwai".
+- "allow" raises the voice card with the ask written out, and "yes" answers
+  it. Only the ask in the kitty pane that had focus at key-down is picked on
+  its own; anywhere else (and every T3 ask) the island shows a numbered
+  "Allow which?" card, and a number only answers a card that shows numbers.
+  An ask too long to show in full gets "Can't read it all · go to it".
+- Agent decisions need the key-down capture; without it, "Say it again".
 - The answer carries the ask's own id (kittymux's `asks/<pane>.answer` with the
   request id; T3's `runtime-request.respond` with the request id). If the ask
   changed while you spoke, the id no longer matches and nothing happens. Both
