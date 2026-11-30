@@ -16,11 +16,12 @@ Settings → Dictation → Voice commands. `shuush do list` prints it.
 |---|---|
 | Writing | send · new line · new paragraph · scratch that · undo · redo · copy that · paste · cut that · select all · delete last word · delete three words · delete the last sentence · delete line · press escape · press control c · press up three times · scroll down / up / to the top |
 | Going places | go to Zen · switch to T3 Code · next window · previous window · next agent · go back |
-| Screens | next monitor · previous monitor · focus the left screen · monitor 2 · move this to monitor 2 · move this to the other screen |
-| Workspaces | workspace 4 · move this to workspace 4 (you follow) · send this to workspace 4 (you stay) · next / previous workspace · empty workspace · last workspace |
+| Screens | next monitor · previous monitor · focus the left screen · focus the big screen · monitor 2 · move this to monitor 2 · move this to the other screen · move this to the big screen |
+| Workspaces | workspace 4 · workspace 3 on the left screen · show desktop 2 on monitor 2 (with kuwai's own workspaces per screen) · move this to workspace 4 (you follow) · send this to workspace 4 (you stay) · next / previous workspace · empty workspace · last workspace |
 | Windows | fullscreen · maximise · float this · tile this · pin this · unpin this · centre this · bigger · smaller · wider · narrower · taller · shorter · focus left / right / up / down · swap left / right · minimise this · restore · scratchpad · move this to the scratchpad · close this window (asks) |
-| Apps | open Firefox · launch Spotify · start Discord (goes to its window when it is open) · new terminal · new Zen window · close Spotify (asks) |
+| Apps | open Firefox · launch Spotify · start Discord (goes to its window when it is open; with kuwai, its launcher opens it, so an app hidden in the tray comes back) · new terminal · new Zen window · close Spotify (asks) |
 | Shell (kuwai) | open the launcher · search for *words* · notifications · clipboard · open settings · keyboard settings · open Wi-Fi · open Bluetooth · open sound · open displays · open agents / usage / system / cleanup / meetings / media / calendar / themes / shortcuts · close the panel · screenshot · screenshot this window · screenshot the screen · screenshot everything · lock the screen |
+| Music (Cider) | play song River on Cider · play album Abbey Road on Cider · play the artist Queen on Cider · next · like this song · what's playing · pause on Cider |
 | Media and hardware | play · pause · next track · previous track · volume up · volume down · volume up three times · mute · unmute · mute the mic · brightness up · brightness down · do not disturb · turn off do not disturb |
 | Any shortcut (kuwai) | run *what the shortcuts sheet calls it*: "run next wallpaper", "run picture in picture next corner". The description alone works too when only one shortcut has it: "next wallpaper", "mission control", "emoji", "caffeine" |
 | Editing what you highlighted | make this more formal · more casual · shorter · fix the grammar · translate this to Hindi (any language) · turn this into bullets · make this a table · rephrase this · summarize this · proofread this |
@@ -77,17 +78,50 @@ keyboard.
 ## How recognition is helped
 
 Each command take is biased toward the words it can contain: the command
-words, then the names of the apps open now (most recent first), the installed
-apps, and kuwai's shortcut descriptions, at most 128 terms. Shuush writes them
-to `~/.local/state/shuush/do-vocabulary.json` at each take's start; the fork
-(capability `profile_vocab_reload`) reads that file again whenever it changed.
-`shuush wire` sets it up:
+words, then the names of the apps open now (most recent first) and a few words
+from their titles (never a terminal's), Cider's and the screens' words, the
+installed apps (the ones kuwai's launcher opened most lately first), and kuwai's
+shortcut descriptions, at most 128 terms. Shuush writes them to
+`$XDG_RUNTIME_DIR/voxtype/do-vocabulary.json` (0600, gone at logout: titles
+never reach the disk) at each take's start; the fork (capability
+`profile_vocab_reload`) reads that file again whenever it changed. `shuush wire`
+sets it up, and moves a `terms_file` it set before to this place:
 
 ```toml
 [profiles.do.vocabulary]
 terms = ["send", "submit", …]        # the command words, always
-terms_file = "/home/you/.local/state/shuush/do-vocabulary.json"
+terms_file = "/run/user/1000/voxtype/do-vocabulary.json"
 ```
+
+An app name that was heard wrong ("open ghost teep") is offered back by how it
+is spelled and sounds ("Did you mean “open Ghostty”?"); choosing it keeps the
+alias. A command heard twice in one take ("open Zen open Zen") counts once.
+
+## Cider
+
+"… on Cider" goes to Cider's own API on `127.0.0.1:10767` (Settings →
+Connectivity → enable the web socket API). With "API tokens required" on, add a
+token named `shuush` there: shuush reads it from
+`~/.config/sh.cider.genten/spa-config.yml` (read only; with a single token it
+uses that one) and sends it only as a header. A search with one exact match
+plays it; several raise a numbered card. "like this song" and "what's playing" mean
+Cider without "on Cider"; play, pause, next and the track keys go to Cider when
+its config is there, to the current player (playerctl) otherwise.
+When Cider is not answering, nothing else is played.
+
+## A local model, only when asked
+
+`SHUUSH_DO_MODEL=qwen3:1.7b` lets a small model suggest a command when the
+grammar finds none. It picks one of the commands the words can mean (the apps
+named in them, the numbers, Cider's and the screens' commands, or none),
+constrained by a JSON schema, and the island asks before anything is done
+("Did you mean …?"). It runs on the CPU (`num_gpu` 0) of the Ollama cleanup
+already uses (`PP_LOCAL_URL`, or `SHUUSH_DO_MODEL_URL`; loopback only), unloads
+15 s after its last suggestion, is skipped for a private field or while
+`cargo` builds, and never sees a take that isn't a command. Measured
+2026-11-30 on this laptop it takes 1.2–4.2 s on the CPU and 2.6–15 s on the
+Intel GPU (Vulkan), and chose wrong for 1 in 6 phrasings, so it is off by
+default.
 
 ## Where it goes
 

@@ -10,7 +10,7 @@ ws_now() { hyprctl -j activeworkspace | jq -r .id; }
 w_mon() { local i; i=$(w_field "$1" monitor); hyprctl -j monitors | jq -r --argjson i "${i:-0}" '.[] | select(.id == $i) | .name'; }
 focused_mon() { hyprctl -j monitors | jq -r '.[] | select(.focused) | .name'; }
 vol_now() { e2e_env wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null; }
-VOCAB="$E2E_HOME/.local/state/shuush/do-vocabulary.json"
+VOCAB="$E2E_RT_VOX/do-vocabulary.json"
 
 kitty --class probe-desk -o confirm_os_window_close=0 python3 "$A/term.py" >"$LOG/kitty-desk.log" 2>&1 &
 D=$(wait_win probe-desk)

@@ -239,7 +239,7 @@ NOT_APP = ("this", "it", "that", "window", "this window", "the window", "that wi
 DIRS = {"left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down"}
 SCREEN_TO = {"next": "next", "previous": "previous", "prior": "previous", "other": "other", "another": "other", "left": "left",
              "right": "right", "laptop": "laptop", "built in": "laptop", "internal": "laptop", "main": "main",
-             "external": "external", "primary": "main"}
+             "external": "external", "primary": "main", "big": "big", "largest": "big", "biggest": "big"}
 
 
 def _screen_target(words: str):
@@ -288,6 +288,31 @@ def _strip_the(s: str) -> str:
 
 
 def parse(t: str) -> dict | None:
+    m = re.fullmatch(r"(?:(?:go to|switch to|show|focus) )?(.+?) on (.+)", t)
+    if m:
+        n, screen = _workspace_target(m[1]), _screen_target(m[2])
+        if n and screen is not None:
+            return {"verb": "workspace_monitor", "n": n, "to": screen}
+    cider = t.endswith(" on cider")
+    music = t.removesuffix(" on cider")
+    if cider and music.startswith("place on "):
+        music = "play song " + music[len("place on "):]
+    if t == "next":
+        return {"verb": "media", "op": "next"}
+    if music in ("what's playing", "whats playing", "what is playing", "what song is this", "now playing"):
+        return {"verb": "cider", "op": "now"}
+    if music in ("like", "like this", "like this song", "like this track", "love this song"):
+        return {"verb": "cider", "op": "like"}
+    if cider:
+        transport = FIXED.get(music, {})
+        if transport.get("verb") == "media":
+            return {"verb": "cider", "op": transport["op"]}
+        if music in ("next", "previous"):
+            return {"verb": "cider", "op": music}
+        m = re.fullmatch(r"play (?:(?:the )?(song|artist|album) |(?:music |songs )?by )?(.{1,120})", music)
+        if m:
+            kind = m[1] or ("artist" if re.match(r"play (?:(?:music|songs) )?by ", music) else "")
+            return {"verb": "cider", "op": "search", "kind": kind + "s" if kind else "any", "query": m[2]}
     if t in FIXED:
         return dict(FIXED[t])
     base, n = _times(t)
@@ -422,6 +447,7 @@ GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("Workspaces", [
         ("workspace 4", "Go to a workspace"),
+        ("workspace 3 on the left screen", "Go to that screen’s third workspace"),
         ("move this to workspace 4", "Move the window there, and follow it"),
         ("send this to workspace 4", "Move the window there, and stay here"),
         ("next workspace · previous workspace", "The workspace beside this one"),
@@ -455,7 +481,8 @@ GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("lock the screen", "Lock"),
     ]),
     ("Media and hardware", [
-        ("play · pause · next track · previous track", "The player"),
+        ("play · pause · next track · previous track", "Cider when configured, otherwise the current player"),
+        ("play album Abbey Road on Cider · like this song · what’s playing", "Find music and control Cider"),
         ("volume up · volume down · mute · unmute", "Sound (add \"three times\" for more)"),
         ("mute the mic", "The microphone"),
         ("brightness up · brightness down", "The screen"),

@@ -3,6 +3,7 @@
 # Built on top of voxtype (MIT, https://voxtype.io).
 # Website: https://shuush.kitsunekode.in
 set -euo pipefail
+if [[ ${1:-} == do && ${2:-} == release ]]; then export SHUUSH_DO_RELEASE_AT="$EPOCHREALTIME"; fi
 
 resolve_libexec() {
   local self dir

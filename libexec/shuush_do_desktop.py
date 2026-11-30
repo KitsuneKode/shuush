@@ -27,14 +27,17 @@ Plans (in do_ask.json, run by shuush_do.act): bind, launch, ipc, op, teach.
 from __future__ import annotations
 
 import configparser
+import difflib
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
+import shuush_cider
 import shuush_command as grammar
 import shuush_command_desktop as words
 
@@ -172,6 +175,12 @@ class Kuwai:
     def shell(self) -> str:
         return _do().kuwai_shell()
 
+    def has_app_launcher(self) -> bool:
+        if not self.available() or not shutil.which("qs"):
+            return False
+        code, out = _run(["qs", "ipc", "-p", self.shell(), "show"])
+        return code == 0 and bool(re.search(r"(?m)^target apps\n(?:[ \t]+[^\n]*\n)*?[ \t]+function open\(", out))
+
     def ipc(self, target: str, fn: str, *args: str) -> bool:
         if not shutil.which("qs") or not (IPC_WORD.match(target) and IPC_WORD.match(fn)):
             return False
@@ -216,7 +225,11 @@ def _apps(ad) -> list[dict]:
     fn = getattr(ad, "apps", None)
     if fn:
         return fn()
-    return apps() if _real(ad) else []
+    if not _real(ad):
+        return []
+    if not hasattr(ad, "_installed_apps"):
+        ad._installed_apps = apps()
+    return ad._installed_apps
 
 
 def _screens(ad) -> list[dict]:
@@ -279,6 +292,34 @@ def apps() -> list[dict]:
 
 def app_names(entries: list[dict]) -> list[str]:
     return [a["name"] for a in entries]
+
+
+def launch_counts(ad) -> dict:
+    """kuwai's launcher counts ({desktop id: {n, t}}), read only; {} without kuwai."""
+    fn = getattr(ad, "launch_counts", None)
+    if fn:
+        return fn()
+    if not _real(ad):
+        return {}
+    try:
+        doc = json.loads((_do().rel.state_dir() / "kuwai" / "launcher.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    counts = doc.get("counts", doc) if isinstance(doc, dict) else {}
+    return counts if isinstance(counts, dict) else {}
+
+
+def by_use(entries: list[dict], counts: dict, now_ms: float) -> list[dict]:
+    """The apps most opened lately first (kuwai's launcher frecency: uses over weeks since)."""
+    def score(a):
+        u = counts.get(a["id"].removesuffix(".desktop"))
+        if not isinstance(u, dict):
+            return 0.0
+        try:
+            return float(u.get("n") or 0) / (1 + max(0.0, now_ms - float(u.get("t") or 0)) / 86400000 / 7)
+        except (TypeError, ValueError):
+            return 0.0
+    return sorted(entries, key=lambda a: -score(a))
 
 
 def match_app(name: str, entries: list[dict]) -> tuple[list[dict], str]:
@@ -451,6 +492,11 @@ def screen_for(to, screens: list[dict]) -> dict | None:
         return screens[here - 1] if here > 0 else None
     if to == "right":
         return screens[here + 1] if here + 1 < len(screens) else None
+    if to == "big":
+        sized = sorted(screens, key=lambda m: m.get("area", 0), reverse=True)
+        if all(m.get("area") for m in sized) and (len(sized) == 1 or sized[0]["area"] > sized[1]["area"]):
+            return sized[0]
+        return None
     if to == "laptop":
         return next((m for m in screens if m["name"].lower().startswith(("edp", "lvds", "dsi"))), None)
     if to in ("main", "external"):
@@ -483,9 +529,15 @@ def cmd_plan(argv: list[str], say: str, verb: str, cls: str) -> dict:
 def act(plan: dict, rt: Path, ad, take: str = "", do=None) -> dict | None:
     """Run a plan this module made; None for anyone else's."""
     kind = plan.get("do")
+    if kind == "cider_item":
+        client = cider_client(ad)
+        def receipt(result, say):
+            return (do or _do()).emit(result, take, str(plan.get("class") or ""), rt=rt, verb="cider", say=say)
+        return shuush_cider.play(plan, client, receipt) if client else receipt("not", "Cider isn’t available")
     if kind not in KINDS:
         return None
     do = do or _do()
+    do.stage("action_start")
     cls = str(plan.get("class") or "")
     say = str(plan.get("say") or "")
     verb = str(plan.get("verb") or kind or "")
@@ -570,6 +622,11 @@ def _launch_or_bind(name: str, cls: str, verb: str, ad, new: bool = False) -> li
     """Plans that open an app by name: kuwai's own bind for it, else its desktop entry."""
     k = kuwai(ad)
     n = fold(name)
+    if not new and getattr(k, "has_app_launcher", lambda: False)():
+        choices, how = match_app(name, _apps(ad))
+        if choices:
+            return [{"do": "ipc", "target": "apps", "fn": "open", "args": [a["id"].removesuffix(".desktop")],
+                     "say": "Open " + a["name"], "verb": verb, "class": cls, "ask": how == "ask"} for a in choices]
     if k.available():
         hit = [e for e in k.palette() if str(e.get("group") or "").split("|")[0] in ("Apps", "Launch")
                and fold(str(e.get("text") or "")) == n]
@@ -653,11 +710,14 @@ def terms(ctx: dict | None = None) -> list[str]:
     """The desktop's words for the recogniser, then (with ctx) the names that can be said now:
     the open windows' apps (most recently used first), then the installed apps and the key
     binds' phrases in turn."""
-    out = list(words.TERMS)
+    out = ["Cider", "on Cider", "like this song", "what’s playing", "left screen", "right screen", "big screen", *words.TERMS]
     if not ctx:
         return out
     for w in sorted(ctx.get("windows") or [], key=lambda w: w.get("rank", 99)):
-        out.append(w.get("app") or "")
+        cls = str(w.get("class") or "")
+        # A class is a word only when it can be said ("kitty", not "com.t3tools.T3Code").
+        out.extend([w.get("app") or "", cls if re.fullmatch(r"[A-Za-z][A-Za-z ]{2,30}", cls) else ""])
+    out.extend(ctx.get("titles", [])[:8])
     apps_, binds = list(ctx.get("apps") or []), list(ctx.get("binds") or [])
     while apps_ or binds:
         if apps_:
@@ -665,6 +725,12 @@ def terms(ctx: dict | None = None) -> list[str]:
         if binds:
             out.append(binds.pop(0))
     return [x for x in out if x]
+
+
+def cider_client(ad):
+    if hasattr(ad, "cider"):
+        return ad.cider
+    return shuush_cider.Cider() if _real(ad) else None
 
 
 def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: bool) -> dict | None:
@@ -686,12 +752,25 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
             return do.emit("not", take, cls, rt=rt, verb=v, say="Not done · window closed")
         return None
 
+    if v == "workspace_monitor":
+        screens = _screens(ad)
+        side = p["to"]
+        if side in ("left", "right"):
+            xs = [m.get("x", 0) for m in screens]
+            x = (min(xs) if side == "left" else max(xs)) if xs else None
+            hits = [m for m in screens if m.get("x", 0) == x]
+            screen = hits[0] if len(hits) == 1 else None
+        else:
+            screen = screen_for(side, screens)
+        if not screen:
+            return do.emit("not", take, cls, rt=rt, verb=v, say="Which screen?")
+        return run(op_plan(v, f"Workspace {p['n']} · {screen['name']}", v, cls, name=screen["name"], n=p["n"]))
     if v == "monitor":
         to = p["to"]
         word = f"Screen {to}" if isinstance(to, int) else {"next": "Next screen", "previous": "Previous screen",
                                                            "other": "Other screen", "left": "Left screen",
                                                            "right": "Right screen", "laptop": "Laptop screen",
-                                                           "main": "Main screen", "external": "External screen"}[to]
+                                                           "main": "Main screen", "external": "External screen", "big": "Big screen"}[to]
         if has_k and (v, to) in BINDS:
             return run(bind_plan((v, to), word, v, cls))
         s = screen_for(to, _screens(ad))
@@ -799,6 +878,13 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
         if has_k:
             return run({"do": "ipc", "target": "lock", "fn": "lock", "args": [], "say": "Locked", "verb": v, "class": cls})
         return run(cmd_plan(["loginctl", "lock-session"], "Locked", v, cls))
+    if v in ("cider", "media"):
+        client = cider_client(ad)
+        if client and (v == "cider" or hasattr(ad, "cider") or client.config.is_file()):
+            do.stage("action_start")
+            return shuush_cider.run(p, {"do": do, "rt": rt, "take": take, "ad": ad, "win": win}, client)
+        if v == "cider":
+            return do.emit("not", take, cls, rt=rt, verb=v, say="Cider isn’t available")
     if v == "media":
         op = p["op"]
         say = {"play_pause": "Play / pause", "play": "Playing", "pause": "Paused", "next": "Next track",
@@ -900,8 +986,41 @@ def open_named(name: str, win: dict, rt: Path, ad, take: str, heard: str, privat
         return do.ask(rt, take, cls, "Which one?", plans, heard, [do.label(w) for w in choices], verb=verb)
     plans = _launch_or_bind(name, cls, verb, ad)
     if not plans:
+        running = [do.friendly(w["class"]) for w in sorted(ad.windows(), key=lambda w: w.get("rank", 99))]
+        candidates = running + app_names(by_use(_apps(ad), launch_counts(ad), time.time() * 1000))
+        n = fold(name)
+        sq = re.sub(r"[^a-z0-9]", "", n)
+
+        def alike(candidate):
+            c = fold(candidate)
+            head = c.split()
+            if not head:
+                return 0.0
+            if len(sq) <= 2:
+                return 1.0 if head[0].startswith(sq) else 0.0
+            spelled = difflib.SequenceMatcher(None, sq, re.sub(r"[^a-z0-9]", "", c)).ratio()
+            # Sound keys of short words fold too much together ("kitty" and "go state" are both k-t).
+            sounded = grammar._similar(n, head[0]) if min(len(sq), len(head[0])) >= 4 else 0.0
+            return max(spelled, sounded)
+
+        # Closest sound first; among equals (one letter fits many), the windows open now, most recent first.
+        scored = {}
+        for a in candidates:
+            if a and a not in scored:
+                scored[a] = alike(a)
+        names = sorted((a for a, score in scored.items() if score >= 0.7), key=lambda a: -scored[a])
+        names = names[:5]
+        if not private:
+            do.keep_miss(heard, cls, "open " + names[0] if names else "")
+            if names:
+                options = ["open " + a for a in names]
+                plans = [{"do": "teach", "heard": grammar.normalise(heard), "means": o, "window": win,
+                          "class": cls, "verb": "teach"} for o in options]
+                return do.ask(rt, take, cls, f"Did you mean “{options[0]}”?" if len(names) == 1 else "Which app?",
+                              plans, heard, options, verb="teach", voice=len(names) > 1)
+        noun = "window" if verb == "focus" else "app"
         return do.emit("not", take, cls, rt=rt, verb=verb, heard=heard,
-                       say=("No app called " + name)[:48] if not private else "No app by that name")
+                       say=(f"No {noun} called " + name)[:48] if not private else f"No {noun} by that name")
     if len(plans) > 1 or plans[0].get("ask"):
         return do.ask(rt, take, cls, "Open which?", plans, heard, [pl["say"].removeprefix("Open ") for pl in plans],
                       verb=verb)
@@ -936,19 +1055,23 @@ def run_bind(said: str, win: dict, rt: Path, ad, take: str, heard: str, private:
 
 def vocabulary_context(ad) -> dict:
     """The names a command take can contain right now, for the recogniser's bias."""
-    wins = []
-    for w in ad.windows():
-        wins.append({"app": _do().friendly(w.get("class", "")), "rank": w.get("rank", 99)})
+    wins, titles = [], []
+    for w in sorted(ad.windows(), key=lambda row: row.get("rank", 99)):
+        cls = w.get("class", "")
+        wins.append({"app": _do().friendly(cls), "class": cls, "rank": w.get("rank", 99)})
+        if not _do().is_terminal(cls):
+            titles.extend(re.findall(r"(?<![\w/@.])[A-Za-z]{3,24}(?![\w/@.])", w.get("title", ""))[:2])
     k = kuwai(ad)
     try:
         entries = _apps(ad)
     except OSError:
         entries = []
-    return {"windows": wins, "apps": app_names(entries), "binds": bind_phrases(k.palette(), short=True)}
+    entries = by_use(entries, launch_counts(ad), time.time() * 1000)
+    return {"windows": wins, "titles": titles, "apps": app_names(entries), "binds": bind_phrases(k.palette(), short=True)}
 
 
 def vocab_path() -> Path:
-    return _do().rel.state_dir() / "shuush" / "do-vocabulary.json"
+    return _do().runtime() / "do-vocabulary.json"
 
 
 def write_vocabulary(ad, path: Path | None = None) -> bool:
@@ -967,7 +1090,8 @@ def write_vocabulary(ad, path: Path | None = None) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + f".{os.getpid()}")
-        tmp.write_text(body, encoding="utf-8")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(body)
         os.replace(tmp, path)
     except OSError:
         return False

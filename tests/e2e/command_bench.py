@@ -74,9 +74,9 @@ def after_terms(grammar_root: Path) -> list[str]:
     sys.path.insert(0, str(grammar_root / "libexec"))
     sys.path.insert(0, str(grammar_root / "tests" / "commands"))
     import desk
-    import shuush_command
+    import shuush_do
     import shuush_do_desktop
-    return shuush_command.terms(shuush_do_desktop.vocabulary_context(desk.Desk()))
+    return shuush_do.command_terms(shuush_do_desktop.vocabulary_context(desk.Desk()))
 
 
 def vocab_lines(which: str, grammar_root: Path) -> list[str]:
@@ -111,7 +111,7 @@ def wav(text: str, voice: str, rate: int) -> Path:
         raw = out.with_suffix(".raw.wav")
         subprocess.run(["espeak-ng", "-v", voice, "-s", str(rate), "-w", str(raw), "--", text], check=True,
                        capture_output=True)
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(raw), "-af", "adelay=300|300,apad=pad_dur=0.4",
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-threads", "1", "-filter_threads", "1", "-y", "-i", str(raw), "-af", "adelay=300|300,apad=pad_dur=0.4",
                         "-ar", "16000", "-ac", "1", str(out)], check=True, capture_output=True)
         raw.unlink()
     return out
@@ -122,7 +122,7 @@ def hear_one(cfg: Path, w: Path, scratch: Path) -> str:
     env.update({"XDG_CONFIG_HOME": str(cfg.parent.parent), "XDG_RUNTIME_DIR": str(scratch), "NO_COLOR": "1",
                 "XDG_STATE_HOME": str(scratch), "XDG_DATA_HOME": str(scratch)})
     p = subprocess.run(["nice", "-n", "19", str(BIN), "-c", str(cfg), "transcribe", str(w)], capture_output=True,
-                       text=True, env=env, timeout=120)
+                       text=True, env=env, timeout=120, check=True)
     return transcript(p.stdout or "")
 
 
