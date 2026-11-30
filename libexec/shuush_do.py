@@ -64,6 +64,7 @@ key bind by its description) are shuush_do_desktop's.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import difflib
 import fcntl
 import hashlib
@@ -167,6 +168,15 @@ def _jread(p: Path):
         return None
 
 
+_command_stages = contextvars.ContextVar("command_stages", default=None)
+
+
+def stage(name):
+    stages = _command_stages.get()
+    if stages is not None:
+        stages.setdefault(name, time.monotonic_ns())
+
+
 def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "", rt: Path | None = None,
          **extra) -> dict:
     rt = rt or runtime()
@@ -182,6 +192,10 @@ def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "
         row = {"ts": rel._iso(time.time()), "result": result, "app_class": cls}
         if extra.get("verb"):
             row["verb"] = extra["verb"]
+        stages = _command_stages.get()
+        if stages is not None:
+            marks = dict(stages, receipt=time.monotonic_ns())
+            row["timing_ms"] = {k: round((v - marks["release"]) / 1e6, 2) for k, v in marks.items()}
         if via:
             row["via"] = via
         if why:
@@ -272,6 +286,7 @@ class Hyprland:
             if isinstance(m, dict) and desktop.SCREEN_NAME.match(str(m.get("name") or "")):
                 ws = m.get("activeWorkspace") or {}
                 out.append({"name": str(m["name"]), "x": int(m.get("x") or 0), "focused": bool(m.get("focused")),
+                            "area": int(m.get("physicalWidth") or 0) * int(m.get("physicalHeight") or 0),
                             "workspace": int(ws.get("id") or 0) if isinstance(ws, dict) else 0})
         out.sort(key=lambda m: (m["x"], m["name"]))
         return out
@@ -303,6 +318,15 @@ class Hyprland:
         name = str(plan.get("name") or "")
         if op == "move_monitor" and win and desktop.SCREEN_NAME.match(name):
             return self._dispatch('hl.dsp.window.move({ %s, monitor = "%s" })' % (win, name))
+        if op == "workspace_monitor" and desktop.SCREEN_NAME.fullmatch(name):
+            n = int(plan.get("n") or 0)
+            if not 1 <= n <= 10:
+                return False
+            lua = ('if kuwai and kuwai.go_ws and kuwai.feature("per_monitor_ws") then '
+                   'for _, m in ipairs(hl.get_monitors()) do if m.name == "%s" then '
+                   'kuwai.go_ws(m.name, kuwai.workspaces.base(m) + %d); return true end end end; return false')
+            code, out = _run(["hyprctl", "repl", lua % (name, n)])
+            return code == 0 and out.strip() == "true"
         if op == "focus_monitor" and desktop.SCREEN_NAME.match(name):
             return self._dispatch('hl.dsp.focus({ monitor = "%s" })' % name)
         d = str(plan.get("dir") or "")
@@ -360,7 +384,12 @@ class Hyprland:
                                                    ["focuswindow", f"address:{addr}"])
 
     def workspace(self, n: int) -> bool:
-        return 1 <= n <= 10 and self._dispatch("hl.dsp.focus({ workspace = %d })" % n, ["workspace", str(n)])
+        """Workspace n the way Super+n goes there: kuwai's (this screen's own n), else Hyprland's."""
+        if not 1 <= n <= 10:
+            return False
+        if desktop.kuwai(self).available() and self._dispatch("kuwai.desktop(%d)" % n):
+            return True
+        return self._dispatch("hl.dsp.focus({ workspace = %d })" % n, ["workspace", str(n)])
 
     def close(self, addr: str) -> bool:
         return self.valid(addr) and self._dispatch("hl.dsp.window.close({ window = \"address:%s\" })" % addr,
@@ -942,6 +971,12 @@ def command_take(rt: Path, stamp: str) -> dict | None:
 
 def release(rt: Path | None = None, ad=None, **kw) -> dict:
     rt = rt or runtime()
+    release_ns = time.monotonic_ns()
+    wall = os.environ.get("SHUUSH_DO_RELEASE_AT", "").replace(",", ".")
+    if re.fullmatch(r"[0-9]+\.[0-9]+", wall):
+        lag = time.time() - float(wall)
+        if 0 <= lag < 60:
+            release_ns -= round(lag * 1e9)
     down = _read(rt / "do_down")
     with _lock(rt):
         card = seen_at(rt, down) if down else ""
@@ -961,7 +996,11 @@ def release(rt: Path | None = None, ad=None, **kw) -> dict:
             (rt / "do_take").unlink()
         return {"result": "cancelled", "take_id": str(cmd["take"])}
     if cmd:
-        return hear(rt, cmd, ad, **kw)
+        token = _command_stages.set({"release": release_ns})
+        try:
+            return hear(rt, cmd, ad, **kw)
+        finally:
+            _command_stages.reset(token)
     state = _read(rt / "state")
     if state in LIVE or state == "transcribing" or pending_ask(rt, at):
         return tap(rt, ad, card=card, at=at, **kw)
@@ -1032,8 +1071,11 @@ def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=ti
     win = rel._take_window(d)
     cls = str(win.get("class") or "")
     emit("hearing", take, cls, rt=rt, verb="listen")
+    stage("stop_request")
     (stop or stop_take)()
+    stage("stop_return")
     text = heard_text(d, clock, sleep)
+    stage("words_ready")
     with contextlib.suppress(OSError):
         (rt / "do_take").unlink()
     if text is None:
@@ -1245,6 +1287,7 @@ def confirm(rt: Path | None = None, ad=None, pick: int = 1, chosen: bool = False
 
 def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
     """Run one checked plan: keys to a window, focus, a workspace, a close; a module's own plans by that module."""
+    stage("action_start")
     for mod in MODULES:
         r = mod.act(plan, rt, ad, take, do=sys.modules[__name__])
         if r is not None:
@@ -1472,6 +1515,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     pane = _read(rt / "takes" / take / "kitty_pane") if take.isdigit() else ""
     ctx = {"do": sys.modules[__name__], "rt": rt, "ad": ad, "win": win, "take": take, "private": private, "heard": heard,
            "card": card, "at": at, "focus": focus_of(win, pane)}
+    stage("route_start")
     for mod in MODULES:
         r = mod.route(text, ctx)
         if r is not None:
@@ -1485,6 +1529,11 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         return emit("nothing", take, cls, rt=rt, verb="listen", say="Say a command", hint=list(grammar.HELP[:8]))
     if v == "miss":
         near, how_near = teachable(grammar.normalise(text), win, ad)
+        if not near and not private and not card and os.environ.get("SHUUSH_DO_MODEL"):
+            import shuush_do_model
+            stage("model_start")
+            near = shuush_do_model.propose(text, desktop.app_names(desktop._apps(ad)))
+            stage("model_end")
         if not private:
             keep_miss(heard, cls, near or p.get("near", ""))
         if near and not private:
@@ -1517,11 +1566,7 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
     if v == "focus":
         choices, how = match_window(p["name"], ad.windows())
         if not choices:
-            r = desktop.open_named(p["name"], win, rt, ad, take, heard, private, "focus")
-            if r.get("result") != "not":
-                return r
-            return emit("not", take, cls, rt=rt, verb="focus", heard=heard,
-                        say=("No window called " + p["name"])[:48] if not private else "No window by that name")
+            return desktop.open_named(p["name"], win, rt, ad, take, heard, private, "focus")
         plans = [{"do": "focus", "address": w["address"], "class": w["class"], "verb": "focus",
                   "say": "Go to " + (friendly(w["class"]) if how == "app" else label(w))} for w in choices]
         if how == "ask":
@@ -1671,4 +1716,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.modules["shuush_do"] = sys.modules[__name__]
     sys.exit(main(sys.argv[1:]))

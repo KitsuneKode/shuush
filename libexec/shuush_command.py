@@ -41,6 +41,7 @@ Verbs (a slot in <>):
 from __future__ import annotations
 
 import difflib
+from functools import lru_cache
 import json
 import os
 import re
@@ -159,6 +160,10 @@ def normalise(text: str) -> str:
         for w in TRAIL:
             if t.endswith(" " + w) and len(t) > len(w) + 1:
                 t, changed = t[: -len(w) - 1], True
+    words = t.split()
+    half = len(words) // 2
+    if half >= 2 and len(words) == 2 * half and words[:half] == words[half:]:
+        t = " ".join(words[:half])
     return t
 
 
@@ -321,6 +326,7 @@ def _unslip(t: str) -> str:
     return out.strip()
 
 
+@lru_cache(maxsize=4096)
 def phonetic(word: str) -> str:
     """A sound key for one word: letters that sound alike fold together, vowels after
     the first letter drop out ("send", "sand", "scent" -> "snt")."""

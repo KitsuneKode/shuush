@@ -390,3 +390,228 @@ def test_a_near_miss_is_offered_only_when_every_word_that_differs_sounds_alike(w
 def test_a_grammar_word_alone_never_runs_a_bind_by_the_head_of_its_description():
     pal = json.loads((LISTS / "palette.json").read_text())
     assert dd.match_bind("brightness", pal, loose=False)[0] == []
+
+
+def test_short_app_fragment_teaches_only_the_chosen_app(world):
+    rt, ad = world
+    entries = ad.apps() + [dict(fake.APPS[0], id="zed.desktop", name="Zed")]
+    ad.apps = lambda: entries
+    card = do.route("open z", ad.active(), rt, ad)
+    assert card["result"] == "ask" and card["voice"] and not ad.done
+    options = [o["say"] for o in card["options"]]
+    choice = options.index("open Zed") + 1
+    assert do.confirm(rt, ad, pick=choice, chosen=True, ask_id=card["ask_id"])["result"] == "did"
+    assert ad.kuwai.done == ["bind:Zed"] and not ad.done
+    assert do.route("open z", ad.active(), rt, ad)["result"] == "did"
+    assert ad.kuwai.done == ["bind:Zed", "bind:Zed"]
+
+
+def test_private_app_miss_never_writes_alias_or_heard_words(world):
+    rt, ad = world
+    r = do.route("open z", ad.active(), rt, ad, private=True)
+    assert r["result"] == "not" and "heard" not in r
+    assert not do.misses_log().exists() and not (rt / "do_ask.json").exists()
+
+
+def test_matching_app_uses_kuwai_bridge_and_an_old_kuwai_uses_original_path(world):
+    rt, ad = world
+    ad.kuwai.has_app_launcher = lambda: True
+    r = do.route("focus Discord", ad.active(), rt, ad)
+    assert r["result"] == "did" and ad.kuwai.done == ["ipc:apps open discord"] and not ad.done
+    ad.kuwai.has_app_launcher = lambda: False
+    assert do.route("focus Discord", ad.active(), rt, ad)["result"] == "did"
+    assert ad.kuwai.done[-1] == "bind:Discord" and not ad.done
+
+
+def test_ipc_discovery_requires_open_on_the_apps_target(monkeypatch):
+    kuwai = dd.Kuwai()
+    monkeypatch.setattr(kuwai, "available", lambda: True)
+    monkeypatch.setattr(dd.shutil, "which", lambda _: "/fake/qs")
+    for listing, expected in (("target apps\n  function open(desktopId: string): bool", True),
+                              ("target apps\n  function ping(): void\ntarget island\n  function open(x: string): void", False)):
+        def probe(argv):
+            assert argv == ["qs", "ipc", "-p", kuwai.shell(), "show"]
+            return 0, listing
+        monkeypatch.setattr(dd, "_run", probe)
+        assert kuwai.has_app_launcher() == expected
+
+
+def test_monitor_workspace_uses_kuwai_physical_monitor_base(monkeypatch):
+    calls = []
+    monkeypatch.setattr(do, "_run", lambda argv: (calls.append(argv) or (0, "true")))
+    h = do.Hyprland()
+    assert h.op("workspace_monitor", {"name": "DP-3", "n": 3})
+    [argv] = calls
+    assert argv[:2] == ["hyprctl", "repl"] and 'm.name == "DP-3"' in argv[2]
+    assert "kuwai.go_ws(m.name, kuwai.workspaces.base(m) + 3)" in argv[2]
+    assert not h.op("workspace_monitor", {"name": 'x")', "n": 3})
+    assert not h.op("workspace_monitor", {"name": "DP-3", "n": 11})
+    assert len(calls) == 1
+
+
+def test_cider_catalog_ambiguity_and_failure_do_not_control_other_players(world):
+    rt, ad = world
+    calls = []
+    class Cider:
+        def request(self, method, path, body=None):
+            calls.append((method, path, body))
+            if method == "GET":
+                return {"results": {"albums": {"data": [{"type": "albums", "id": "1", "attributes": {"name": "River"}}]},
+                                    "songs": {"data": [{"type": "songs", "id": "2", "attributes": {"name": "River"}}]}}}
+            raise OSError("offline")
+    ad.cider = Cider()
+    r = do.route("play River on Cider", ad.active(), rt, ad)
+    assert r["result"] == "ask" and len(r["options"]) == 2 and calls[0][0] == "GET"
+    p = do.confirm(rt, ad, pick=2, chosen=True, ask_id=r["ask_id"])
+    assert calls[-1] == ("POST", "playback/play-item", {"type": "albums", "id": "1"})
+    assert p["result"] == "failed" and not ad.done and not ad.kuwai.done
+
+
+def test_f10_vocabulary_keeps_title_words_only_in_private_runtime(world):
+    rt, ad = world
+    ad.wins[0]["title"] = "Juniper review"
+    ad.wins[2]["title"] = "Hiddenword terminal"
+    assert dd.write_vocabulary(ad)
+    file = dd.vocab_path()
+    assert file.parent == rt and file.stat().st_mode & 0o777 == 0o600
+    terms = json.loads(file.read_text())
+    assert {"Cider", "Juniper"} <= set(terms) and not {"DP-3", "eDP-1"} & set(terms)
+    assert "Hiddenword" not in terms and not do.ledger().exists()
+
+
+def test_model_only_proposes_and_private_commands_skip_it(world, monkeypatch):
+    import shuush_do_model as model
+    rt, ad = world
+    proposals = []
+    monkeypatch.setenv("SHUUSH_DO_MODEL", model.MODEL)
+    monkeypatch.setattr(model, "propose", lambda text, apps: proposals.append(text) or "open Discord")
+    r = do.route("could I have my chat back", ad.active(), rt, ad)
+    assert r["result"] == "ask" and not ad.done and not ad.kuwai.done
+    do.dismiss(rt, ask_id=r["ask_id"])
+    do.route("could I have my chat back", ad.active(), rt, ad, private=True)
+    assert proposals == ["could I have my chat back"]
+
+
+def test_model_rejects_output_outside_schema_and_skips_builds(monkeypatch):
+    import shuush_do_model as model
+    from types import SimpleNamespace
+    monkeypatch.setenv("SHUUSH_DO_MODEL", model.MODEL)
+    monkeypatch.setattr(model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    calls = []
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port) == ("127.0.0.1", 11434)
+        def request(self, method, path, raw, headers):
+            body = json.loads(raw)
+            assert body["options"]["num_gpu"] == 0 and body["keep_alive"] == "15s"
+            assert "format" in body and not body["think"]
+            calls.append(path)
+        def getresponse(self):
+            msg = {"command": "open", "argument": "invented"}
+            return SimpleNamespace(status=200, read=lambda size: json.dumps({"message": {"content": json.dumps(msg)}}))
+        def close(self):
+            pass
+    monkeypatch.setattr(model.http.client, "HTTPConnection", Connection)
+    assert model.propose("bring firefox back", ["Firefox"]) == ""
+    monkeypatch.setattr(model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    assert model.propose("bring firefox back", ["Firefox"]) == ""
+    assert calls == ["/api/chat"]
+
+
+def test_model_asks_only_an_ollama_on_this_machine(monkeypatch):
+    import shuush_do_model as model
+    monkeypatch.delenv("PP_LOCAL_URL", raising=False)
+    monkeypatch.delenv("SHUUSH_DO_MODEL_URL", raising=False)
+    assert model.endpoint() == ("127.0.0.1", 11434)
+    monkeypatch.setenv("PP_LOCAL_URL", "http://localhost:11500")
+    assert model.endpoint() == ("localhost", 11500)
+    for url in ("http://10.0.0.2:11434", "https://127.0.0.1:11434", "http://example.com", "http://127.0.0.1:x"):
+        monkeypatch.setenv("SHUUSH_DO_MODEL_URL", url)
+        assert model.endpoint() is None
+    monkeypatch.setenv("SHUUSH_DO_MODEL", model.MODEL)
+    assert model.propose("bring firefox back", ["Firefox"]) == ""
+
+
+def test_vocabulary_puts_the_apps_opened_most_lately_first(world):
+    rt, ad = world
+    entries = ad.apps()
+    last = entries[-1]["id"].removesuffix(".desktop")
+    ad.launch_counts = lambda: {last: {"n": 3, "t": 0}, "nothing-installed": {"n": 99, "t": 0}}
+    names = dd.vocabulary_context(ad)["apps"]
+    assert names[0] == entries[-1]["name"] and sorted(names) == sorted(dd.app_names(entries))
+    ad.launch_counts = lambda: {last: "junk"}
+    assert dd.vocabulary_context(ad)["apps"] == dd.app_names(entries)
+
+
+def test_a_repeated_command_counts_once_and_a_misheard_app_is_offered_by_sound(world):
+    rt, ad = world
+    assert g.normalise("Open Discord. Open Discord.") == "open discord"
+    assert g.normalise("go go") == "go go"
+    entries = ad.apps() + [dict(fake.APPS[0], id="com.mitchellh.ghostty.desktop", name="Ghostty")]
+    ad.apps = lambda: entries
+    for heard in ("Open Ghost Teep.", "Open go state."):
+        card = do.route(heard, ad.active(), rt, ad)
+        assert card["result"] == "ask" and card["options"][0]["say"] == "open Ghostty", heard
+        do.dismiss(rt, ask_id=card["ask_id"])
+    assert not ad.done and not ad.kuwai.done
+
+
+def test_cider_hears_place_on_as_play_song():
+    assert dd.words.parse("place on river on cider") == {"verb": "cider", "op": "search", "kind": "songs", "query": "river"}
+
+
+def test_cider_token_is_read_from_its_config_and_sent_only_as_a_header(tmp_path, monkeypatch):
+    import shuush_cider
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    cfg = tmp_path / "sh.cider.genten" / "spa-config.yml"
+    cfg.parent.mkdir()
+    client = shuush_cider.Cider()
+    assert client.token() == ""
+    cfg.write_text("connectivity:\n  apiTokens:\n    - {name: Other, token: aaa}\n    - {name: Shuush, token: bbb}\n")
+    assert client.token() == "bbb"
+    cfg.write_text("connectivity:\n  apiTokens:\n    - {name: Other, token: aaa}\n    - {name: More, token: ccc}\n")
+    assert client.token() == ""
+    cfg.write_text("connectivity: [unclosed")
+    assert client.token() == ""
+    cfg.write_text("connectivity:\n  apiTokens:\n    - {name: Other, token: aaa}\n")
+    sent = []
+
+    class Conn:
+        def __init__(self, host, port, timeout):
+            assert (host, port) == ("127.0.0.1", 10767)
+
+        def request(self, method, path, body, headers):
+            sent.append((method, path, body, headers))
+
+        def getresponse(self):
+            from types import SimpleNamespace
+            return SimpleNamespace(status=200, read=lambda n: b'{"data": {"name": "River"}}')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(shuush_cider.http.client, "HTTPConnection", Conn)
+    assert client.request("GET", "playback/now-playing") == {"name": "River"}
+    [(method, path, body, headers)] = sent
+    assert headers["apptoken"] == "aaa" and "aaa" not in path and body is None
+
+
+def test_a_bare_next_is_the_player_and_goes_to_cider_only_when_cider_is_set_up(world, tmp_path, monkeypatch):
+    assert dd.words.parse("next") == {"verb": "media", "op": "next"}
+    assert dd.words.parse("next on cider") == {"verb": "cider", "op": "next"}
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    import shuush_cider
+    assert not shuush_cider.Cider().config.is_file()
+
+
+def test_workspace_goes_through_kuwai_and_falls_back_when_it_has_no_desktops(monkeypatch):
+    calls = []
+    answers = {}
+    monkeypatch.setattr(do, "_run", lambda argv: (calls.append(argv[2]) or answers.get(argv[2], (0, "ok"))))
+    monkeypatch.setattr(dd, "kuwai", lambda ad=None: type("K", (), {"available": lambda self: True})())
+    h = do.Hyprland()
+    assert h.workspace(3) and calls == ["kuwai.desktop(3)"]
+    answers["kuwai.desktop(3)"] = (1, "error: attempt to call a nil value")
+    calls.clear()
+    assert h.workspace(3) and calls == ["kuwai.desktop(3)", "hl.dsp.focus({ workspace = 3 })"]
+    assert not h.workspace(11)

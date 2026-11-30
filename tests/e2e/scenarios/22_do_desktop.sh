@@ -3,7 +3,7 @@
 SCN_TIMEOUT=300
 scn_run() {
     do_reset
-    rm -f "$E2E_HOME/.config/shuush/command-aliases.tsv" "$E2E_HOME/.local/state/shuush/do-vocabulary.json"
+    rm -f "$E2E_HOME/.config/shuush/command-aliases.tsv" "$E2E_RT_VOX/do-vocabulary.json"
     target_kitty main "e2e-main" || { _rec false "the terminal starts" ok failed; return; }
     local main_log="$TARGET_KITTY_LOG" w0 v0 v1 probe_log="$E2E_ROOT/targets/kitty-voiceprobe.log"
     w0=$(wtype_lines)
@@ -42,10 +42,25 @@ DESK
     do_hold "sand"
     check_eq "the alias: next time those words are the command" "did|Sent · kitty" "$(do_res)|$(do_say)"
 
+    if [ "${E2E_ISOLATED:-0}" = 1 ]; then
+        do_hold "what is playing on Cider"
+        check_eq "Cider offline: no other player is controlled" "failed|Cider isn’t answering" "$(do_res)|$(do_say)"
+        check_true "key-up through action: timed receipt" jq -es 'last.timing_ms | (.action_start | type) == "number" and .receipt >= .action_start and .action_start >= .words_ready and .words_ready >= .stop_request' "$E2E_HOME/.local/state/shuush/do.jsonl"
+
+        local cider_log="$E2E_ROOT/targets/cider.jsonl" cider_pid
+        e2e_env python3 "$E2E_DIR/apps/cider_probe.py" "$cider_log" &
+        cider_pid=$!
+        do_hold "play song River on Cider"
+        check_eq "Cider plays the catalog item" '["/api/v2/playback/play-item",{"type":"songs","id":"42"}]' "$(jq -c 'select(.[0] == "/api/v2/playback/play-item")' "$cider_log")"
+        do_hold "like this song"
+        check_eq "Cider likes the track" '["/api/v2/library/now-playing/love",{}]' "$(tail -1 "$cider_log" | jq -c .)"
+        kill "$cider_pid" 2>/dev/null || true
+    fi
+
     do_hold "open the pod bay doors"
     check_eq "a name nothing has: nothing" "not" "$(do_res)"
     do_hold "open notifications"
     check_eq "a panel without kuwai: says so" "not|Needs kuwai" "$(do_res)|$(do_say)"
     check_true "no command was ever typed: keys only" wtype_only_keys "$w0"
-    check_eq "the vocabulary file names the app" yes "$(grep -qiE 'voice ?probe' "$E2E_HOME/.local/state/shuush/do-vocabulary.json" 2>/dev/null && echo yes)"
+    check_eq "the vocabulary file names the app" yes "$(grep -qiE 'voice ?probe' "$E2E_RT_VOX/do-vocabulary.json" 2>/dev/null && echo yes)"
 }
