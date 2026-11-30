@@ -46,7 +46,9 @@ prewarm() {
     { curl -fsS --max-time 5 "http://127.0.0.1:11435/warm?hold=900$also" \
         || curl -fsS --max-time 5 http://127.0.0.1:11435/warm; } >/dev/null 2>&1 & ;;
   esac
-  case " $PP_ORDER " in *" local "*) ;; *) return ;; esac
+  # Only when the local model is the first choice: as a last resort it would
+  # hold memory (and once took the GPU from the speech model) for nothing.
+  case "$PP_ORDER" in local|local\ *) ;; *) return ;; esac
   curl -fsS --max-time 30 "$PP_LOCAL_URL/api/generate" \
     -d "{\"model\":\"$PP_LOCAL_MODEL\",\"keep_alive\":\"30m\"}" >/dev/null 2>&1 &
 }
