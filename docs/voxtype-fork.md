@@ -67,6 +67,17 @@ streaming = true
 [parakeet]
 streaming = true
 streaming_final_pass = true
-vocabulary_file = "~/.config/voxtype/vocabulary.txt"
-corrections_file = "~/.config/voxtype/corrections.tsv"
+vocabulary_file = "~/.config/voxtype/parakeet-vocabulary.txt"
+corrections_file = "~/.config/voxtype/parakeet-corrections.tsv"
 ```
+
+Run `shuush learn sync-parakeet` to create both files. Shuush ranks already
+approved vocabulary by local usage and exports sound-alike aliases from your
+manual corrections and edits. It gives recurring mishearings priority within
+Parakeet's 128-term limit. Scoped and demoted corrections stay out of the
+global acoustic model. This applies to the fork's streaming Parakeet engine.
+
+Point the two settings at the generated files, then reload the daemon's
+configuration. Later changes to the files are picked up by the recognizer.
+Private takes and unapproved text never become vocabulary entries through this
+sync.

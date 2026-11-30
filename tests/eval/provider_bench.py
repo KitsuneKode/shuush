@@ -36,7 +36,7 @@ import shuush_eval as ev  # noqa: E402
 SETS = (("clipboard.jsonl", 34), ("selfcorrect-heldout.jsonl", 6))
 MODEL_VAR = {"opencode": "PP_OPENCODE_MODEL", "openrouter": "PP_OPENROUTER_MODELS",
              "cerebras": "PP_CEREBRAS_MODEL", "groq": "PP_GROQ_MODEL", "groq2": "PP_GROQ_MODEL",
-             "mistral": "PP_MISTRAL_MODEL", "gemini": "PP_GEMINI_MODEL", "deepinfra": "PP_DEEPINFRA_MODEL"}
+             "mistral": "PP_MISTRAL_MODEL", "cloudflare": "PP_CLOUDFLARE_MODEL", "gemini": "PP_GEMINI_MODEL", "deepinfra": "PP_DEEPINFRA_MODEL"}
 
 
 def pick_cases(n: int) -> list[dict]:
@@ -56,7 +56,8 @@ def pct(xs: list[float], q: float) -> float:
 def sandbox(provider: str, model: str) -> Path:
     box = ev.make_sandbox(True, ev.REPO)
     env = box / "config/voxtype/postprocess.env"
-    extra = [f'PP_ORDER="{provider}"']
+    # The local model would answer for a provider that failed.
+    extra = [f'PP_ORDER="{provider}"', "PP_LOCAL_FALLBACK=0"]
     if model and provider in MODEL_VAR:
         extra.append(f'{MODEL_VAR[provider]}="{model}"')
     with env.open("a", encoding="utf-8") as f:

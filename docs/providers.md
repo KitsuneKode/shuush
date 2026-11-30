@@ -2,47 +2,114 @@
 
 Cleanup sends each dictation, with the window title and the terms it picked
 from the screen and the clipboard, to one model. Dictation is private, so a
-provider here must not train on it, and the one that cleans most takes should
-be the model the prompt was tuned on: **Qwen3.8 27B** (`qwen/qwen3.8-27b`).
+provider here must not train on it. Saved history, outcome logs and
+`corrections.tsv` stay on this computer; a take's hints (only the learned
+mishearings that occur in that take) and the vocabulary go with the request.
 
 Checked on 2026-11-30. Free tiers change every few months: check the
 provider's own page before relying on a number here.
 
-## What to use
+## The free chain
 
-| # | Provider and model | Cost | Limits | Keeps or trains on your words | Measured |
-|---|---|---|---|---|---|
-| 1 | **OpenRouter**, `qwen/qwen3.8-27b`, private routing | about $0.04–0.45 in / $1.25–3.20 out per million tokens, by the provider it picks | none to speak of once you have credit; $10 of credit ever bought also lifts free models to 1,000 requests a day | No: shuush asks only for providers that keep no data | same model as Groq; one call answered from CoreWeave |
-| 2 | **Groq**, `qwen/qwen3.8-27b`, Developer plan (pay as you go) | $0.80 in / $4.00 out | far above the free 200k tokens a day | Keeps nothing by default; Zero Data Retention can be turned on | 414 ms typical, 1.1 s slow (349 takes) |
-| 3 | **Cerebras**, `qwen-3.8-27b`, pay as you go | $0.99 in / $1.49 out; $5 trial credit with a card | 300 requests a minute | Keeps nothing | not measured (no key) |
-| 4 | **Mistral**, `mistral-small-latest`, free plan | free | about 1 request a second | Trains on the free plan **unless you turn it off** | not measured (no key) |
-| 5 | **Groq** free, two accounts | free | 200k tokens and 1,000 requests a day each | Keeps nothing by default | as above, until the day's quota is gone |
+```sh
+PP_ORDER="groq cloudflare local"
+```
 
-At about 3,000 tokens a take and 20 takes a day, a paid Qwen3.8 27B costs well
-under $1 a month on OpenRouter and about $2 on Groq or Cerebras. Eval runs
-against the same key cost far more than dictation: keep them on a key of
-their own.
+| # | Provider and model | Free limit | Keeps or trains on your words | Measured here |
+|---|---|---|---|---|
+| 1 | **Groq** free, `qwen/qwen3.8-27b` | 1,000 requests and 200,000 tokens a day: about 60 takes at ~3,000 tokens each | Keeps nothing by default (logs up to 30 days only for abuse or reliability); Zero Data Retention can be turned on | 414 ms typical, 1.1 s slow (349 takes); the model the prompt was tuned on |
+| 2 | **Cloudflare Workers AI** free, `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | 10,000 Neurons a day (resets 00:00 UTC): about 100 takes; `@cf/meta/llama-3.1-8b-instruct-fp8-fast` costs a fifth as much | Does not train on it, and keeps nothing after the answer | not measured (no key; a test would spend the quota) |
+| 3 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
 
-Not recommended:
+The local model is added after the cloud ones on its own
+(`PP_LOCAL_FALLBACK=1`), and the cloud providers leave it
+`PP_LOCAL_RESERVE_MS` (2.8 s) of the take's budget. When every model fails,
+the gate's rules still remove restarts, false starts, fillers and spelled or
+"no, …" corrections before the words are typed.
 
-- **OpenRouter's free models** (`google/gemma-4-31b-it:free` and `…26b…:free`)
-  are served from Google AI Studio's shared free pool. On 2026-11-30 all 23
-  calls answered 429 ("temporarily rate-limited upstream"): as a backup it did
-  not work.
-- **OpenCode's free models** answer only inside the OpenCode app (its docs:
-  "Free-tier chat models require OpenCode"); its paid models need credits.
-- **Gemini's free tier**: Google may use the requests to improve its products
-  and people may read them, and its terms ask you not to send personal
-  information.
-- **NVIDIA NIM**: for evaluation only. **GitHub Models**: retired on
-  2026-07-30. **SambaNova** free: 20 requests a day. **Chutes**: no free tier
-  since 2026-03. **Cerebras** free: ended; trial credit only.
+Sources: [Groq rate limits](https://console.groq.com/docs/rate-limits),
+[Groq data](https://console.groq.com/docs/your-data),
+[Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/),
+[Workers AI data use](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
 
-Projects that pool many free tiers behind one endpoint (FreeLLMAPI and its
-forks, "billions of tokens a month") add up free quotas that are each small,
-shared and often busy, and send your words to whichever provider has room,
-including ones that train on them. Their own terms review marks Gemini and
-NVIDIA "caution" and Cohere "avoid". Not a fit for private dictation.
+### Measured offline
+
+`tests/eval/disfluency_bench.py`, in a network namespace with only loopback
+(no provider can be reached), on the same cases before (main e653790) and
+after this change. `disfluencies.jsonl` is 152 cases in four profiles with
+traps (meant repetition, quotes, code); `disfluencies-heldout.jsonl` is 41
+phrasings the rules were not written against.
+
+| Set | Rules only, before → after | Qwen3 4B, before → after | Qwen3 4B model time, p50 / p95 |
+|---|---|---|---|
+| 152 cases | 60 → 145 | 72 → 138 | 263 / 382 ms (RTX 4050) |
+| 41 held out | 19 → 41 (37 on its first, blind run) | 24 → 39 | 292 / 685 ms (RTX 4050); 7.0 / 17.0 s on the CPU alone, 38 of 41 |
+
+The model's misses are mostly punctuation the cases count strictly
+("Buy milk, buy eggs." for "Buy milk buy eggs."), plus the context cases,
+which need the real screen. On the CPU alone the 4B model is too slow for
+the take's budget: give it the GPU, or raise `PP_BUDGET_MS`,
+`PP_LOCAL_RESERVE_MS` and `PP_LOCAL_TIMEOUT` together.
+
+## Not free, or not for this
+
+- **Mistral**: its Free plan "doesn't include API access"; the API is pay as
+  you go, and trains on requests unless Admin → Privacy is turned off.
+  [Plans](https://docs.mistral.ai/deployment/ai-studio/tier),
+  [training opt-out](https://help.mistral.ai/en/articles/455207-can-i-opt-out-of-my-input-or-output-data-being-used-for-training)
+- **OpenCode's free models** answer only inside OpenCode: "Free-tier chat
+  models require OpenCode"; other clients get HTTP 403 even with a key, and
+  since 2026-11-25 the terms forbid making the service or a key available
+  to a third party. Sending cleanup through `opencode serve` would be the
+  same use from outside, so shuush does not. Unpaid accounts' content may
+  be used to improve the service. Its paid models stay available with
+  credits (`opencode`). [Zen](https://opencode.ai/docs/zen/),
+  [harnesses](https://opencode.ai/docs/console/harnesses),
+  [terms](https://opencode.ai/legal/terms-of-service)
+- **GitHub Student Developer Pack**: Copilot Student is free for verified
+  students, but it is an editor and chat benefit with automatic model
+  choice and no API for another app. GitHub Models, the inference API, was
+  retired on 2026-07-30. [Pack](https://education.github.com/pack),
+  [Copilot plans](https://docs.github.com/en/copilot/get-started/plans),
+  [retirement](https://github.blog/changelog/2026-07-30-github-models-is-now-retired/)
+- **Azure for Students** (reached through the same student status): USD 100
+  of credit for 12 months, no card, renewable each year while a student;
+  Azure OpenAI is among the products it covers. It is credit that runs
+  out, not a free tier: if you use it, deploy a small model, keep the
+  spending limit on and watch the balance.
+  [Offer](https://azure.microsoft.com/en-us/free/students/)
+- **Gemini's free tier**: Google may use the requests to improve its
+  products and people may read them.
+- **OpenRouter's free models** are served from a shared pool: on 2026-11-30
+  all 23 calls answered 429.
+- **NVIDIA NIM**: evaluation only. **SambaNova** free: 20 requests a day.
+  **Cerebras** free: ended; trial credit only.
+
+Projects that pool many free tiers behind one endpoint send your words to
+whichever provider has room, including ones that train on them. Not a fit
+for private dictation.
+
+## Setting up the free chain
+
+1. **Local model** (once). Ollama on loopback, its models in the cache:
+
+   ```sh
+   df -h ~/.cache          # leave 15 GB free after the 2.5 GB download
+   OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 \
+     OLLAMA_MODELS="$HOME/.cache/kw/models/ollama" ollama serve
+   # in another terminal:
+   OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3:4b-instruct-2507-q4_K_M
+   ```
+
+   A user service with the same environment keeps it running after login.
+   The recording watcher warms the model when `local` is in `PP_ORDER`.
+2. **Groq** free key as `GROQ_API_KEY` ([keys](https://console.groq.com/keys)).
+   Optionally turn on Zero Data Retention under Settings → Data Controls.
+3. **Cloudflare**: on Workers Free, create an API token with Workers AI
+   Read and Edit for your account ([REST API setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
+   Save it as `CLOUDFLARE_API_TOKEN` and put the 32-character account id in
+   `~/.config/voxtype/postprocess.env` as `PP_CLOUDFLARE_ACCOUNT_ID="…"`.
+4. Set `PP_ORDER="groq cloudflare local"` in the same file.
 
 ## Adding a key
 
@@ -52,23 +119,21 @@ only. Shuush Studio → Providers → **Add key** writes it for you; by hand:
 ```sh
 f=~/.config/voxtype/secrets.env
 touch "$f" && chmod 600 "$f"
-read -rs -p 'Key: ' k && printf 'OPENROUTER_API_KEY="%s"\n' "$k" >> "$f"; unset k
+read -rs -p 'Key: ' k && printf 'CLOUDFLARE_API_TOKEN="%s"\n' "$k" >> "$f"; unset k
 ```
 
 `read -s` keeps the key off the screen and out of your shell history. Never
 put a key on a command line (`echo KEY=… >>` is saved in history and seen by
 other programs while it runs).
 
-| Provider | Name in `secrets.env` | Where to get it | Then |
-|---|---|---|---|
-| OpenRouter | `OPENROUTER_API_KEY` | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys); credit at [openrouter.ai/settings/credits](https://openrouter.ai/settings/credits) | In [privacy settings](https://openrouter.ai/settings/privacy) turn off providers that may train, for paid and free models. Set `PP_OPENROUTER_MODELS="qwen/qwen3.8-27b"`. |
-| Groq | `GROQ_API_KEY` (`GROQ_API_KEY2` for a second account) | [console.groq.com/keys](https://console.groq.com/keys); the Developer plan under Settings → Billing | Optionally turn on Zero Data Retention under Settings → Data Controls. |
-| Cerebras | `CEREBRAS_API_KEY` | [cloud.cerebras.ai](https://cloud.cerebras.ai/) | Add `cerebras` to `PP_ORDER`. |
-| Mistral | `MISTRAL_API_KEY` | [console.mistral.ai/api-keys](https://console.mistral.ai/api-keys) | First turn off training: Admin → Privacy. Then add `mistral` to `PP_ORDER`. |
-| OpenCode | `OPENCODE_API_KEY` | [opencode.ai/auth](https://opencode.ai/auth), with credits | Add `opencode` to `PP_ORDER`. |
-
-Order them in `PP_ORDER` in `~/.config/voxtype/postprocess.env`, the best
-first, for example `PP_ORDER="openrouter groq groq2 cerebras"`.
+| Provider | Name in `secrets.env` | Where to get it |
+|---|---|---|
+| Groq | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Cloudflare | `CLOUDFLARE_API_TOKEN` | [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) |
+| OpenRouter (paid) | `OPENROUTER_API_KEY` | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) |
+| Cerebras (paid) | `CEREBRAS_API_KEY` | [cloud.cerebras.ai](https://cloud.cerebras.ai/) |
+| Mistral (paid) | `MISTRAL_API_KEY` | [console.mistral.ai/api-keys](https://console.mistral.ai/api-keys) |
+| OpenCode (credits) | `OPENCODE_API_KEY` | [opencode.ai/auth](https://opencode.ai/auth) |
 
 ## When a quota runs out
 
@@ -79,22 +144,34 @@ provider whose keys are all out is skipped until its reset, without a request.
 - When a backup model cleans a take because the first provider is out, a
   notification says so once, "Cleanup is using the backup model until 12:30",
   and the pill's ending reads "Typed · backup cleanup".
-- When every provider is out, "Cleanup is off until 12:30: words are typed as
-  heard", and the pill reads "Typed as heard · cleanup is off".
+- When no model answers, "Cleanup is off until 12:30", and the pill reads
+  "Typed as heard · cleanup is off" (the gate's rules still ran).
 - When the first provider is back, one more notification says so.
 
-Shuush Studio → Providers shows each provider's state, what is left today,
-when it resets, how fast it has been and how it scored on the test set.
+Shuush Studio shows, for every take, the raw and the clean text, which
+provider and model cleaned it (or "Typed as heard" and why), the time it
+took and each word it repaired. **Not cleaned** lists the takes no model
+cleaned. Studio's re-clean runs on the local model only.
 
-## Measuring a provider
+## Measuring
+
+Without spending any quota:
 
 ```sh
-python3 tests/eval/provider_bench.py openrouter --model qwen/qwen3.8-27b --save
+unshare -rn python3 tests/eval/disfluency_bench.py                 # rules only
+unshare -rn python3 tests/eval/disfluency_bench.py --cases tests/eval/disfluencies-heldout.jsonl
 ```
 
-It runs 40 synthetic cases (the clipboard set, where the model matters most,
-and six self-corrections) through the real cleanup with only that provider,
-logs each call in `tests/eval/results/calls.log`, and prints accuracy,
-answers kept, rejections and latency. Without a model, 8 of the 40 pass.
-`--save` gives Studio and `PP_POOL=measured` the result. It never runs Groq
-unless `BENCH_ALLOW_GROQ=1`: its daily quota is the one dictation uses.
+For the local model, start Ollama on `127.0.0.1:17434` inside the same
+namespace (`unshare -rn sh -c 'ip link set lo up; …'`) and add
+`--model qwen3:4b-instruct-2507-q4_K_M`. `--repo` runs another checkout.
+
+A hosted provider:
+
+```sh
+python3 tests/eval/provider_bench.py cloudflare --n 10 --save
+```
+
+It logs each call in `tests/eval/results/calls.log`. It never runs Groq
+unless `BENCH_ALLOW_GROQ=1`: its daily quota is the one dictation uses. Any
+hosted run belongs on a key of its own, never the dictation key.

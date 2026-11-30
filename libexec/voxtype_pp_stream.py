@@ -170,7 +170,7 @@ def note_headers(resp, err: bytes) -> None:
 
 
 def stream_deltas(url: str, body: dict, key: str, first_byte_s: float, idle_s: float, total_s: float):
-    """Yield (content_delta, finish_reason) from an OpenAI-compatible SSE stream."""
+    """Yield (content_delta, finish_reason, reported_model) from an OpenAI-compatible SSE stream."""
     u = urllib.parse.urlsplit(url)
     conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
     conn = conn_cls(u.hostname, u.port, timeout=first_byte_s)
@@ -207,7 +207,7 @@ def stream_deltas(url: str, body: dict, key: str, first_byte_s: float, idle_s: f
             msg = json.loads(payload)
             choice = (msg.get("choices") or [{}])[0]
             delta = (choice.get("delta") or {}).get("content") or ""
-            yield delta, choice.get("finish_reason")
+            yield delta, choice.get("finish_reason"), msg.get("model")
 
 
 # Milliseconds from start to the first printed text, for the log line.
@@ -355,6 +355,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
     last_byte_mono: int | None = None
     timing_dir = os.environ.get("PP_TIMING_DIR", "").strip()
     timing_out = os.environ.get("PP_STREAM_TIMING_OUT", "").strip()
+    reported_model = ""
 
     def _now_mono() -> int:
         if _timing is not None:
@@ -369,7 +370,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                 pass
         if timing_out:
             try:
-                payload = {}
+                payload = {"model": reported_model}
                 if first_byte_mono is not None:
                     payload["cleanup_first_byte"] = first_byte_mono
                 if last_byte_mono is not None:
@@ -380,8 +381,10 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                 pass
 
     try:
-        for delta, fin in stream_deltas(url, body, key, first_byte_s, idle_s, total_s):
+        for delta, fin, model in stream_deltas(url, body, key, first_byte_s, idle_s, total_s):
             finish = fin or finish
+            if isinstance(model, str) and model:
+                reported_model = model
             if not delta:
                 continue
             now_m = _now_mono()
@@ -502,7 +505,7 @@ def _selftest() -> int:
     ]
     real, bad = stream_deltas, 0
     for raw, deltas, ok in cases:
-        stream_deltas = lambda *a, d=deltas, **k: iter([(x, None) for x in d] + [("", "stop")])  # noqa: E731
+        stream_deltas = lambda *a, d=deltas, **k: iter([(x, None, None) for x in d] + [("", "stop", None)])  # noqa: E731
         saved, sys.stdout = sys.stdout, io.StringIO()
         try:
             code, text = run("http://fake", {}, raw, "")

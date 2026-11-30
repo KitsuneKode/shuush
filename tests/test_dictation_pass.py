@@ -828,3 +828,23 @@ def test_live_osd_poll_fallback_without_inotifywait(tmp_path: Path) -> None:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_cloud_request_carries_hints_previous_take_and_vocabulary(tmp_path: Path) -> None:
+    """The learned mishearings are how an accent fix reaches a cloud model."""
+    p, msg, _, _ = _run_pp_script(
+        LIBEXEC / "voxtype-postprocess.sh", tmp_path, "did clawed fix the codecs release",
+        target_win={"address": "0x1", "class": "zen", "title": "Docs", "pid": 10},
+        screen_ctx={"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
+        extra_env={"VOXTYPE_CONTEXT": "we moved the build to friday",
+                   "PP_DUMP_MESSAGES_LOCAL": str(tmp_path / "local.json")},
+    )
+    assert p.returncode == 0
+    cloud = json.loads(msg)
+    local = json.loads((tmp_path / "local.json").read_text())
+    for request in (cloud, local):
+        user = request[-1]["content"]
+        assert "<hints>" in user and "Claude" in user
+        assert "<previous>we moved the build to friday</previous>" in user
+    assert "Spell these exactly: Hyprland, Waybar, Next.js." in cloud[0]["content"]
+    assert "Vocabulary: Hyprland, Waybar, Next.js" in local[0]["content"]

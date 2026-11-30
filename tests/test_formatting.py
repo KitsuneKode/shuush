@@ -385,7 +385,7 @@ def test_eval_runs_the_real_pipeline_offline_on_the_example_cases(tmp_path):
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stderr
     rows = [json.loads(line) for line in out.read_text().splitlines()]
-    assert rows and all(r["via"] in ("passthrough", "short") for r in rows)
+    assert rows and all(r["via"] in ("passthrough", "short", "rules") for r in rows)
     assert sum(r["pass"] for r in rows) >= len(rows) - 1
 
 
@@ -592,3 +592,54 @@ def test_clipboard_terms_never_carry_a_secret_or_a_link_id():
     assert "sk-" not in got and "ghp_" not in got and "1AbC2dEf3GhI4jKl5MnO" not in got
     assert "docs" in got
     assert gate.clipboard_terms("Tr0ub4dor&3xyz", "") == ""
+
+
+def test_disfluency_gate_repairs_restarts_without_touching_literals():
+    req = {"raw": 'So if you so if you see "um very very", use the image or like run it.', "format": True}
+    prepared = gate.prepare_payload(req)
+    assert prepared["hard"] == 'So if you see "um very very", use the image or run it.'
+    assert gate.constrain(prepared["hard"], 'So if you see "very", use the image or run it.') == prepared["hard"]
+
+
+def test_explicit_resaying_uses_a_grounded_spelling():
+    raw = "Open PilotDusk—PilotDesk and check the inbox."
+    assert gate.repair_resaid_word(raw, "", "agent", "code") == raw
+    assert gate.repair_resaid_word(raw, "PilotDesk", "agent", "code") == "Open PilotDesk and check the inbox."
+    assert gate.repair_resaid_word(raw, "PilotDusk, PilotDesk", "agent", "code") == raw
+
+
+@pytest.mark.parametrize("text", [
+    "I was, I think, wrong about that.",
+    "Ask him, no, wait.",
+    "Use the use case doc.",
+    "Make a make target for tests.",
+    "Thank you you guys are great.",
+    "That that is the plan.",
+    "It was very very slow.",
+    "No, no, no, that is wrong.",
+    "I would like run a quick test.",
+    "Is it done? No, not yet.",
+])
+def test_disfluency_rules_keep_what_was_meant(text):
+    assert fmt.pre_llm(text) == text
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("When you when you are ready, call me.", "When you are ready, call me."),
+    ("After the after lunch, ping me.", "After lunch, ping me."),
+    ("Create a create the config file.", "Create the config file."),
+    ("Invite Anika, no, Anita to the call.", "Invite Anita to the call."),
+    ("Should I install the DMG or like run it in Linux?", "Should I install the DMG or run it in Linux?"),
+])
+def test_disfluency_rules_on_phrasings_they_were_not_tuned_on(raw, want):
+    assert fmt.pre_llm(raw) == want
+
+
+def test_a_clause_that_opens_with_when_is_not_a_question():
+    assert not fmt._QUESTION_START.match("When you are ready, call me")
+    assert fmt._QUESTION_START.match("When is the demo")
+
+
+def test_a_reply_that_only_joins_two_words_keeps_the_heard_spacing():
+    raw = 'Write "very very very" in the example.'
+    assert gate.constrain(raw, 'Write "very very very"in the example.') == raw

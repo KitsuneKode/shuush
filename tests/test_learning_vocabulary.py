@@ -551,3 +551,22 @@ def test_offline_replay_readonly_and_scoping_reduces_false_positives(
     ).stdout
     parsed = json.loads(out)
     assert parsed["takes"] == 4 and parsed["false_positives"] == 0
+
+
+def test_parakeet_exports_confirmed_aliases_with_local_history(tmp_path, monkeypatch):
+    conf, state, _rt, learn, _gate, _ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
+    learn.remember("keera", "Kira", "user")
+    learn.remember("kalliko", "Kaliko", "edit-watch")
+    learn.remember("tohvi", "Tovi", "auto")
+    learn.remember("melena", "Milena", "user", scope="terminal")
+    learn.remember("dareen", "Darin", "user")
+    learn.demote_rule("dareen")
+    hist = state / "voxtype/history.jsonl"
+    hist.parent.mkdir(parents=True, exist_ok=True)
+    hist.write_text(json.dumps({"raw": "I saw kalliko", "clean": "I saw Kaliko"}) + "\n")
+
+    result = learn.sync_parakeet_vocab(hist)
+    aliases = (conf / "parakeet-corrections.tsv").read_text().splitlines()
+    assert result["aliases"] == 2
+    assert aliases == ["kalliko\tKaliko", "keera\tKira"]
+    assert (conf / "parakeet-vocabulary.txt").read_text().splitlines()[2] == "Kaliko"

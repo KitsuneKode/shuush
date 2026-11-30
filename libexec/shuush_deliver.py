@@ -912,12 +912,12 @@ class DeliveryServer:
             except (OSError, ValueError):
                 meta = {}
         if job.skip_event.is_set() and not job.cancel_event.is_set():
-            return job.raw, {"via": "skip", "private": is_private_take(voxtype_rt(), job.capture_dir), "mode": job.mode, "pp_ms": 0, "llm_ms": 0}
+            return job.raw, {"via": "skip", "reason": "user_skipped", "private": is_private_take(voxtype_rt(), job.capture_dir), "mode": job.mode, "pp_ms": 0, "llm_ms": 0}
         if not meta and p.returncode != 0:
             # Fail-safe: never drop words on unexpected cleanup crash unless private or command mode.
             priv = is_private_take(voxtype_rt(), job.capture_dir) or job.bad_id
             fallback_text = "" if job.mode == "command" else job.raw
-            return fallback_text, {"via": "private" if priv else "passthrough", "private": priv, "mode": job.mode, "pp_ms": 0, "llm_ms": 0}
+            return fallback_text, {"via": "private" if priv else "passthrough", "reason": "worker_failed", "private": priv, "mode": job.mode, "pp_ms": 0, "llm_ms": 0}
         return text, meta
 
     def _run_streaming_take(self, job: TakeJob, env: dict[str, str], rt: Path, toml_doc: dict, meta_out: Path) -> None:
@@ -1394,6 +1394,9 @@ class DeliveryServer:
             "RV_TS": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "RV_MODE": mode,
             "RV_VIA": via,
+            "RV_MODEL": str(meta.get("model") or ""),
+            "RV_CLEANUP_NOTE": str(meta.get("note") or ""),
+            "RV_CLEANUP_REASON": str(meta.get("reason") or ""),
             "RV_RAW": job.raw,
             "RV_CLEAN": text,
             "RV_PP": str(int(meta.get("pp_ms") or 0)),

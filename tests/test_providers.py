@@ -279,3 +279,94 @@ def test_bench_never_spends_groq_by_default():
     r = subprocess.run(["python3", str(ROOT / "tests/eval/provider_bench.py"), "groq", "--n", "1"],
                        capture_output=True, text=True, timeout=20, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 2 and "BENCH_ALLOW_GROQ" in r.stderr
+
+
+def test_blocked_cloud_uses_local_and_records_the_model(tmp_path, take_env):
+    paths = []
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            paths.append(self.path)
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert body["model"] == "qwen3:4b-instruct-2507-q4_K_M"
+            assert body["think"] is False
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"model":"local-actual-model","message":{"content":"Send the report on Monday."},"done_reason":"stop"}')
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Endpoint)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    conf = tmp_path / "config/voxtype/postprocess.env"
+    conf.write_text(f'PP_ORDER="groq"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\nPP_KEEP_ON_CLIPBOARD=0\n')
+    block(tmp_path, "groq")
+    try:
+        out, pill = run_take(tmp_path, take_env)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert paths == ["/api/chat"]
+    assert out == "Send the report on Monday."
+    assert pill[1] == "local" and pill[3].strip() == "backup"
+    hist = tmp_path / "state/voxtype/history.jsonl"
+    row = json.loads(wait_for(hist))
+    assert row["via"] == "local" and row["model"] == "local-actual-model"
+    assert row["cleanup_note"] == "backup" and row["cleanup_reason"] == "primary_blocked"
+    assert row["raw"] == "send the report on monday"
+    assert row["clean"] == out
+    assert row["pp_ms"] >= row["llm_ms"] > 0
+
+
+def test_provenance_handles_legacy_rows_and_skipped_takes():
+    from voxtype_storage import cleanup_provenance, needs_cleanup
+
+    raw = {"via": "passthrough", "cleanup_reason": "budget"}
+    assert cleanup_provenance(raw) == ("Typed as heard", "Cleanup ran out of time")
+    assert needs_cleanup(raw)
+    assert cleanup_provenance({"via": "groq"}) == ("groq · model unrecorded", "")
+    assert needs_cleanup({"via": "local-partial"})
+    assert not needs_cleanup({"via": "rules", "raw": "the the report", "clean": "the report"})
+    assert not needs_cleanup({"via": "passthrough", "original_clean": "one", "clean": "One"})
+
+
+def test_rules_after_a_failed_model_is_not_cleaned_and_says_so():
+    from voxtype_storage import cleanup_provenance, needs_cleanup
+
+    failed = {"via": "rules", "cleanup_reason": "provider_blocked", "raw": "the the report", "clean": "The report"}
+    assert cleanup_provenance(failed) == ("Typed as heard, after local rules", "A provider was unavailable or rate limited")
+    assert needs_cleanup(failed)
+    off = {"via": "rules", "cleanup_reason": "model_disabled"}
+    assert cleanup_provenance(off) == ("Cleaned by local rules", "Model disabled for this destination")
+    assert not needs_cleanup(off)
+
+
+@pytest.mark.parametrize("reply", [":\n\nSend the report on Monday.", ",\n\nSend the report on Monday.",
+                                   "---\n\nSend the report on Monday."])
+def test_a_leading_line_of_only_punctuation_is_not_typed(tmp_path, take_env, reply):
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"message": {"content": reply}, "done_reason": "stop"}).encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Endpoint)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    conf = tmp_path / "config/voxtype/postprocess.env"
+    conf.write_text(f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:{server.server_port}"\nPP_KEEP_ON_CLIPBOARD=0\n')
+    try:
+        out, _ = run_take(tmp_path, take_env)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert out == "Send the report on Monday."

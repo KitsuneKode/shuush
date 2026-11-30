@@ -48,3 +48,65 @@ def update_history(path, entry, changes):
                 atomic_write(path, "\n".join(lines) + "\n")
                 return True
         return False
+
+
+# Existing history rows still carry their original route, even without a model ID.
+CLEANUP_REASONS = {
+    "budget": "Cleanup ran out of time",
+    "provider_blocked": "A provider was unavailable or rate limited",
+    "primary_blocked": "Primary provider was unavailable or rate limited",
+    "rejected": "A model reply failed the transcript checks",
+    "unavailable": "No model returned a usable reply",
+    "worker_failed": "Cleanup did not finish",
+    "model_disabled": "Model disabled for this destination",
+    "user_skipped": "Cleanup skipped on request",
+    "partial": "The end was typed as heard after the model stopped",
+}
+TYPED_RAW_ROUTES = frozenset({"passthrough", "skip", "short", "raw"})
+
+
+def cleanup_provenance(row):
+    via = row.get("via") or ""
+    reason = CLEANUP_REASONS.get(row.get("cleanup_reason", ""), "")
+    if not via:
+        return "Cleanup unknown", "This take has no cleanup record"
+    if via in TYPED_RAW_ROUTES:
+        default_reason = {"skip": "Fast path or cleanup skipped", "short": "Short or numbers-only take",
+                          "raw": "Cleanup bypassed"}.get(via, "No usable cleanup was recorded")
+        label = "Cleaned by local rules" if via in {"skip", "short"} and not needs_cleanup(row) else "Typed as heard"
+        return label, reason or default_reason
+    if via == "rules":
+        if model_failed(row):
+            # The pill's ending for this take reads "cleanup is off".
+            return "Typed as heard, after local rules", reason
+        return "Cleaned by local rules", reason
+    if via == "snippet":
+        return "Expanded snippet", reason
+    if via == "spec":
+        return "Cleaned while recording", reason
+    provider = via.removesuffix("-partial")
+    model = row.get("model") or "model unrecorded"
+    label = f"{provider} · {model}"
+    if row.get("cleanup_note") == "backup":
+        label += " · backup cleanup"
+    if via.endswith("-partial"):
+        return label, reason or CLEANUP_REASONS["partial"]
+    return label, reason
+
+
+def model_failed(row):
+    return row.get("cleanup_reason", "") not in {"", "model_disabled", "user_skipped"}
+
+
+def needs_cleanup(row):
+    via = row.get("via") or ""
+    if row.get("original_clean", row.get("clean")) != row.get("clean"):
+        return False
+    if via in {"passthrough", "raw"} or via.endswith("-partial"):
+        return True
+    if via == "rules":
+        return model_failed(row)
+    if via in {"short", "skip"}:
+        # The gate may have applied a repair before it decided to skip the model.
+        return (row.get("raw") or "").strip() == (row.get("clean") or "").strip()
+    return False

@@ -1172,6 +1172,12 @@ def constrain(raw: str, model: str, pairs: list[tuple[str, str]] | None = None) 
         return raw
     if not (raw or "").strip():
         return model
+    import shuush_format as fmt
+    if fmt.LITERALS.findall(raw) != fmt.LITERALS.findall(model) or (fmt.is_command(raw) and raw != model):
+        return raw
+    # Same characters with a space gone ('"very very"in the example'): the model joined two words.
+    if "".join(raw.split()) == "".join(model.split()) and len(model.split()) < len(raw.split()):
+        return raw
     rw, mw = tokens(raw), tokens(model)
     if not rw or not mw:
         return model
@@ -1389,6 +1395,9 @@ def _common_words() -> set[str]:
 
 def finish(text: str, terms: list[str] | None = None, mode: str | None = None, cls: str | None = None) -> str:
     terms = vocab_terms(mode=mode, cls=cls) if terms is None else terms
+    import shuush_format as fmt
+    if fmt.LITERALS.search(text):
+        return fmt.outside_literals(lambda part: finish(part, terms, mode, cls), text)
     # A term can only match where its letters run in order once spaces and
     # hyphens are gone; skip the rest before compiling a pattern for each.
     squashed = re.sub(r"[\s-]", "", text).lower()
@@ -1432,12 +1441,13 @@ _FILLER = re.compile(r"(?:,\s*)?(?<![\w'])(?:u+h+m*|u+m+|e+r+m+|e+h+m*|a+h+m+|h+
 
 
 def fallback_clean(text: str) -> str:
-    t = _FILLER.sub("", text)
+    import shuush_format as fmt
+    t = fmt.outside_literals(lambda part: _FILLER.sub("", part), text)
     t = re.sub(r"[^\S\n]{2,}", " ", t)
     t = re.sub(r"\s+([,.!?])", r"\1", t)
     t = re.sub(r"^[\s,.]+", "", t)
     t = t.strip()
-    if t and t[0].islower():
+    if t and t[0].islower() and not fmt.is_command(t):
         t = t[0].upper() + t[1:]
     return finish(t)
 
@@ -1666,6 +1676,32 @@ def expand_inline(text: str, table: dict[str, str] | None = None, clipboard_read
     return text
 
 
+_RESAID = re.compile(
+    r"(?i)\b(?P<first>[\w'-]+)[ \t]*[—–][ \t]*(?P<second>[\w'-]+)"
+)
+
+
+def repair_resaid_word(text: str, screen_terms: str, mode: str, cls: str) -> str:
+    """A dash-separated retry where only the second spelling is grounded."""
+    if not screen_terms or not _RESAID.search(text):
+        return text
+    import shuush_format as fmt
+    if fmt.is_command(text):
+        return text
+    known = {norm_phrase(term) for term in screen_terms.split(",")}
+    known.update(norm_phrase(term) for term in vocab_terms(mode=mode, cls=cls))
+
+    def resolve(match: re.Match) -> str:
+        a, b = (norm_phrase(match[key]) for key in ("first", "second"))
+        if b in known and a not in known and len(a) >= 4 and len(b) >= 4 \
+                and all(c.isalpha() or c == "-" for c in a + b) \
+                and _ratio(a, b) >= 0.7 and not _meaning_flip(a, b):
+            return match["second"]
+        return match[0]
+
+    return fmt.outside_literals(lambda part: _RESAID.sub(resolve, part), text)
+
+
 def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     """Run all pre-LLM deterministic steps in a single Python invocation.
 
@@ -1716,7 +1752,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     # style may list its own steps and word replacements.
     if mode != "command" and req.get("format", fmt._env_flag("PP_FORMAT")):
         heard = fmt.pre_llm(stripped, style_spec.get("steps"), style_spec.get("replacements"))
-    hard = hard_apply(heard, mode=mode, cls=cls)
+    hard = heard
 
     title_pair = ""
     app_str = ""
@@ -1756,6 +1792,9 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
             if combined:
                 screen_terms = extract_screen_terms(combined)
 
+    if mode != "command":
+        hard = repair_resaid_word(hard, screen_terms, mode, cls)
+    hard = fmt.outside_literals(lambda part: hard_apply(part, mode=mode, cls=cls), hard)
     hints = hint_line(hard, mode=mode, cls=cls)
     return {
         "private_why": "",

@@ -328,7 +328,7 @@ def _backtrack_once(text: str) -> str:
         right = right.strip(" ,")
         if marker in ("scratch that", "strike that", "let me rephrase"):
             keep = text[:start].rstrip()
-            rest = right_full.strip(" ,.")
+            rest = right_full.strip(" ,")
             if rest:
                 rest = rest[0].upper() + rest[1:] if not keep or keep.endswith((".", "!", "?")) else rest
                 return (keep + " " + rest).strip() if keep else rest
@@ -939,6 +939,104 @@ def fillers(text: str) -> str:
     return t.strip(" ")
 
 
+# Split off literal text before interpreting spoken edits.
+LITERALS = re.compile(r'(```[\s\S]*?(?:```|$)|`[^`\n]*(?:`|$)|"(?:\\.|[^"\n])*"|“[^”\n]*”|(?<!\w)\x27[^\x27\n]+\x27(?!\w))')
+_RESTART = re.compile(
+    r"(?i)\b(?P<lead>so|well|if|when|before|after|i|we|you|they|can|could|would|should|"
+    r"this|that|the|a|an|to|for|in)(?P<tail>(?:[ \t]+[\w'’]+){0,5})"
+    r"(?P<gap>[ \t]+|[,–—][ \t]*)\b(?P=lead)(?P=tail)\b(?=[ \t]+[\w'’])"
+)
+_RESTART_GLUE = frozenset(
+    "so well if when before after i we you they can could would should this that the a an to for in "
+    "it is are was were do does did have has had will need want what going".split()
+)
+# A verb restarts only into a new object ("build an build a site"); "use
+# the use case" and "make a make target" are one phrase. A parenthetical
+# ("I was, I think, wrong") is not a restart either.
+_FALSE_START = re.compile(
+    r"(?i)\b(?:(?P<lead>i|we|you|they|before|after|when|if)"
+    r"[ \t]+(?P<cut>have|had|has|was|were|are|am|that|this|the|a|an|to)[, \t]+"
+    r"(?P=lead)[ \t]+(?!(?:think|mean|guess|believe|suppose|know|hope|reckon|feel|bet|say)\b)(?=[\w'’]+)"
+    r"|(?P<verb>build|make|use|add|create|open|write|send)"
+    r"[ \t]+(?:the|a|an|this|that)[, \t]+"
+    r"(?P=verb)[ \t]+(?=(?:a|an|the|this|that|my|our|your|some|new)\b))"
+)
+_DISCOURSE = (
+    (re.compile(r"(?i)\bor[ \t]+like[ \t]+(?=run\b|use\b|try\b|do\b|go\b|open\b|install\b|move\b|add\b|make\b|set\b|check\b)"), "or "),
+    (re.compile(r"(?i)(?<=[\w?!])\s*,\s*(?:you know|basically)\s*,\s*"), " "),
+)
+_SPELLED = re.compile(
+    r"\b(?P<heard>[\w'’-]+)[ ,]+(?:spelled|spelt|that(?:'|’)s spelled)[: ,]+"
+    r"(?P<letters>[A-Za-z](?:-[A-Za-z]){1,23}|[A-Z](?: [A-Z]){1,23})(?![\w-])"
+)
+_WORD_REPAIR = re.compile(
+    r"(?i)\b(?P<before>to|for|from|with|named|called|use|open|install|choose|pick|select|email|text|ask|"
+    r"invite|ping|message|tell|call|meet|cc|tag|mention|add)"
+    r"(?P<gap>[ \t]+(?:the[ \t]+)?)(?P<heard>[\w'’-]+)[ \t]*[,—–][ \t]*no,[ \t]+"
+    r"(?P<meant>[\w'’-]+)(?=$|[.!?]|[ \t]+(?:at|on|for|in|with|instead|about|to|from|by)\b)"
+)
+
+_NOT_A_NAME = frozenset("no not him her them it me us you this that".split())
+_NOT_A_REPLACEMENT = frozenset("no not wait sorry stop never nevermind thanks way problem".split())
+
+
+def disfluencies(text: str) -> str:
+    if is_command(text):
+        return text
+    return outside_literals(_disfluencies, text)
+
+
+def _disfluencies(text: str) -> str:
+    for pattern, replacement in _DISCOURSE:
+        text = pattern.sub(replacement, text)
+
+    def drop_restart(match: re.Match) -> str:
+        words = (match["lead"] + match["tail"]).lower().split()
+        article_restart = len(words) == 2 and words[0] in {"a", "an", "the"}
+        if not article_restart and not all(w in _RESTART_GLUE for w in words):
+            return match[0]
+        if len(words) == 1 and words[0] not in {"a", "an", "the", "i", "we", "you", "to"}:
+            return match[0]
+        if words == ["you"] and re.search(r"(?i)\bthank\s*$", match.string[:match.start()]):
+            return match[0]
+        return match["lead"] + match["tail"]
+
+    def use_spelling(match: re.Match) -> str:
+        letters = re.sub(r"[- ]", "", match["letters"])
+        # Preserve the cadence of a non-word mnemonic or a separate initialism.
+        heard = match["heard"]
+        if len(heard) < 2 or letters[0].casefold() != heard[0].casefold():
+            return match[0]
+        return letters.capitalize() if heard[0].isupper() else letters.lower()
+
+    def use_correction(match: re.Match) -> str:
+        if match["heard"].casefold() in _NOT_A_NAME or match["meant"].casefold() in _NOT_A_REPLACEMENT:
+            return match[0]
+        return match["before"] + match["gap"] + match["meant"]
+
+    for _ in range(4):
+        repaired = _RESTART.sub(drop_restart, text)
+        if repaired == text:
+            break
+        text = repaired
+    text = _FALSE_START.sub(lambda m: (m["lead"] or m["verb"]) + " ", text)
+    text = _SPELLED.sub(use_spelling, text)
+    return _WORD_REPAIR.sub(use_correction, text)
+
+
+def outside_literals(step, text: str) -> str:
+    parts = LITERALS.split(text)
+    if len(parts) == 1:
+        return step(text)
+    for i in range(0, len(parts), 2):
+        part = parts[i]
+        if part.strip():
+            left = part[:len(part) - len(part.lstrip())] if i else ""
+            right = part[len(part.rstrip()):] if i < len(parts) - 1 else ""
+            parts[i] = left + step(part).strip() + right
+    return "".join(parts)
+
+
 def replace_words(text: str, table: dict[str, str]) -> str:
     """A style's own word replacements: whole words, any case."""
     for heard in sorted(table, key=len, reverse=True):
@@ -951,14 +1049,15 @@ def replace_words(text: str, table: dict[str, str]) -> str:
 # The deterministic steps before the model, in their default order. A style
 # in styles.toml can list its own (steps = ["punctuation", "numbers"]).
 STEPS = {
-    "punctuation": lambda t: spoken_quotes(spoken_punctuation(t)),
-    "fillers": fillers,
-    "backtrack": backtrack,
-    "entities": entities,
+    "punctuation": lambda t: outside_literals(lambda p: spoken_quotes(spoken_punctuation(p)), t),
+    "fillers": lambda text: outside_literals(fillers, text),
+    "disfluencies": disfluencies,
+    "backtrack": lambda text: outside_literals(backtrack, text),
+    "entities": lambda text: outside_literals(entities, text),
     "lists": lists,
-    "numbers": numbers,
+    "numbers": lambda text: outside_literals(numbers, text),
 }
-DEFAULT_STEPS = ("punctuation", "fillers", "backtrack", "entities", "lists", "numbers")
+DEFAULT_STEPS = ("punctuation", "disfluencies", "fillers", "backtrack", "entities", "lists", "numbers")
 
 
 def pre_llm(text: str, steps: list[str] | tuple[str, ...] | None = None,
@@ -985,7 +1084,8 @@ STYLES: dict[str, dict] = {
                  "their capitals); light punctuation; "
                  "no greeting or sign-off they did not say; a one-line message ends without a period.",
         "shots": [["yeah that works for me see you at 8", "yeah that works for me, see you at 8"],
-                  ["are you free tonight", "are you free tonight?"]],
+                  ["are you free tonight", "are you free tonight?"],
+                  ["can we can we move it to uh friday no wait thursday", "can we move it to thursday?"]],
         "final_period": False,
     },
     "email": {
@@ -1014,6 +1114,10 @@ STYLES: dict[str, dict] = {
                  "list items one per line.",
         "shots": [["can you refactor the use auth hook so it doesn't re render on every key press",
                    "Can you refactor the useAuth hook so it doesn't re-render on every keypress?"],
+                  ["so if you so if you see this what do you think we should do i want to install the dmg or "
+                   "like run it in my current linux machine",
+                   "So if you see this, what do you think we should do? I want to install the DMG or run it in my "
+                   "current Linux machine."],
                   ["these are the things we need to fix in different prs pr three four three number one fix "
                    "ux issues keyboard stuck number two redesign the composer for a more premium look",
                    "These are the things we need to fix in different PRs.\nPR 343:\n1. Fix UX issues: keyboard "
@@ -1212,8 +1316,10 @@ _SHELL = frozenset(
 _GREETING = re.compile(r"^((?:Hi|Hello|Hey|Dear|Good (?:morning|afternoon|evening))\b[^,\n]{0,40}),[ \t]*\n?[ \t]*(?=\S)")
 _SIGNOFF = re.compile(r"(?:(?<=[.!?])\s+|\n+|^)((?:Best|Thanks|Thank you|Cheers|Regards|Best regards|Kind regards|"
                       r"Warm regards|Many thanks|Sincerely|Talk soon|Take care)),?\s+([A-Za-z][a-z]+(?: [A-Z][a-z]+)?)\.?\s*$")
+# "When you are ready, call me" opens with a clause, not a question.
 _QUESTION_START = re.compile(
-    r"(?i)^(?:can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|had|may|might|"
+    r"(?i)^(?!(?:when|where|what|how|who)[ \t]+(?:i|you|we|they|he|she|it)\b[^,?]*,)"
+    r"(?:can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|had|may|might|"
     r"what|why|how|when|where|who|whom|whose|which|isn't|aren't|don't|doesn't|didn't|can't|won't|"
     r"shouldn't|wouldn't|couldn't)\b")
 
@@ -1304,6 +1410,8 @@ def post_llm(text: str, heard: str, style: str = "default", cfg: dict | None = N
     if not text.strip():
         return text
     spec = style_spec(style, cfg) if style in STYLES or cfg else STYLES.get(style, STYLES["default"])
+    if not spec.get("command_case") and is_command(heard) and text.casefold() == heard.casefold():
+        return heard
     t = restore_breaks(restore_entities(text, heard), heard)
     if names:
         t = recase_names(t, names)

@@ -91,7 +91,7 @@ speed_join() {  # in emit: the reused text goes in front of the tail's
   if [ "$SPEC_PRINTED" = 1 ] && [ "$STREAMED" != 1 ]; then
     # The prefix (and a space) is out and the tail did not stream: it goes
     # now, and emit() prints nothing more.
-    [ "$VIA" = passthrough ] && text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
+    { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
     printf '%s' "$text"
     STREAMED=1
   fi

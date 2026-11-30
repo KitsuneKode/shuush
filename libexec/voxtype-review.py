@@ -137,6 +137,9 @@ def main() -> int:
     e = os.environ
     raw, clean, via = e.get("RV_RAW", ""), e.get("RV_CLEAN", ""), e.get("RV_VIA", "")
 
+    if via == "private":
+        return 0
+
     a, _a_orig = tokens(raw)
     b, b_orig = tokens(clean)
     swaps = []
@@ -231,6 +234,10 @@ def main() -> int:
         "delivery_method": delivery_method,
         "app_family": app_family,
     }
+    for key, env_name in (("model", "RV_MODEL"), ("cleanup_note", "RV_CLEANUP_NOTE"),
+                          ("cleanup_reason", "RV_CLEANUP_REASON")):
+        if value := e.get(env_name, "").strip():
+            row[key] = value
     if app_class:
         row["app_class"] = app_class
     if timing_compact:

@@ -33,7 +33,7 @@ import voxtype_learn as learn  # noqa: E402
 import shuush_caps
 import shuush_vocab_harvest as vocab_harvest  # noqa: E402
 from voxtype_delivery import OUTCOMES
-from voxtype_storage import update_history
+from voxtype_storage import cleanup_provenance, needs_cleanup, update_history
 import voxtype_pp_gate as gate  # noqa: E402
 import shuush_providers as pool  # noqa: E402
 
@@ -598,7 +598,8 @@ PROVIDERS: list[dict[str, str]] = [
     {"id": "opencode", "label": "OpenCode", "model": "deepseek-v4.1-flash (credits)", "secret": "OPENCODE_API_KEY"},
     {"id": "cerebras", "label": "Cerebras", "model": "qwen-3.8-27b", "secret": "CEREBRAS_API_KEY"},
     {"id": "mistral", "label": "Mistral", "model": "mistral-small-latest", "secret": "MISTRAL_API_KEY"},
-    {"id": "local", "label": "Local Ollama", "model": "qwen3:4b (127.0.0.1:11434)", "secret": ""},
+    {"id": "cloudflare", "label": "Cloudflare Workers AI", "model": "Llama 3.3 70B", "secret": "CLOUDFLARE_API_TOKEN"},
+    {"id": "local", "label": "Local Ollama", "model": "qwen3:4b-instruct-2507-q4_K_M", "secret": ""},
 ]
 PROVIDER_BY_ID = {p["id"]: p for p in PROVIDERS}
 
@@ -1227,6 +1228,7 @@ def run_reclean(
     run_env = dict(os.environ if env is None else env)
     run_env["PP_KEEP_ON_CLIPBOARD"] = "0"
     run_env["PP_NO_HISTORY"] = "1"
+    run_env["PP_REPLAY_LOCAL"] = "1"
     run_env["VOXTYPE_STREAM_OUTPUT"] = "0"
     try:
         proc = subprocess.run(
@@ -1260,6 +1262,7 @@ def update_history_entry(
     def changes(row):
         mode = new_mode or row.get("mode") or "default"
         return {"clean": new_clean, "mode": mode,
+                "original_clean": row.get("original_clean", row.get("clean", "")),
                 "swaps": compute_swaps(row.get("raw", ""), new_clean, mode)}
     return update_history(history_path, entry, changes)
 
@@ -1773,7 +1776,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         fbar.add_css_class("seg-bar")
         first_f = None
-        for key, label in [("all", "All"), ("review", "Needs review"), ("fixes", "With fixes"), ("fallback", "Fallback")]:
+        for key, label in [("all", "All"), ("review", "Needs review"), ("fixes", "With fixes"), ("not_cleaned", "Not cleaned")]:
             b = Gtk.ToggleButton(label=label)
             b.add_css_class("seg-btn")
             if first_f is None:
@@ -1838,7 +1841,8 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         d_title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         self.detail_title = Gtk.Label(label="Dictation", xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.detail_title.add_css_class("app-title")
-        self.detail_meta = Gtk.Label(label="", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.detail_meta = Gtk.Label(label="", xalign=0, wrap=True, selectable=True)
+        self.detail_meta.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.detail_meta.add_css_class("app-subtitle")
         d_title_box.append(self.detail_title)
         d_title_box.append(self.detail_meta)
@@ -1866,6 +1870,15 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         self.diff_label.add_css_class("diff-card")
         diff_sc.set_child(self.diff_label)
         drawer.append(diff_sc)
+
+        self.raw_expander = Gtk.Expander(label="Raw transcript")
+        raw_sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        raw_sc.set_size_request(-1, 76)
+        self.raw_label = Gtk.Label(xalign=0, yalign=0, wrap=True, selectable=True)
+        self.raw_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        raw_sc.set_child(self.raw_label)
+        self.raw_expander.set_child(raw_sc)
+        drawer.append(self.raw_expander)
 
         # Interactive Swap Checklist (Image 4's checkable item cards)
         self.swaps_hdr = Gtk.Label(label="WORD REPAIRS (CHECK TO TEACH)", xalign=0)
@@ -1977,7 +1990,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
                 continue
             if self.filter_mode == "fixes" and not d.get("swaps"):
                 continue
-            if self.filter_mode == "fallback" and d.get("via") != "passthrough":
+            if self.filter_mode == "not_cleaned" and not needs_cleanup(d):
                 continue
             if q and q not in (d.get("raw", "") + " " + d.get("clean", "")).lower():
                 continue
@@ -2113,9 +2126,15 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         if d.get("outcome") in OUTCOMES and d["outcome"] != "delivered":
             status.set_text(OUTCOMES[d["outcome"]])
             status.add_css_class("pill-review")
-        elif d.get("via") == "passthrough":
-            status.set_text("● Fallback")
+        elif needs_cleanup(d):
+            status.set_text("Not cleaned")
             status.add_css_class("pill-danger")
+        elif d.get("cleanup_note") == "backup":
+            status.set_text("Backup")
+            status.add_css_class("pill-review")
+        elif not d.get("via"):
+            status.set_text("Unknown")
+            status.add_css_class("pill-neutral")
         elif d.get("review"):
             status.set_text("● Review")
             status.add_css_class("pill-review")
@@ -2166,12 +2185,20 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         ts = (d.get("ts") or "")[11:16] or "—"
         date = (d.get("ts") or "")[:10]
         self.detail_title.set_text(f"Dictation · {ts}")
-        rev = f" · {d['review']}" if d.get("review") else ""
+        cleanup, reason = cleanup_provenance(d)
+        edited = " · Studio re-clean saved" if d.get("original_clean", d.get("clean")) != d.get("clean") else ""
+        rev = reason or d.get("review") or ""
         wpm = take_wpm(d)
         wpm_meta = f" · {int(round(wpm))} WPM" if wpm is not None else ""
-        self.detail_meta.set_text(
-            f"{date} · {d.get('mode', '?')} · {d.get('via', '?')} · {d.get('pp_ms', 0)} ms (LLM {d.get('llm_ms', 0)} ms){wpm_meta}{rev}"
-        )
+        pp = d.get("pp_ms")
+        latency = f"{pp} ms cleanup" if pp is not None else "Cleanup time unrecorded"
+        if d.get("llm_ms"):
+            latency += f" · {d['llm_ms']} ms model"
+        self.detail_meta.set_text("\n".join(x for x in (
+            f"{date} · {d.get('mode') or 'default'}{wpm_meta}", cleanup + edited, latency, rev,
+        ) if x))
+        self.raw_expander.set_expanded(False)
+        self.raw_label.set_text(d.get("raw") or "")
         self.diff_label.set_markup(diff_markup(d.get("raw", ""), d.get("clean", "")))
         self.clean_view.get_buffer().set_text(d.get("clean", ""))
 
@@ -2182,7 +2209,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         swaps = d.get("swaps") or []
         self.swaps_hdr.set_visible(bool(swaps))
         self.swaps_box.set_visible(bool(swaps))
-        for swap in swaps[:6]:
+        for swap in swaps:
             if " -> " not in swap:
                 continue
             h, m = swap.split(" -> ", 1)

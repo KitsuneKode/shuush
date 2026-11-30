@@ -65,6 +65,7 @@ HEADER = ("# Learned mishearings: heard<TAB>meant<TAB>source<TAB>count[<TAB>scop
 VOCAB_FILE = CONF / "vocabulary.txt"
 VOCAB_DIR = CONF / "vocabulary.d"
 PARAKEET_VOCAB = CONF / "parakeet-vocabulary.txt"
+PARAKEET_CORRECTIONS = CONF / "parakeet-corrections.tsv"
 CONFIG_TOML = CONF / "config.toml"
 PP_ENV = CONF / "postprocess.env"
 AMBIGUOUS = frozenset({"swimming", "piers", "codecs", "clawed", "next year's"})
@@ -977,13 +978,16 @@ def _history_term_counts(history_path: Path | None = None) -> dict[str, int]:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("via") == "private":
+        if not isinstance(row, dict) or row.get("private") or row.get("via") == "private":
             continue
-        clean = str(row.get("clean") or "")
-        for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9_.+#-]*", clean):
-            k = re.sub(r"[^a-z0-9]", "", tok.lower())
-            if len(k) >= 2:
-                counts[k] = counts.get(k, 0) + 1
+        # Only score terms and aliases the owner has already taught or accepted.
+        for field in ("raw", "original_clean" if "original_clean" in row else "clean"):
+            toks = norm(str(row.get(field) or "")).split()
+            for i in range(len(toks)):
+                for j in range(i + 1, min(len(toks), i + MAX_SPAN) + 1):
+                    key = re.sub(r"[^a-z0-9]", "", "".join(toks[i:j]))
+                    if len(key) >= 2:
+                        counts[key] = counts.get(key, 0) + 1
     return counts
 
 
@@ -1008,38 +1012,33 @@ def sync_parakeet_vocab(history_path: Path | None = None, max_terms: int = PARAK
 
     # Map canonical key -> (display term, priority score)
     scored: dict[str, tuple[str, float, int]] = {}
-    vocab_keys: set[str] = set()
     for idx, term in enumerate(global_vocab):
         k = re.sub(r"[^a-z0-9]", "", term.lower())
         if not k or len(k) < 2 or term.lower() in STOPWORDS:
             continue
-        vocab_keys.add(k)
         # Base score: frequency in history + slight preference for earlier file order
         h_freq = hist_counts.get(k, 0)
         score = 10.0 + min(h_freq, 30) * 1.5 - idx * 0.01
         if k not in scored or score > scored[k][1]:
             scored[k] = (term, score, idx)
 
-    # Boost terms backed by active correction rules (the speaker actually had ASR miss them!)
-    corr_only_targets: set[str] = set()
-    source_bonus = {"edit-watch": 28.0, "user": 26.0, "auto": 16.0, "seed": 12.0, "hint": 8.0}
+    aliases: list[tuple[str, str]] = []
     for e in entries:
-        if e.get("scope"):
-            continue  # scoped rules should not bloat global Parakeet rescoring
-        meant = e["meant"]
-        k = re.sub(r"[^a-z0-9]", "", meant.lower())
-        if not k or len(k) < 2 or meant.lower() in STOPWORDS:
+        if e["scope"] or e["demoted"] or e["origin_source"] not in {"user", "edit-watch"}:
             continue
-        bonus = source_bonus.get(e["origin_source"], 10.0) + min(e["applied"], 20) * 2.0
-        if e["demoted"]:
-            bonus *= 0.3
-        if k in scored:
-            disp, prev_score, idx = scored[k]
-            scored[k] = (disp, prev_score + bonus, idx)
-        else:
-            corr_only_targets.add(k)
-            if not e["demoted"] and e["source"] != "hint":
-                scored[k] = (meant, bonus, 10000)
+        heard, meant = e["heard"], e["meant"]
+        k = re.sub(r"[^a-z0-9]", "", meant.lower())
+        if len(k) < 2 or meant.lower() in STOPWORDS or not is_mishearing(heard, meant):
+            continue
+        if any(c in meant for c in "\t\n\r"):
+            continue
+        alias_key = re.sub(r"[^a-z0-9]", "", heard.lower())
+        # A repeated heard form is useful evidence even when clean history
+        # never contained the correct spelling.
+        score = 45.0 + min(hist_counts.get(alias_key, 0), 30) * 2.0 + min(e["applied"], 20)
+        disp, prev_score, _ = scored.get(k, (meant, 0.0, -1))
+        scored[k] = (disp, max(prev_score, score), -1)
+        aliases.append((k, heard))
 
     # vocab_rescore.rs reads vocabulary_file first, then corrections_file, truncating at MAX_TERMS (128).
     # Keep total unique terms <= max_terms.
@@ -1053,8 +1052,14 @@ def sync_parakeet_vocab(history_path: Path | None = None, max_terms: int = PARAK
         "# Managed by voxtype_learn.py; synced from vocabulary.txt and corrections.tsv.\n"
     )
     body = "".join(f"{t}\n" for t in chosen)
-    atomic_write(PARAKEET_VOCAB, header + body)
+    chosen_by_key = {re.sub(r"[^a-z0-9]", "", term.lower()): term for term in chosen}
+    alias_rows = sorted({(heard, chosen_by_key[key]) for key, heard in aliases if key in chosen_by_key})
+    with locked(PARAKEET_VOCAB):
+        atomic_write(PARAKEET_VOCAB, header + body)
+        atomic_write(PARAKEET_CORRECTIONS, "".join(f"{heard}\t{meant}\n" for heard, meant in alias_rows))
     return {
+        "corrections_file": str(PARAKEET_CORRECTIONS),
+        "aliases": len(alias_rows),
         "file": str(PARAKEET_VOCAB),
         "count": len(chosen),
         "limit": max_terms,
@@ -1673,6 +1678,7 @@ def main(argv: list[str]) -> int:
     elif cmd == "sync-parakeet":
         res = sync_parakeet_vocab()
         print(f"synced {res['count']}/{res['limit']} terms to {res['file']} (trimmed {res['trimmed']})")
+        print(f"synced {res['aliases']} confirmed aliases to {res['corrections_file']}")
     elif cmd == "fix":
         learned = fix()
         if learned:

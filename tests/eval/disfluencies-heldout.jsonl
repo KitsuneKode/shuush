@@ -1,0 +1,41 @@
+{"id": "heldout-01", "category": "restart", "profile": "chat", "raw": "When you when you are ready, call me.", "expected": "When you are ready, call me."}
+{"id": "heldout-02", "category": "restart", "profile": "email", "raw": "We were we were late again.", "expected": "We were late again."}
+{"id": "heldout-03", "category": "restart", "profile": "code", "raw": "Can you can you hear me now?", "expected": "Can you hear me now?"}
+{"id": "heldout-04", "category": "restart", "profile": "agent", "raw": "I need to to fix the build.", "expected": "I need to fix the build."}
+{"id": "heldout-05", "category": "restart", "profile": "chat", "raw": "So the so the deploy failed.", "expected": "So the deploy failed."}
+{"id": "heldout-06", "category": "restart", "profile": "email", "raw": "Could you could you send the logs?", "expected": "Could you send the logs?"}
+{"id": "heldout-07", "category": "restart", "profile": "code", "raw": "If we if we merge this, CI breaks.", "expected": "If we merge this, CI breaks."}
+{"id": "heldout-08", "category": "restart", "profile": "agent", "raw": "The the tests are flaky.", "expected": "The tests are flaky."}
+{"id": "heldout-09", "category": "false-start", "profile": "chat", "raw": "I had a, I had a bad night.", "expected": "I had a bad night."}
+{"id": "heldout-10", "category": "false-start", "profile": "email", "raw": "They were they said they'd come.", "expected": "They said they'd come."}
+{"id": "heldout-11", "category": "false-start", "profile": "code", "raw": "Create a create the config file.", "expected": "Create the config file."}
+{"id": "heldout-12", "category": "false-start", "profile": "agent", "raw": "Open the open my notes app.", "expected": "Open my notes app."}
+{"id": "heldout-13", "category": "false-start", "profile": "chat", "raw": "After the after lunch, ping me.", "expected": "After lunch, ping me."}
+{"id": "heldout-14", "category": "false-start", "profile": "email", "raw": "You have you should restart it.", "expected": "You should restart it."}
+{"id": "heldout-15", "category": "filler", "profile": "code", "raw": "Should I install the DMG or like run it in Linux?", "expected": "Should I install the DMG or run it in Linux?"}
+{"id": "heldout-16", "category": "filler", "profile": "agent", "raw": "Um, can you check the PR?", "expected": "Can you check the PR?"}
+{"id": "heldout-17", "category": "filler", "profile": "chat", "raw": "The fix is, basically, a one-liner.", "expected": "The fix is a one-liner."}
+{"id": "heldout-18", "category": "filler", "profile": "email", "raw": "Do you know, you know, the answer?", "expected": "Do you know the answer?"}
+{"id": "heldout-19", "category": "filler", "profile": "code", "raw": "Uh I think the cache is stale.", "expected": "I think the cache is stale."}
+{"id": "heldout-21", "category": "repair", "profile": "chat", "raw": "Email Rahul, no, Rohit about the build.", "expected": "Email Rohit about the build."}
+{"id": "heldout-22", "category": "repair", "profile": "email", "raw": "Invite Anika, no, Anita to the call.", "expected": "Invite Anita to the call."}
+{"id": "heldout-23", "category": "repair", "profile": "code", "raw": "The tool is called Zed, spelled Z-E-D.", "expected": "The tool is called Zed."}
+{"id": "heldout-24", "category": "repair", "profile": "agent", "raw": "Ping Divya \u2014 no, Dhivya on Monday.", "expected": "Ping Dhivya on Monday."}
+{"id": "heldout-25", "category": "preserve", "profile": "chat", "raw": "I was, I think, wrong about that.", "expected": "I was, I think, wrong about that."}
+{"id": "heldout-26", "category": "preserve", "profile": "email", "raw": "Ask him, no, wait.", "expected": "Ask him, no, wait."}
+{"id": "heldout-27", "category": "preserve", "profile": "code", "raw": "Use the use case doc.", "expected": "Use the use case doc."}
+{"id": "heldout-28", "category": "preserve", "profile": "agent", "raw": "Make a make target for tests.", "expected": "Make a make target for tests."}
+{"id": "heldout-29", "category": "preserve", "profile": "chat", "raw": "Thank you you guys are great.", "expected": "Thank you you guys are great."}
+{"id": "heldout-30", "category": "preserve", "profile": "email", "raw": "That that is the plan.", "expected": "That that is the plan."}
+{"id": "heldout-31", "category": "preserve", "profile": "code", "raw": "It was very very slow.", "expected": "It was very very slow."}
+{"id": "heldout-32", "category": "preserve", "profile": "agent", "raw": "No, no, no, that is wrong.", "expected": "No, no, no, that is wrong."}
+{"id": "heldout-33", "category": "preserve", "profile": "chat", "raw": "Hello? Hello? Anyone there?", "expected": "Hello? Hello? Anyone there?"}
+{"id": "heldout-34", "category": "preserve", "profile": "email", "raw": "It is what it is.", "expected": "It is what it is."}
+{"id": "heldout-35", "category": "preserve", "profile": "code", "raw": "I would like run a quick test.", "expected": "I would like run a quick test."}
+{"id": "heldout-36", "category": "preserve", "profile": "agent", "raw": "She basically owns the repo.", "expected": "She basically owns the repo."}
+{"id": "heldout-37", "category": "preserve", "profile": "chat", "raw": "Is it done? No, not yet.", "expected": "Is it done? No, not yet."}
+{"id": "heldout-38", "category": "preserve", "profile": "email", "raw": "Bye bye, see you tomorrow.", "expected": "Bye bye, see you tomorrow."}
+{"id": "heldout-39", "category": "literal", "profile": "code", "raw": "Type git commit -m \"fix the the bug\".", "expected": "Type git commit -m \"fix the the bug\"."}
+{"id": "heldout-40", "category": "literal", "profile": "agent", "raw": "Run `echo um um` in the shell.", "expected": "Run `echo um um` in the shell."}
+{"id": "heldout-41", "category": "literal", "profile": "chat", "raw": "He said \"we were we were late\" and left.", "expected": "He said \"we were we were late\" and left."}
+{"id": "heldout-42", "category": "literal", "profile": "email", "raw": "Search for 'you know you know' in the lyrics.", "expected": "Search for 'you know you know' in the lyrics."}

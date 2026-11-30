@@ -1,0 +1,152 @@
+{"id": "restart-01", "category": "restart", "profile": "chat", "raw": "So if you so if you see this, what should we do?", "expected": "So if you see this, what should we do?"}
+{"id": "restart-02", "category": "restart", "profile": "email", "raw": "We need to we need to check the queue.", "expected": "We need to check the queue."}
+{"id": "restart-03", "category": "restart", "profile": "code", "raw": "Can we can we move the meeting?", "expected": "Can we move the meeting?"}
+{"id": "restart-04", "category": "restart", "profile": "agent", "raw": "If it if it rains, bring the tarp.", "expected": "If it rains, bring the tarp."}
+{"id": "restart-05", "category": "restart", "profile": "chat", "raw": "Before we before we leave, lock the door.", "expected": "Before we leave, lock the door."}
+{"id": "restart-06", "category": "restart", "profile": "email", "raw": "When you when you get here, call me.", "expected": "When you get here, call me."}
+{"id": "restart-07", "category": "restart", "profile": "code", "raw": "So we should, so we should test it first.", "expected": "So we should test it first."}
+{"id": "restart-08", "category": "restart", "profile": "agent", "raw": "After they after they arrive, open the gate.", "expected": "After they arrive, open the gate."}
+{"id": "restart-09", "category": "restart", "profile": "chat", "raw": "I was going to I was going to ask about the invoice.", "expected": "I was going to ask about the invoice."}
+{"id": "restart-10", "category": "restart", "profile": "email", "raw": "I think we should we should archive this.", "expected": "I think we should archive this."}
+{"id": "restart-11", "category": "restart", "profile": "code", "raw": "The the queue is empty.", "expected": "The queue is empty."}
+{"id": "restart-12", "category": "restart", "profile": "agent", "raw": "I I think it is ready.", "expected": "I think it is ready."}
+{"id": "restart-13", "category": "restart", "profile": "chat", "raw": "We have we have enough time.", "expected": "We have enough time."}
+{"id": "restart-14", "category": "restart", "profile": "email", "raw": "Try to to get there early.", "expected": "Try to get there early."}
+{"id": "restart-15", "category": "restart", "profile": "code", "raw": "The new the new design looks good.", "expected": "The new design looks good."}
+{"id": "restart-16", "category": "restart", "profile": "agent", "raw": "Can you—can you check the room?", "expected": "Can you check the room?"}
+{"id": "restart-17", "category": "restart", "profile": "chat", "raw": "It belongs to the to the first group.", "expected": "It belongs to the first group."}
+{"id": "restart-18", "category": "restart", "profile": "email", "raw": "I saw a a spare key.", "expected": "I saw a spare key."}
+{"id": "restart-19", "category": "restart", "profile": "code", "raw": "They were they were on it already.", "expected": "They were on it already."}
+{"id": "restart-20", "category": "restart", "profile": "agent", "raw": "Could you could you send that over?", "expected": "Could you send that over?"}
+{"id": "false-start-01", "category": "false-start", "profile": "chat", "raw": "We have we need to fix the queue.", "expected": "We need to fix the queue."}
+{"id": "false-start-02", "category": "false-start", "profile": "email", "raw": "Build an build a site.", "expected": "Build a site."}
+{"id": "false-start-03", "category": "false-start", "profile": "code", "raw": "Make the make a copy first.", "expected": "Make a copy first."}
+{"id": "false-start-04", "category": "false-start", "profile": "agent", "raw": "Before that, before starting the timer, close the door.", "expected": "Before starting the timer, close the door."}
+{"id": "false-start-05", "category": "false-start", "profile": "chat", "raw": "Use a use the spare charger.", "expected": "Use the spare charger."}
+{"id": "false-start-06", "category": "false-start", "profile": "email", "raw": "I was I think I saw the alert.", "expected": "I think I saw the alert."}
+{"id": "false-start-07", "category": "false-start", "profile": "code", "raw": "If that if you see the error, call me.", "expected": "If you see the error, call me."}
+{"id": "false-start-08", "category": "false-start", "profile": "agent", "raw": "Open a open the log.", "expected": "Open the log."}
+{"id": "false-start-09", "category": "false-start", "profile": "chat", "raw": "Send the send my draft tomorrow.", "expected": "Send my draft tomorrow."}
+{"id": "false-start-10", "category": "false-start", "profile": "email", "raw": "Create a create the first entry.", "expected": "Create the first entry."}
+{"id": "false-start-11", "category": "false-start", "profile": "code", "raw": "Add a add the address to the notes.", "expected": "Add the address to the notes."}
+{"id": "false-start-12", "category": "false-start", "profile": "agent", "raw": "You have you should keep the original.", "expected": "You should keep the original."}
+{"id": "false-start-13", "category": "false-start", "profile": "chat", "raw": "We need new files. Scratch that, use the old files.", "expected": "Use the old files."}
+{"id": "false-start-14", "category": "false-start", "profile": "email", "raw": "Ship it now, scratch that, wait for the approval.", "expected": "Wait for the approval."}
+{"id": "false-start-15", "category": "false-start", "profile": "code", "raw": "Check the screen. Let me rephrase, check the dashboard.", "expected": "Check the dashboard."}
+{"id": "false-start-16", "category": "false-start", "profile": "agent", "raw": "I was I started it yesterday.", "expected": "I started it yesterday."}
+{"id": "false-start-17", "category": "false-start", "profile": "chat", "raw": "Write a write the email in the morning.", "expected": "Write the email in the morning."}
+{"id": "false-start-18", "category": "false-start", "profile": "email", "raw": "After this after dinner, take the tablet.", "expected": "After dinner, take the tablet."}
+{"id": "false-start-19", "category": "false-start", "profile": "code", "raw": "They were they left last night.", "expected": "They left last night."}
+{"id": "false-start-20", "category": "false-start", "profile": "agent", "raw": "When the when we met, we wrote it down.", "expected": "When we met, we wrote it down."}
+{"id": "filler-01", "category": "filler", "profile": "chat", "raw": "I want to install the image or like run it on the test machine.", "expected": "I want to install the image or run it on the test machine."}
+{"id": "filler-02", "category": "filler", "profile": "email", "raw": "We can ship it or like try the beta.", "expected": "We can ship it or try the beta."}
+{"id": "filler-03", "category": "filler", "profile": "code", "raw": "Call me or like use the chat.", "expected": "Call me or use the chat."}
+{"id": "filler-04", "category": "filler", "profile": "agent", "raw": "Read the paper or like open the slides.", "expected": "Read the paper or open the slides."}
+{"id": "filler-05", "category": "filler", "profile": "chat", "raw": "We should, you know, leave a little room.", "expected": "We should leave a little room."}
+{"id": "filler-06", "category": "filler", "profile": "email", "raw": "It is, basically, a queue.", "expected": "It is a queue."}
+{"id": "filler-07", "category": "filler", "profile": "code", "raw": "I'll, you know, forward it to Rina.", "expected": "I'll forward it to Rina."}
+{"id": "filler-08", "category": "filler", "profile": "agent", "raw": "This is, basically, done.", "expected": "This is done."}
+{"id": "filler-09", "category": "filler", "profile": "chat", "raw": "Um can you find the clip?", "expected": "Can you find the clip?"}
+{"id": "filler-10", "category": "filler", "profile": "email", "raw": "Uh the second panel is broken.", "expected": "The second panel is broken."}
+{"id": "filler-11", "category": "filler", "profile": "code", "raw": "We should um check the status.", "expected": "We should check the status."}
+{"id": "filler-12", "category": "filler", "profile": "agent", "raw": "The meeting is erm tomorrow.", "expected": "The meeting is tomorrow."}
+{"id": "filler-13", "category": "filler", "profile": "chat", "raw": "I can, uh, do the review.", "expected": "I can do the review."}
+{"id": "filler-14", "category": "filler", "profile": "email", "raw": "We can ask Tanya or like go ourselves.", "expected": "We can ask Tanya or go ourselves."}
+{"id": "filler-15", "category": "filler", "profile": "code", "raw": "I can take a cab or like install the rideshare app.", "expected": "I can take a cab or install the rideshare app."}
+{"id": "filler-16", "category": "filler", "profile": "agent", "raw": "Switch the order or like check the notes.", "expected": "Switch the order or check the notes."}
+{"id": "filler-17", "category": "filler", "profile": "chat", "raw": "The backup will, basically, do the same thing.", "expected": "The backup will do the same thing."}
+{"id": "filler-18", "category": "filler", "profile": "email", "raw": "Ask Ava or like set a reminder.", "expected": "Ask Ava or set a reminder."}
+{"id": "filler-19", "category": "filler", "profile": "code", "raw": "I was, you know, reading it yesterday.", "expected": "I was reading it yesterday."}
+{"id": "filler-20", "category": "filler", "profile": "agent", "raw": "Can you review it or like make a draft?", "expected": "Can you review it or make a draft?"}
+{"id": "repair-01", "category": "repair", "profile": "chat", "raw": "Text Mara, no, Mira.", "expected": "Text Mira."}
+{"id": "repair-02", "category": "repair", "profile": "email", "raw": "Email Owen—no, Ewan about the form.", "expected": "Email Ewan about the form."}
+{"id": "repair-03", "category": "repair", "profile": "code", "raw": "Use Jenna, no, Jena for the label.", "expected": "Use Jena for the label."}
+{"id": "repair-04", "category": "repair", "profile": "agent", "raw": "Ask Nina, no, Lina on Thursday.", "expected": "Ask Lina on Thursday."}
+{"id": "repair-05", "category": "repair", "profile": "chat", "raw": "Open canola, no, Kanola instead.", "expected": "Open Kanola instead."}
+{"id": "repair-06", "category": "repair", "profile": "email", "raw": "I sent it to Tara, no, Sara.", "expected": "I sent it to Sara."}
+{"id": "repair-07", "category": "repair", "profile": "code", "raw": "The label is called Kato, no, Kaito.", "expected": "The label is called Kaito."}
+{"id": "repair-08", "category": "repair", "profile": "agent", "raw": "Meet at 4, no wait, 5.", "expected": "Meet at 5."}
+{"id": "repair-09", "category": "repair", "profile": "chat", "raw": "Book it on Friday, no wait, Monday.", "expected": "Book it on Monday."}
+{"id": "repair-10", "category": "repair", "profile": "email", "raw": "Text Rasmi, spelled R-A-S-H-M-I.", "expected": "Text Rashmi."}
+{"id": "repair-11", "category": "repair", "profile": "code", "raw": "Send it to Mona, spelled M-O-H-N-A.", "expected": "Send it to Mohna."}
+{"id": "repair-12", "category": "repair", "profile": "agent", "raw": "Her name is Sana, spelt S-A-N-N-A.", "expected": "Her name is Sanna."}
+{"id": "repair-13", "category": "repair", "profile": "chat", "raw": "Search for nuvo, spelled N U V E A U.", "expected": "Search for nuveau."}
+{"id": "repair-14", "category": "repair", "profile": "email", "raw": "Use Kaia, that's spelled K-A-Y-A.", "expected": "Use Kaya."}
+{"id": "repair-15", "category": "repair", "profile": "code", "raw": "It's called Mirel, spelt M-I-R-E-L-L.", "expected": "It's called Mirell."}
+{"id": "repair-16", "category": "repair", "profile": "agent", "raw": "The handle is Temi, spelled T-E-M-M-I.", "expected": "The handle is Temmi."}
+{"id": "repair-17", "category": "repair", "profile": "chat", "raw": "Show me the notes from Tara, no, Sara on Monday.", "expected": "Show me the notes from Sara on Monday."}
+{"id": "repair-18", "category": "repair", "profile": "email", "raw": "Choose olive, no, ivory instead.", "expected": "Choose ivory instead."}
+{"id": "repair-19", "category": "repair", "profile": "code", "raw": "Install Comet, no, Komet.", "expected": "Install Komet."}
+{"id": "repair-20", "category": "repair", "profile": "agent", "raw": "Name it Neva, spelled N-E-E-V-A.", "expected": "Name it Neeva."}
+{"id": "preserve-01", "category": "preserve", "profile": "chat", "raw": "I had had enough.", "expected": "I had had enough."}
+{"id": "preserve-02", "category": "preserve", "profile": "email", "raw": "This is very very important.", "expected": "This is very very important."}
+{"id": "preserve-03", "category": "preserve", "profile": "code", "raw": "No, no, no, wait for me.", "expected": "No, no, no, wait for me."}
+{"id": "preserve-04", "category": "preserve", "profile": "agent", "raw": "Hello? Hello? Can you hear me?", "expected": "Hello? Hello? Can you hear me?"}
+{"id": "preserve-05", "category": "preserve", "profile": "chat", "raw": "I know that that matters.", "expected": "I know that that matters."}
+{"id": "preserve-06", "category": "preserve", "profile": "email", "raw": "I like apples or like pears depending on the season.", "expected": "I like apples or like pears depending on the season."}
+{"id": "preserve-07", "category": "preserve", "profile": "code", "raw": "Do you know how late it is?", "expected": "Do you know how late it is?"}
+{"id": "preserve-08", "category": "preserve", "profile": "agent", "raw": "It is basically sound.", "expected": "It is basically sound."}
+{"id": "preserve-09", "category": "preserve", "profile": "chat", "raw": "We are basically on the same page.", "expected": "We are basically on the same page."}
+{"id": "preserve-10", "category": "preserve", "profile": "email", "raw": "I actually want to keep it.", "expected": "I actually want to keep it."}
+{"id": "preserve-11", "category": "preserve", "profile": "code", "raw": "It's not nice to say sorry for no reason.", "expected": "It's not nice to say sorry for no reason."}
+{"id": "preserve-12", "category": "preserve", "profile": "agent", "raw": "I mean it this time.", "expected": "I mean it this time."}
+{"id": "preserve-13", "category": "preserve", "profile": "chat", "raw": "I asked to send it, no, don't send it.", "expected": "I asked to send it, no, don't send it."}
+{"id": "preserve-14", "category": "preserve", "profile": "email", "raw": "Buy milk buy eggs.", "expected": "Buy milk buy eggs."}
+{"id": "preserve-15", "category": "preserve", "profile": "code", "raw": "Check the header check the footer.", "expected": "Check the header check the footer."}
+{"id": "preserve-16", "category": "preserve", "profile": "agent", "raw": "Book room 3 and room 4.", "expected": "Book room 3 and room 4."}
+{"id": "preserve-17", "category": "preserve", "profile": "chat", "raw": "She prefers Rose not Rosie.", "expected": "She prefers Rose not Rosie."}
+{"id": "preserve-18", "category": "preserve", "profile": "email", "raw": "Do not not test it.", "expected": "Do not not test it."}
+{"id": "preserve-19", "category": "preserve", "profile": "code", "raw": "I have no, no more questions.", "expected": "I have no, no more questions."}
+{"id": "preserve-20", "category": "preserve", "profile": "agent", "raw": "I know you know the answer.", "expected": "I know you know the answer."}
+{"id": "literal-01", "category": "literal", "profile": "chat", "raw": "Keep \"so if you so if you see it\" in the transcript.", "expected": "Keep \"so if you so if you see it\" in the transcript."}
+{"id": "literal-02", "category": "literal", "profile": "email", "raw": "She said \"um actually leave on Friday\".", "expected": "She said \"um actually leave on Friday\"."}
+{"id": "literal-03", "category": "literal", "profile": "code", "raw": "Remember “we have we need to move”.", "expected": "Remember “we have we need to move”."}
+{"id": "literal-04", "category": "literal", "profile": "agent", "raw": "Keep `echo foo foo` as is.", "expected": "Keep `echo foo foo` as is."}
+{"id": "literal-05", "category": "literal", "profile": "chat", "raw": "Type `build an build a site` verbatim.", "expected": "Type `build an build a site` verbatim."}
+{"id": "literal-06", "category": "literal", "profile": "email", "raw": "The test includes `use A, no, B`.", "expected": "The test includes `use A, no, B`."}
+{"id": "literal-07", "category": "literal", "profile": "code", "raw": "git add file.txt file.txt", "expected": "git add file.txt file.txt"}
+{"id": "literal-08", "category": "literal", "profile": "agent", "raw": "npm run build", "expected": "npm run build"}
+{"id": "literal-09", "category": "literal", "profile": "chat", "raw": "Keep 'before we before we leave' intact.", "expected": "Keep 'before we before we leave' intact."}
+{"id": "literal-10", "category": "literal", "profile": "email", "raw": "Use `_the_the` as the key.", "expected": "Use `_the_the` as the key."}
+{"id": "literal-11", "category": "literal", "profile": "code", "raw": "Keep \"text Tara, no, Sara\" unchanged.", "expected": "Keep \"text Tara, no, Sara\" unchanged."}
+{"id": "literal-12", "category": "literal", "profile": "agent", "raw": "Write \"very very very\" in the example.", "expected": "Write \"very very very\" in the example."}
+{"id": "literal-13", "category": "literal", "profile": "chat", "raw": "Print \"you know, you know\" as written.", "expected": "Print \"you know, you know\" as written."}
+{"id": "literal-14", "category": "literal", "profile": "email", "raw": "Check `git log --stat --stat`.", "expected": "Check `git log --stat --stat`."}
+{"id": "literal-15", "category": "literal", "profile": "code", "raw": "Use the regex `(no no) (no no)`.", "expected": "Use the regex `(no no) (no no)`."}
+{"id": "literal-16", "category": "literal", "profile": "agent", "raw": "The token is \"basically, or like run\".", "expected": "The token is \"basically, or like run\"."}
+{"id": "literal-17", "category": "literal", "profile": "chat", "raw": "Compare `x === x`.", "expected": "Compare `x === x`."}
+{"id": "literal-18", "category": "literal", "profile": "email", "raw": "Keep \"spelled R-A-S-H-M-I\" in the footnote.", "expected": "Keep \"spelled R-A-S-H-M-I\" in the footnote."}
+{"id": "literal-19", "category": "literal", "profile": "code", "raw": "Use `print('uh uh')` in the tutorial.", "expected": "Use `print('uh uh')` in the tutorial."}
+{"id": "literal-20", "category": "literal", "profile": "agent", "raw": "Set \"we need to we need to\" as the sample.", "expected": "Set \"we need to we need to\" as the sample."}
+{"id": "context-01", "category": "context", "profile": "agent", "cls": "com.t3tools.t3code", "raw": "Open the pilot desk and check the report.", "screen": "PilotDesk", "expected": "Open the PilotDesk and check the report."}
+{"id": "context-02", "category": "context", "profile": "code", "cls": "code", "raw": "Check the use auth hook.", "screen": "useAuth", "expected": "Check the useAuth hook."}
+{"id": "context-03", "category": "context", "profile": "agent", "cls": "com.t3tools.t3code", "raw": "Find the border less setting.", "screen": "borderless", "expected": "Find the borderless setting."}
+{"id": "context-04", "category": "context", "profile": "email", "cls": "thunderbird", "raw": "Send it to Nia Verma.", "screen": "Niya Verma", "expected": "Send it to Niya Verma."}
+{"id": "context-05", "category": "context", "profile": "chat", "cls": "slack", "raw": "Can you ask Sood about the rota?", "screen": "Sud", "expected": "Can you ask Sud about the rota?"}
+{"id": "context-06", "category": "context", "profile": "code", "cls": "code", "raw": "The sanserif token is missing.", "screen": "sansSerif", "expected": "The sansSerif token is missing."}
+{"id": "context-07", "category": "context", "profile": "chat", "cls": "slack", "raw": "The green room is ready.", "screen": "GreenRoom", "expected": "The green room is ready."}
+{"id": "context-08", "category": "context", "profile": "email", "cls": "thunderbird", "raw": "I would like a new quote.", "screen": "Nieuw", "expected": "I would like a new quote."}
+{"id": "restart-extra-1", "category": "restart", "profile": "agent", "raw": "I would I would like the receipt.", "expected": "I would like the receipt."}
+{"id": "restart-extra-2", "category": "restart", "profile": "chat", "raw": "We were we were waiting for the call.", "expected": "We were waiting for the call."}
+{"id": "restart-extra-3", "category": "restart", "profile": "email", "raw": "So what if so what if we go early?", "expected": "So what if we go early?"}
+{"id": "restart-extra-4", "category": "restart", "profile": "code", "raw": "The first the first build was green.", "expected": "The first build was green."}
+{"id": "false-start-extra-1", "category": "false-start", "profile": "agent", "raw": "Before the before we go, grab the spare key.", "expected": "Before we go, grab the spare key."}
+{"id": "false-start-extra-2", "category": "false-start", "profile": "chat", "raw": "Add the add a label to the box.", "expected": "Add a label to the box."}
+{"id": "false-start-extra-3", "category": "false-start", "profile": "email", "raw": "I have I need to send a copy.", "expected": "I need to send a copy."}
+{"id": "false-start-extra-4", "category": "false-start", "profile": "code", "raw": "We should record it. Scratch that, leave it as is.", "expected": "Leave it as is."}
+{"id": "filler-extra-1", "category": "filler", "profile": "agent", "raw": "We can wait or like move it to June.", "expected": "We can wait or move it to June."}
+{"id": "filler-extra-2", "category": "filler", "profile": "chat", "raw": "This is, you know, all I have left.", "expected": "This is all I have left."}
+{"id": "filler-extra-3", "category": "filler", "profile": "email", "raw": "I, basically, need a new reader.", "expected": "I need a new reader."}
+{"id": "filler-extra-4", "category": "filler", "profile": "code", "raw": "I said um I'll call back.", "expected": "I said I'll call back."}
+{"id": "repair-extra-1", "category": "repair", "profile": "agent", "raw": "Text Meera, no, Mira at noon.", "expected": "Text Mira at noon."}
+{"id": "repair-extra-2", "category": "repair", "profile": "chat", "raw": "Send it to Mae, spelled M-A-Y-E.", "expected": "Send it to Maye."}
+{"id": "repair-extra-3", "category": "repair", "profile": "email", "raw": "Call it Kano, spelled K-A-A-N-O.", "expected": "Call it Kaano."}
+{"id": "repair-extra-4", "category": "repair", "profile": "code", "raw": "Set it to 3, no wait, 2.", "expected": "Set it to 2."}
+{"id": "preserve-extra-1", "category": "preserve", "profile": "agent", "raw": "Wait, wait, there is one more thing.", "expected": "Wait, wait, there is one more thing."}
+{"id": "preserve-extra-2", "category": "preserve", "profile": "chat", "raw": "I like yellow or like green.", "expected": "I like yellow or like green."}
+{"id": "preserve-extra-3", "category": "preserve", "profile": "email", "raw": "We don't need it until Friday.", "expected": "We don't need it until Friday."}
+{"id": "preserve-extra-4", "category": "preserve", "profile": "code", "raw": "He had had that file for 12 years.", "expected": "He had had that file for 12 years."}
+{"id": "literal-extra-1", "category": "literal", "profile": "agent", "raw": "Repeat \"yeah yeah yeah\" at the end.", "expected": "Repeat \"yeah yeah yeah\" at the end."}
+{"id": "literal-extra-2", "category": "literal", "profile": "chat", "raw": "Keep `echo um um` in the example.", "expected": "Keep `echo um um` in the example."}
+{"id": "literal-extra-3", "category": "literal", "profile": "email", "raw": "They wrote “no, no” on the tag.", "expected": "They wrote “no, no” on the tag."}
+{"id": "literal-extra-4", "category": "literal", "profile": "code", "raw": "git grep -e foo -e foo", "expected": "git grep -e foo -e foo"}
