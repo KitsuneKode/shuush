@@ -601,8 +601,8 @@ Item {
     // Decided only while the take is on: the marker goes after the text
     // lands, and taking that mid-exit would flash the words under the check.
     // words: every word, no wait (preedit is off there). status: never.
-    // ticker: wordsOk is the expanded form, gated as field is; the ticker
-    // itself shows the newest words in the meantime.
+    // ticker: wordsOk gates both its forms, as field is: words already in
+    // the field are never shown again in the pill.
     function _gateWords() {
         if (pillStyle === "status") { wordsWait.stop(); _askedField = false; wordsOk = false; return; }
         if (pillStyle === "words") { wordsWait.stop(); _askedField = false; if (active) wordsOk = true; return; }
@@ -760,7 +760,7 @@ Item {
     // with a 4px rise while the line glides left by their width (one motion
     // for the whole update, never a stagger per word). The left edge fades
     // the oldest words out through a mask. A revised word swaps in place.
-    readonly property bool tickerOn: pillStyle === "ticker" && !hasText && transcriptShown.length > 0 && !cancelArmed
+    readonly property bool tickerOn: pillStyle === "ticker" && !hasText && wordsOk && !liveInField && transcriptShown.length > 0 && !cancelArmed
     property string tickOldText: ""
     property string tickFreshText: ""
     property string _tickPrev: ""
