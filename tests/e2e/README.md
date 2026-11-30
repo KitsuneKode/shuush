@@ -71,6 +71,17 @@ done time. In the sway world, `19_do_commands` and `20_do_commands_page` cover t
 deliveries, plus the tap that outlived the arm, Escape, a private field and a window closed
 mid-take.
 
+## Escape twice cancels
+
+`tests/e2e/hyprland/escape.sh [KUWAI_ROOT]` loads kuwai's real Escape bind
+(`hypr/kuwai/voxtype.lua`) into a private Hyprland 0.57 nested in tinywl, with
+shuush's real `voxtype-cancel.sh` behind it and a stand-in daemon (a process
+named voxtype). The bind's function is called inside the compositor's own Lua
+(`hyprctl repl`), where `os.execute` never has a status (Hyprland reaps its
+children): one Escape arms the cancel, a second cancels (`voxtype record
+cancel`), no take or a dead daemon's state file lets Escape through. Run
+`tests/e2e/hyprland/run.sh` once first (it builds tinywl).
+
 ## What it cannot cover
 
 Real speech recognition
