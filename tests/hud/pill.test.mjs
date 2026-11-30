@@ -161,3 +161,86 @@ test('a backup model or cleanup off is said quietly on the ending', () => {
     expect(P.line('raw')).toBe('Cleanup failed · typed as heard');
     expect(P.tone('delivered')).toBe('done');
 });
+
+// Replays what the pill reads from live_text (and pp_final) into the ticker,
+// the way KitsuneHud._tick does, and checks the line it draws each time.
+function feed(texts, n = 14) {
+    let prev = "";
+    return texts.map(t => {
+        const k = P.tick(prev, t, n);
+        prev = t;
+        return { ...k, line: [k.old, k.fresh].filter(x => x).join(" "), t };
+    });
+}
+const words = n => Array.from({ length: n }, (_, i) => "w" + i).join(" ");
+
+describe("the ticker never says a word twice", () => {
+    test("streaming deltas arrive at the end, the line is the take's newest words", () => {
+        const seen = feed(["so", "so the idea", "so the idea is we", "so the idea is we cache the tokens"]);
+        expect(seen.map(s => s.arrive)).toEqual([false, true, true, true]);
+        for (const s of seen) expect(s.line).toBe(P.last(s.t, 14));
+        expect(seen[3]).toMatchObject({ old: "so the idea is we", fresh: "cache the tokens" });
+    });
+
+    test("an update of 14 words or more: the old words make room, none of the earlier take comes back", () => {
+        const before = words(10);
+        const after = before + " " + Array.from({ length: 20 }, (_, i) => "n" + i).join(" ");
+        const [, s] = feed([before, after]);
+        expect(s.old).toBe("");
+        expect(s.fresh.split(" ")).toHaveLength(14);
+        expect(s.line).toBe(P.last(after, 14));
+        expect(s.line).not.toContain("w0");
+    });
+
+    test("the final pass replacing the heard words is set still, never appended", () => {
+        const [, , s] = feed(["so the idea is we", "so the idea is we cache the tokens", "So the idea is we cache the tokens."]);
+        expect(s).toMatchObject({ arrive: false, fresh: "", old: "So the idea is we cache the tokens." });
+    });
+
+    test("a word still being decoded grows in place", () => {
+        const [, s] = feed(["so the hel", "so the hello"]);
+        expect(s).toMatchObject({ arrive: false, old: "so the hello", fresh: "" });
+    });
+
+    test("queued takes: the next take starts from nothing, the last take's words don't carry over", () => {
+        const seen = feed(["first take words", "", "second", "second take"]);
+        expect(seen[2]).toMatchObject({ old: "second", fresh: "", arrive: false });
+        expect(seen[3]).toMatchObject({ old: "second", fresh: "take", arrive: true });
+        for (const s of seen.slice(1)) expect(s.line).not.toContain("first");
+    });
+
+    test("live_text emptied mid-take by the take before (its preview cleared) and written again", () => {
+        const seen = feed(["b one two", "", "b one two three"]);
+        expect(seen[2].line).toBe("b one two three");
+    });
+
+    test("last() of nothing is nothing (slice(-0) was the whole phrase)", () => {
+        expect(P.last("a b c", 0)).toBe("");
+        expect(P.last("a b c", 2)).toBe("b c");
+        expect(P.last("", 3)).toBe("");
+    });
+});
+
+describe("the take's label", () => {
+    test("names where the words go, and says so when that window isn't in front", () => {
+        expect(P.takeLabel("streaming", "T3 Code", false)).toBe("Listening  ·  T3 Code");
+        expect(P.takeLabel("recording", "T3 Code", true)).toBe("Listening  ·  back to T3 Code to type");
+        expect(P.takeLabel("transcribing", "kitty", true)).toBe("Polishing  ·  back to kitty to type");
+        expect(P.takeLabel("streaming", "", true)).toBe("Listening");
+    });
+});
+
+describe("a spoken send", () => {
+    test("refused at a terminal prompt: said in the pill, as a warning", () => {
+        const e = P.doEnding({ result: "prompt", at_ms: now, take_id: "9", class: "kitty" }, now);
+        expect(e.kind).toBe("send-prompt");
+        expect(P.line(e.kind, {})).toBe("Not sent · not an agent’s prompt");
+        expect(P.tone(e.kind)).toBe("warn");
+        expect(P.mark(e.kind)).toBe("bang");
+        expect(P.HOLD_MS[e.kind]).toBeGreaterThan(0);
+    });
+    test("sent: the same ending a tap of the Do key has", () => {
+        const e = P.doEnding({ result: "sent", at_ms: now, take_id: "9", class: "kitty", verb: "spoken" }, now);
+        expect(P.line(e.kind, { app: "kitty" })).toBe("Sent · kitty");
+    });
+});
