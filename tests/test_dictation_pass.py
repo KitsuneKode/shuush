@@ -80,6 +80,8 @@ def _sandbox_env(tmp_path: Path, fake_bin: Path, extra: dict[str, str] | None = 
         "LC_ALL": "C.UTF-8",
         # Capability probes go to the fake (stock 1.3.1 unless a test says otherwise), never the real voxtype.
         "SHUUSH_VOXTYPE_BIN": str(ROOT / "tests/fixtures/fake-voxtype"),
+        # The owner's real Ollama answers on 11434; a take in a test never reaches it.
+        "SHUUSH_LOCAL_URL": "http://127.0.0.1:9",
     }
     for sub in ("home", "config/voxtype", "state/voxtype", "rt/voxtype"):
         (tmp_path / sub).mkdir(parents=True, exist_ok=True)

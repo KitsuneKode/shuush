@@ -1049,7 +1049,7 @@ sane() {
 #   groq  — cloud, bring-your-own key in secrets.env.
 # A provider that is down fails fast (connection refused) and the next runs.
 PP_ORDER="local groq"
-PP_LOCAL_URL="http://127.0.0.1:11434"
+PP_LOCAL_URL="${SHUUSH_LOCAL_URL:-http://127.0.0.1:11434}"
 PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"
 PP_LOCAL_TIMEOUT=6
 PP_LOCAL_RESERVE_MS=2800
