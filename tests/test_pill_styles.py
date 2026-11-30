@@ -70,7 +70,30 @@ def test_the_ticker_draws_words_as_plain_text():
 
 
 def test_no_host_no_wait_for_one():
-    assert 'if (pillStyle === "ticker" && hostSeen && !onTarget) entranceHold.restart();' in SRC
+    # Under the island the seat is known before the take starts: no wait for a window either.
+    assert 'if (pillStyle === "ticker" && hostSeen && !onTarget && !seatTop) entranceHold.restart();' in SRC
+
+
+def test_under_the_island_the_pill_sits_top_centre_on_its_screen():
+    assert "root.underMap = w.under && typeof w.under === \"object\" ? w.under : ({});" in SRC
+    x = SRC[SRC.index("function _cardX(w) {"):]
+    assert x.split("\n")[1].strip() == "if (seatTop) return _onScreen((root.width - w) / 2, root.width - w);"
+    y = SRC[SRC.index("function _cardY(h) {"):]
+    assert y.split("\n")[1].strip() == "if (seatTop) return _onScreen(underY, root.height - h);"
+    assert "const v = underMap ? underMap[screenName] : undefined;" in SRC
+    # The window seat never applies under the island, and the ticker stays one line there.
+    assert 'if (seatTop || pillStyle !== "ticker"' in SRC
+    assert '!(pillStyle === "ticker" && seatTop)' in SRC
+
+
+def test_width_moves_on_the_hosts_spring_never_a_jump():
+    assert "Behavior on width" not in SRC
+    assert "width: settled ? (root.reducedMotion ? fullW : root.wNow) : dot + (root.wFrom - dot) * morph" in SRC
+    spring = SRC[SRC.index("function _springW(dt) {"):]
+    spring = spring[: spring.index("\n    }\n")]
+    assert "const k = glideK, c = glideC, goal = card.fullW;" in spring
+    assert "onFinished: { root.wNow = card.width; root.wVel = 0; card.settled = true; }" in SRC
+    assert "ScriptAction { script: { root.wFrom = card.width; card.settled = false; } }" in SRC
 
 
 def test_the_pill_reads_the_target_window_again_when_a_take_starts():
@@ -111,3 +134,17 @@ def test_the_host_palette_colours_the_pill_and_only_well_formed_ones():
     accent = accent[: accent.index("\n    }\n")]
     for key in ("writing", "listening"):
         assert '_pal("%s"' % key in accent
+
+
+def test_the_seat_is_written_atomically_while_shown_and_removed_with_the_pill():
+    view = SRC[SRC.index("id: seatFile"):]
+    view = view[: view.index("}")]
+    assert 'path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-pill-seat.json" : ""' in view
+    assert "atomicWrites: true" in view and "blockWrites: true" in view
+    assert "readonly property bool seatShown: hostSeen && visible && surfaceShown && card.opacity > 0.01 && card.width > 0" in SRC
+    push = SRC[SRC.index("function _pushSeat() {"):]
+    push = push[: push.index("\n    }\n")]
+    assert "seatDrop.running = true" in push and "seatFile.setText(t + " in push
+    assert 'command: ["rm", "-f", "--", seatFile.path]' in SRC
+    assert "onExited: if (root.seatNow) root._pushSeat()" in SRC
+    assert "P.seatRect({ x: card.x, y: card.y, w: card.width, h: card.height }," in SRC

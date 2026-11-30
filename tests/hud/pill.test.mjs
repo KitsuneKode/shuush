@@ -161,3 +161,128 @@ test('a backup model or cleanup off is said quietly on the ending', () => {
     expect(P.line('raw')).toBe('Cleanup failed · typed as heard');
     expect(P.tone('delivered')).toBe('done');
 });
+
+// Replays what the pill reads from live_text (and pp_final) into the ticker,
+// the way KitsuneHud._tick does, and checks the line it draws each time.
+function feed(texts, n = 14) {
+    let prev = "";
+    return texts.map(t => {
+        const k = P.tick(prev, t, n);
+        prev = t;
+        return { ...k, line: [k.old, k.fresh].filter(x => x).join(" "), t };
+    });
+}
+const words = n => Array.from({ length: n }, (_, i) => "w" + i).join(" ");
+
+describe("the ticker never says a word twice", () => {
+    test("streaming deltas arrive at the end, the line is the take's newest words", () => {
+        const seen = feed(["so", "so the idea", "so the idea is we", "so the idea is we cache the tokens"]);
+        expect(seen.map(s => s.arrive)).toEqual([false, true, true, true]);
+        for (const s of seen) expect(s.line).toBe(P.last(s.t, 14));
+        expect(seen[3]).toMatchObject({ old: "so the idea is we", fresh: "cache the tokens" });
+    });
+
+    test("an update of 14 words or more: the old words make room, none of the earlier take comes back", () => {
+        const before = words(10);
+        const after = before + " " + Array.from({ length: 20 }, (_, i) => "n" + i).join(" ");
+        const [, s] = feed([before, after]);
+        expect(s.old).toBe("");
+        expect(s.fresh.split(" ")).toHaveLength(14);
+        expect(s.line).toBe(P.last(after, 14));
+        expect(s.line).not.toContain("w0");
+    });
+
+    test("the final pass replacing the heard words is set still, never appended", () => {
+        const [, , s] = feed(["so the idea is we", "so the idea is we cache the tokens", "So the idea is we cache the tokens."]);
+        expect(s).toMatchObject({ arrive: false, fresh: "", old: "So the idea is we cache the tokens." });
+    });
+
+    test("a word still being decoded grows in place", () => {
+        const [, s] = feed(["so the hel", "so the hello"]);
+        expect(s).toMatchObject({ arrive: false, old: "so the hello", fresh: "" });
+    });
+
+    test("queued takes: the next take starts from nothing, the last take's words don't carry over", () => {
+        const seen = feed(["first take words", "", "second", "second take"]);
+        expect(seen[2]).toMatchObject({ old: "second", fresh: "", arrive: false });
+        expect(seen[3]).toMatchObject({ old: "second", fresh: "take", arrive: true });
+        for (const s of seen.slice(1)) expect(s.line).not.toContain("first");
+    });
+
+    test("live_text emptied mid-take by the take before (its preview cleared) and written again", () => {
+        const seen = feed(["b one two", "", "b one two three"]);
+        expect(seen[2].line).toBe("b one two three");
+    });
+
+    test("last() of nothing is nothing (slice(-0) was the whole phrase)", () => {
+        expect(P.last("a b c", 0)).toBe("");
+        expect(P.last("a b c", 2)).toBe("b c");
+        expect(P.last("", 3)).toBe("");
+    });
+});
+
+describe("the take's label", () => {
+    test("names where the words go, and says so when that window isn't in front", () => {
+        expect(P.takeLabel("streaming", "T3 Code", false)).toBe("Listening  ·  T3 Code");
+        expect(P.takeLabel("recording", "T3 Code", true)).toBe("Listening  ·  back to T3 Code to type");
+        expect(P.takeLabel("transcribing", "kitty", true)).toBe("Polishing  ·  back to kitty to type");
+        expect(P.takeLabel("streaming", "", true)).toBe("Listening");
+    });
+});
+
+describe("a spoken send", () => {
+    test("refused at a terminal prompt: said in the pill, as a warning", () => {
+        const e = P.doEnding({ result: "prompt", at_ms: now, take_id: "9", class: "kitty" }, now);
+        expect(e.kind).toBe("send-prompt");
+        expect(P.line(e.kind, {})).toBe("Not sent · not an agent’s prompt");
+        expect(P.tone(e.kind)).toBe("warn");
+        expect(P.mark(e.kind)).toBe("bang");
+        expect(P.HOLD_MS[e.kind]).toBeGreaterThan(0);
+    });
+    test("sent: the same ending a tap of the Do key has", () => {
+        const e = P.doEnding({ result: "sent", at_ms: now, take_id: "9", class: "kitty", verb: "spoken" }, now);
+        expect(P.line(e.kind, { app: "kitty" })).toBe("Sent · kitty");
+    });
+});
+
+describe("the pill's seat, for the host's ring", () => {
+    const inside = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+    const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+    test("whole pixels outward, the card always inside", () => {
+        const now = { x: 422.4, y: 42, w: 356.3, h: 29.5 };
+        const r = P.seatRect(now, now);
+        expect(r).toEqual({ x: 422, y: 42, w: 357, h: 30 });
+        expect(inside(now, r)).toBe(true);
+        expect(P.seatJson("DP-3", r)).toBe('{"monitor":"DP-3","x":422,"y":42,"w":357,"h":30}');
+    });
+
+    test("growing out of its dot, widening, folding and gliding under a growing island: inside the seat every frame, below the island", () => {
+        const W = 1600, cardAt = (w, h, y) => ({ x: (W - w) / 2, y, w, h });
+        const frames = [];
+        for (let m = 0; m <= 1; m += 0.1) frames.push([cardAt(12 + (356 - 12) * m, 12 + (29 - 12) * m, 42), cardAt(356, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(356 + 71 * k, 29, 42), cardAt(427, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(427 - 200 * k, 29, 42), cardAt(227, 29, 42), 42]);
+        for (let k = 0; k <= 1; k += 0.1) frames.push([cardAt(356, 29, 42 + 162 * k), cardAt(356, 29, 204), 42]);
+        for (const [now, goal, island] of frames) {
+            const seat = P.seatRect(now, goal);
+            expect(inside(now, seat)).toBe(true);
+            expect(inside(goal, seat)).toBe(true);
+            expect(seat.y).toBeGreaterThanOrEqual(island);
+        }
+    });
+
+    test("a tag the ring keeps clear of the seat never touches the pill", () => {
+        const seat = P.seatRect({ x: 422, y: 42, w: 356, h: 29 }, { x: 386, y: 42, w: 428, h: 29 });
+        const tagLeftOfIt = { x: seat.x - 8 - 140, y: 40, w: 140, h: 28 };
+        expect(over(tagLeftOfIt, seat)).toBe(false);
+        for (const card of [{ x: 422, y: 42, w: 356, h: 29 }, { x: 400, y: 42, w: 400, h: 29 }, { x: 386, y: 42, w: 428, h: 29 }])
+            expect(over(tagLeftOfIt, card)).toBe(false);
+    });
+
+    test("nothing showing, nothing to say", () => {
+        expect(P.seatRect(null, null)).toBeNull();
+        expect(P.seatRect({ x: 0, y: 0, w: 0, h: 0 }, { x: NaN, y: 0, w: 5, h: 5 })).toBeNull();
+        expect(P.seatJson("DP-3", null)).toBe("");
+    });
+});

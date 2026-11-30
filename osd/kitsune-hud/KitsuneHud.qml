@@ -25,9 +25,11 @@
 // from the resolved config (position / margin_px / offset_x / offset_y).
 //
 // Four ways to show a take (pillStyle):
-//   ticker  the newest words on one line, on the target window's bottom edge
-//           (inside its corner when maximised); the whole take where the
-//           field can't show it (the default)
+//   ticker  the newest words on one line (the default). Under a host's
+//           island (kuwai's `under`) it sits top centre on the take's screen
+//           and stays one line; with a host that says only where the window
+//           is, on its bottom edge (inside its corner when maximised), the
+//           whole take where the field can't show it
 //   field   words here only where the field can't show them
 //   words   every word here, a sliding window of the newest; for preedit off
 //   status  never words: meter, state and clock; the host shows them elsewhere
@@ -142,18 +144,38 @@ Item {
             root.glideK = Number(g.stiffness) > 0 ? Number(g.stiffness) : 1069;
             root.glideC = Number(g.damping) > 0 ? Number(g.damping) : 57.5;
             const t = w.target;
+            root.hostAway = w.away === true;
             root._moveTo(() => {
                 root.wishStyle = root._style(w.style) || root.envStyle;
                 root.textScale = root._scale(w.textScale) || root.envScale;
                 root.targetBox = t && t.w > 0 && t.h > 0 ? t : null;
+                root.underMap = w.under && typeof w.under === "object" ? w.under : ({});
             });
         }
         onLoadFailed: {
             root.hostSeen = false; root.hostStill = false; root.hostHide = false; root.hostContrast = false; root.hostPalette = ({});
-            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; });
+            root.hostAway = false;
+            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; root.underMap = ({}); });
         }
     }
     readonly property real ts: textScale
+
+    // Under the island
+    // The host says where its island ends on each screen ({"<output>": y},
+    // `under`, logical pixels: its notch or floating island, grown, peeking a
+    // notification or holding a panel): the pill sits centred just under it,
+    // on the take's screen, so it never covers a composer or a prompt, and
+    // glides when the island grows or shrinks. Its top centre is its anchor:
+    // it grows out of it, widens about it and folds back into it. `away`: the
+    // take's window isn't the focused one any more (the words go to it only
+    // once it is again; otherwise the take is kept, with Bring it back).
+    property var underMap: ({})
+    property bool hostAway: false
+    readonly property real underY: {
+        const v = underMap ? underMap[screenName] : undefined;
+        return typeof v === "number" && isFinite(v) && v >= 0 ? v : -1;
+    }
+    readonly property bool seatTop: underY >= 0
 
     // Hidden for the island style only while the host that asked for it is
     // running: its pid file sits beside the wishes, and a host that died (the
@@ -187,7 +209,7 @@ Item {
     readonly property string screenName: { const w = root.QsWindow.window; return w && w.screen ? String(w.screen.name) : ""; }
     readonly property bool onTarget: {
         const t = targetBox;
-        if (pillStyle !== "ticker" || !t || (t.address && t.address !== targetAddress)) return false;
+        if (seatTop || pillStyle !== "ticker" || !t || (t.address && t.address !== targetAddress)) return false;
         if (t.monitor && screenName && t.monitor !== screenName) return false;
         return t.w >= maxCardWidth + 48 && t.h >= 160 * ts
             && t.x >= 0 && t.y >= 0 && t.x + t.w <= width + 1 && t.y + t.h <= height + 1;
@@ -215,10 +237,10 @@ Item {
     property real slideVY: 0
     readonly property bool sliding: slideX !== 0 || slideY !== 0 || slideVX !== 0 || slideVY !== 0
     function _moveTo(apply) {
-        const was = onTarget && (active || lingering) && card.opacity > 0;
+        const was = (onTarget || seatTop) && (active || lingering) && card.opacity > 0;
         const fromX = card.x, fromY = card.y;
         apply();
-        if (!was || !onTarget || reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
+        if (!was || !(onTarget || seatTop) || reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
         slideX = fromX - Math.round(_cardX(card.width));
         slideY = fromY - Math.round(_cardY(card.height) + card.dropOffset);
     }
@@ -237,6 +259,67 @@ Item {
         slideVX = rest ? 0 : vx; slideVY = rest ? 0 : vy;
     }
     FrameAnimation { running: root.sliding; onTriggered: root._slide(frameTime) }
+
+    // Width on the same spring: wNow follows the card's full width while it
+    // is settled; wFrom is the width it grows from or folds out of.
+    property real wNow: 0
+    property real wVel: 0
+    property real wFrom: 0
+    readonly property bool widening: card.settled && !reducedMotion && (Math.abs(card.fullW - wNow) > 0.25 || Math.abs(wVel) > 5)
+    function _springW(dt) {
+        const k = glideK, c = glideC, goal = card.fullW;
+        let t = Math.min(dt, 0.05), x = wNow - goal, v = wVel;
+        while (t > 0) {
+            const h = Math.min(t, 0.002);
+            v += (-k * x - c * v) * h; x += v * h;
+            t -= h;
+        }
+        const rest = Math.abs(x) < 0.25 && Math.abs(v) < 5;
+        wNow = rest ? goal : goal + x;
+        wVel = rest ? 0 : v;
+    }
+    FrameAnimation { running: root.widening; onTriggered: root._springW(frameTime) }
+
+    // The seat, for the host's ring
+    // While this surface shows the pill (a host is there to read it), its
+    // rect goes to $XDG_RUNTIME_DIR/kuwai/voxtype-pill-seat.json, written
+    // atomically (a temporary file renamed over it): the ring leaves a gap
+    // under it and keeps its app tag clear of it. The first rect is written at
+    // once, later ones at most every 50 ms; the file goes when the pill does.
+    // A surface on another output (kept for when the take moves there) never
+    // writes it.
+    readonly property bool surfaceShown: { const w = root.QsWindow.window; return !w || w.visible !== false; }
+    readonly property bool seatShown: hostSeen && visible && surfaceShown && card.opacity > 0.01 && card.width > 0
+    readonly property var seatNow: seatShown
+        ? P.seatRect({ x: card.x, y: card.y, w: card.width, h: card.height },
+                     { x: _cardX(card.fullW), y: _cardY(card.fullH) + card.dropOffset, w: card.fullW, h: card.fullH })
+        : null
+    property string _seatWritten: ""
+    onSeatNowChanged: { if (seatNow && _seatWritten === "") _pushSeat(); else seatPush.start(); }
+    Timer { id: seatPush; interval: 50; onTriggered: root._pushSeat() }
+    function _pushSeat() {
+        if (!seatNow) {
+            if (_seatWritten !== "" && !seatDrop.running) { _seatWritten = ""; seatDrop.running = true; }
+            return;
+        }
+        const t = P.seatJson(screenName, seatNow);
+        if (t === _seatWritten || seatDrop.running) return;
+        _seatWritten = t;
+        seatFile.setText(t + "\n");
+    }
+    FileView {
+        id: seatFile
+        path: root._runtimeDir.length > 0 ? root._runtimeDir + "/kuwai/voxtype-pill-seat.json" : ""
+        atomicWrites: true
+        blockWrites: true
+        printErrors: false
+    }
+    // Removed, then written again if the pill came back while it went.
+    Process {
+        id: seatDrop
+        command: ["rm", "-f", "--", seatFile.path]
+        onExited: if (root.seatNow) root._pushSeat()
+    }
     onPillStyleChanged: { _gateWords(); if (!active && !lingering) maskWords = pillStyle === "words" || pillStyle === "ticker"; }
     onWishStyleChanged: if (wishStyle === "island") _checkHost()
 
@@ -577,7 +660,9 @@ Item {
         return t.substring(cut > 0 ? cut + 1 : t.length - 600);
     }
     readonly property string transcriptShown: hideWords ? "" : _cap(shownText)
-    readonly property bool hasText: wordsOk && transcriptShown.length > 0
+    // Under the island the ticker stays one line: the pill never grows a
+    // second line mid-take.
+    readonly property bool hasText: wordsOk && transcriptShown.length > 0 && !(pillStyle === "ticker" && seatTop)
 
     // ------------------------------------------------------------------
     // Streaming word reveal
@@ -680,19 +765,11 @@ Item {
     property string tickFreshText: ""
     property string _tickPrev: ""
     function _tick(t) {
-        const prev = _tickPrev;
+        const k = P.tick(_tickPrev, t, 14);
         _tickPrev = t;
-        const tail = (x, n) => x.length > 0 ? x.split(" ").slice(-n).join(" ") : "";
-        if (prev.length > 0 && t.length > prev.length + 1 && t.indexOf(prev + " ") === 0) {
-            const fresh = t.substring(prev.length + 1);
-            tickFreshText = tail(fresh, 14);
-            tickOldText = tail(prev, Math.max(0, 14 - fresh.split(" ").length));
-            ticker.arrive();
-        } else {
-            tickOldText = tail(t, 14);
-            tickFreshText = "";
-            ticker.still();
-        }
+        tickOldText = k.old;
+        tickFreshText = k.fresh;
+        if (k.arrive) ticker.arrive(); else ticker.still();
     }
     onTickerOnChanged: if (tickerOn) _tick(transcriptShown)
 
@@ -826,7 +903,7 @@ Item {
             glow = 0;
             _tickPrev = ""; tickOldText = ""; tickFreshText = ""; card.peakTickW = 0;
             maskWords = pillStyle === "words" || pillStyle === "ticker";
-            if (pillStyle === "ticker" && hostSeen && !onTarget) entranceHold.restart();
+            if (pillStyle === "ticker" && hostSeen && !onTarget && !seatTop) entranceHold.restart();
             else entrance.restart();
         }
     }
@@ -908,7 +985,7 @@ Item {
     SequentialAnimation {
         id: exitSeq
         PauseAnimation { duration: root.note !== null ? 0 : root.deliveredRaw || root.terminalLabel ? root.rawHoldMs : root.confirmed ? root.confirmHoldMs : 0 }
-        ScriptAction { script: card.settled = false }
+        ScriptAction { script: { root.wFrom = card.width; card.settled = false; } }
         ParallelAnimation {
             NumberAnimation { target: card; property: "morph"; to: root.reducedMotion ? 1.0 : 0.0; duration: root.reducedMotion ? 0 : 240; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeInOut }
             SequentialAnimation {
@@ -1191,7 +1268,11 @@ Item {
         if (wantsPointer && _maskWas === null) { _maskWas = w.mask; w.mask = buttonsHit; }
         else if (!wantsPointer && _maskWas !== null) { w.mask = _maskWas; _maskWas = null; }
     }
-    Component.onDestruction: { const w = root.QsWindow.window; if (w && _maskWas !== null) w.mask = _maskWas; }
+    Component.onDestruction: {
+        const w = root.QsWindow.window;
+        if (w && _maskWas !== null) w.mask = _maskWas;
+        if (_seatWritten !== "" && seatFile.path) Quickshell.execDetached(["rm", "-f", "--", seatFile.path]);
+    }
 
     // ------------------------------------------------------------------
     // Level meter — modelled on ElevenLabs' BarVisualizer
@@ -1410,10 +1491,9 @@ Item {
     // Silence is shown by dimming the bars, not by swapping the label — VAD
     // toggles on room noise and a flickering label reads as broken.
     function _labelFor(s) {
-        const base = s === "transcribing" ? "Polishing" : "Listening";
-        return destClass.length > 0 && !onTarget ? base + "  ·  " + destClass : base;
+        return P.takeLabel(s, onTarget ? "" : destClass, hostAway);
     }
-    readonly property string label: _labelFor(vstate)
+    readonly property string label: { hostAway; return _labelFor(vstate); }
     property string shownLabel: label
     onLabelChanged: if (_isActive(vstate)) shownLabel = label
 
@@ -1450,6 +1530,7 @@ Item {
         return seam > 0 && seam - seatReach + h <= root.height;
     }
     function _cardX(w) {
+        if (seatTop) return _onScreen((root.width - w) / 2, root.width - w);
         if (onTarget) {
             const t = targetBox, inside = !_seated(card.height);
             const x = inside && insideSeat === "left" ? Math.max(0, t.x) + targetInset
@@ -1467,6 +1548,7 @@ Item {
     // only. With no room outside the window (maximised, fullscreen): just
     // inside its bottom edge, at insideSeat.
     function _cardY(h) {
+        if (seatTop) return _onScreen(underY, root.height - h);
         if (onTarget) {
             const t = targetBox, bottom = t.y + t.h;
             const y = _seated(h) ? Math.max(Number(t.seam) - h / 2, bottom - seatReach)
@@ -1564,7 +1646,7 @@ Item {
         }
         readonly property real holdTextW: _tier(Math.max(textW, peakTextW))
         // The ticker's room: about five words, growing to it, never back.
-        readonly property real tickMaxW: Math.round(180 * root.ts)
+        readonly property real tickMaxW: Math.round((root.seatTop ? 300 : 180) * root.ts)
         readonly property real tickW: Math.min(tickMaxW, Math.ceil(tickText.advanceWidth) + 2)
         TextMetrics { id: tickText; font: transcript.font; text: (root.tickOldText + " " + root.tickFreshText).trim() }
         property real peakTickW: 0
@@ -1593,7 +1675,7 @@ Item {
         property real morph: 0
         readonly property real dot: 12
         readonly property real reveal: Math.max(0, Math.min(1, (morph - 0.6) / 0.4))
-        width: dot + (fullW - dot) * morph
+        width: settled ? (root.reducedMotion ? fullW : root.wNow) : dot + (root.wFrom - dot) * morph
         height: dot + (fullH - dot) * morph
         radius: Math.min(height / 2, 18 * root.ts)
         clip: true
@@ -1615,13 +1697,9 @@ Item {
         // Morph only after the entrance: animating from the initial 0 width
         // showed bare text with no pill behind it for the first frames.
         property bool settled: false
-        // Streaming morph: strong ease-out, not the entrance spring. The
-        // spring took ~0.7s to widen and bounced, so each new word was wiped in
-        // letter by letter by the growing edge. Ease-out covers most of the
-        // distance in the first frames (the words are revealed fast, and the
-        // tail fade carries the softness) and retargets cleanly when the next
-        // chunk arrives mid-flight.
-        Behavior on width  { enabled: card.settled && !root.reducedMotion; NumberAnimation { duration: 250; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
+        // Width moves on a spring (root.wNow), never by a jump: the host's
+        // glide, so a new word, a new state or an ending widens or narrows the
+        // pill about its anchor and a retarget mid-flight keeps its velocity.
         Behavior on height { enabled: card.settled && !root.reducedMotion; NumberAnimation { duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
 
         // Entrance: grows out of a dot (never from nothing: the dot is
@@ -1630,8 +1708,8 @@ Item {
         // session that starts mid-exit grows from wherever the shrink was.
         ParallelAnimation {
             id: entrance
-            onStarted: card.settled = false
-            onFinished: card.settled = true
+            onStarted: { card.settled = false; if (card.morph < 0.01) root.wFrom = card.fullW; }
+            onFinished: { root.wNow = card.width; root.wVel = 0; card.settled = true; }
             NumberAnimation { target: card; property: "morph";   to: 1.0; duration: root.reducedMotion ? 0 : 280; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut }
             NumberAnimation { target: card; property: "opacity"; to: 1.0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut }
         }
@@ -1889,6 +1967,11 @@ Item {
             // top line's baseline while the lines glide past.
             baselineOffset: root.hasText ? transcript.baselineOffset - transcript.lead
                                          : status.y + status.baselineOffset
+            // A label wider than the room the spring has given it so far is
+            // faded at the right edge, not cut.
+            readonly property bool edgeFaded: card.settled && !root.hasText && status.opacity > 0.01 && status.width > width + 0.5
+            layer.enabled: edgeFaded
+            layer.effect: MultiEffect { maskEnabled: true; maskSource: edgeFade; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
 
             Text {
                 id: status
@@ -1981,6 +2064,21 @@ Item {
                         color: root.fg
                         opacity: ticker.rise
                         transform: Translate { y: root.reducedMotion ? 0 : (1 - ticker.rise) * 4 * root.ts }
+                    }
+                }
+            }
+            Item {
+                id: edgeFade
+                anchors.fill: parent
+                layer.enabled: content.edgeFaded
+                visible: false
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: "#ffffffff" }
+                        GradientStop { position: Math.max(0.5, 1 - 16 * root.ts / Math.max(1, edgeFade.width)); color: "#ffffffff" }
+                        GradientStop { position: 1.0; color: "#00ffffff" }
                     }
                 }
             }

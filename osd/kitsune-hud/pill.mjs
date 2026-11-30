@@ -10,7 +10,7 @@
 export const HOLD_MS = {
     delivered: 420, raw: 1400, clipboard: 5000, recovered: 12000, private: 2600,
     cancelled: 1400, nothing: 2200, silent: 6000, failed: 4500, untyped: 5000, stopped: 4500,
-    sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200,
+    sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200, 'send-prompt': 2600,
     'send-failed': 3000, commands: 1800,
     did: 1400, 'do-ask': 6000, 'do-miss': 3200, 'do-nothing': 4500, 'do-help': 6000, 'do-not': 2600,
     'do-failed': 3000, 'do-cancelled': 1400, 'do-status': 6000
@@ -47,7 +47,7 @@ export function outcome(raw) {
 }
 
 const TAPS = {
-    sent: 'sent', gone: 'send-gone', moved: 'send-moved', unsent: 'send-unsent', none: 'send-none',
+    sent: 'sent', gone: 'send-gone', moved: 'send-moved', unsent: 'send-unsent', none: 'send-none', prompt: 'send-prompt',
     failed: 'send-failed', commands: 'commands'
 };
 const COMMANDS = {
@@ -160,6 +160,7 @@ export function line(kind, c) {
     case 'send-moved': return 'Not sent · focus moved';
     case 'send-unsent': return 'Not sent · nothing typed';
     case 'send-none': return 'Nothing to send yet';
+    case 'send-prompt': return 'Not sent · not an agent’s prompt';
     case 'send-failed': return 'Couldn’t send it';
     case 'commands': return 'Commands are off';
     case 'did': return s.say || 'Done';
@@ -180,7 +181,7 @@ export function tone(kind) {
     switch (kind) {
     case 'delivered': case 'sent': case 'did': return 'done';
     case 'raw': case 'clipboard': case 'recovered': case 'do-ask': case 'do-not':
-    case 'send-gone': case 'send-moved': case 'send-unsent': return 'warn';
+    case 'send-gone': case 'send-moved': case 'send-unsent': case 'send-prompt': return 'warn';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed': return 'bad';
     case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands': return 'writing';
     }
@@ -197,7 +198,7 @@ export function mark(kind) {
     case 'private': return 'lock';
     case 'do-ask': case 'do-miss': return 'question';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed':
-    case 'send-gone': case 'send-moved': case 'send-unsent': case 'do-not': return 'bang';
+    case 'send-gone': case 'send-moved': case 'send-unsent': case 'send-prompt': case 'do-not': return 'bang';
     }
     return '';
 }
@@ -271,4 +272,53 @@ export function guess(kind, real, heldMs) {
 // Takes started and not yet ended, beyond the one on screen ("+1").
 export function queued(pending, current) {
     return (pending || []).filter(id => id && id !== String(current || '')).length;
+}
+
+// The newest `n` words of a phrase ("" for none).
+export function last(text, n) {
+    const w = String(text || '').split(' ').filter(x => x !== '');
+    return n > 0 ? w.slice(-n).join(' ') : '';
+}
+
+// The ticker's line after the words went from `prev` to `next`: the settled
+// words (old) and the newest update's (fresh, which arrives with a rise), at
+// most `n` words in all. Words only added at the end arrive; anything else (a
+// revised word, the cleaned text replacing what was heard, a new take) is set
+// still. The line never holds a word twice that the take says once.
+export function tick(prev, next, n) {
+    const p = String(prev || ''), t = String(next || '');
+    const max = n > 0 ? n : 14;
+    if (p.length > 0 && t.length > p.length + 1 && t.indexOf(p + ' ') === 0) {
+        const fresh = last(t.substring(p.length + 1), max);
+        const room = max - fresh.split(' ').filter(x => x !== '').length;
+        return { old: last(p, room), fresh, arrive: true };
+    }
+    return { old: last(t, max), fresh: '', arrive: false };
+}
+
+// What the pill says while a take runs: where it goes, and when that window
+// isn't in front any more, that it goes there only once it is again
+// (otherwise the take is kept, with Bring it back).
+export function takeLabel(state, app, away) {
+    const base = state === 'transcribing' ? 'Polishing' : 'Listening';
+    if (!app) return base;
+    return base + '  ·  ' + (away ? 'back to ' + app + ' to type' : app);
+}
+
+// Where the pill is, for the host's ring ($XDG_RUNTIME_DIR/kuwai/
+// voxtype-pill-seat.json, {monitor, x, y, w, h} in the monitor's logical
+// pixels): the ring cuts a gap under it and its app tag keeps clear of it.
+// The union of where the card is now and where it is going, in whole pixels
+// outward, so a growing, folding or gliding pill is always inside it and the
+// file changes with the state, not every frame. null: nothing to say.
+export function seatRect(now, goal) {
+    const rs = [now, goal].filter(r => r && r.w > 0 && r.h > 0 && [r.x, r.y, r.w, r.h].every(Number.isFinite));
+    if (!rs.length) return null;
+    const x0 = Math.floor(Math.min(...rs.map(r => r.x))), y0 = Math.floor(Math.min(...rs.map(r => r.y)));
+    const x1 = Math.ceil(Math.max(...rs.map(r => r.x + r.w))), y1 = Math.ceil(Math.max(...rs.map(r => r.y + r.h)));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+export function seatJson(monitor, r) {
+    return r ? JSON.stringify({ monitor: String(monitor || ''), x: r.x, y: r.y, w: r.w, h: r.h }) : '';
 }

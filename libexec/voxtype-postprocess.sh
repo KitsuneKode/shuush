@@ -329,10 +329,27 @@ pool_after() {
   fi
 }
 
+# A trailing spoken "send" ("…this right. Send."): shuush_spoken_send.py decides
+# whether it is one and whether it may act here; this only looks at the tail,
+# so most takes never start Python for it.
+said_send() {
+  local t="${1,,}"
+  t="${t%"${t##*[![:space:]]}"}"
+  [[ "$t" =~ (send|send\ it|send\ that|enter|return)[.!]?$ ]]
+}
+SPOKEN_SEND=0
 emit() {
-  local text="$1" disposition="" message=""
+  local text="$1" disposition="" message="" verdict
   if [ "$VIA" != private ] && private_marker; then emit_private; fi
   speed_join
+  if [ "$MODE" != command ] && [ "$VIA" != private ] && [ "$STREAMED" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] \
+     && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && said_send "$text" \
+     && verdict=$(printf '%s' "$text" | python3 -I "$SCRIPT_DIR/shuush_spoken_send.py" decide "$CAPTURE" 2>>"$PP_LOG") \
+     && [ "${verdict%%$'\n'*}" = send ]; then
+    text="${verdict#*$'\n'}"
+    SPOKEN_SEND=1
+    printf '%s  spoken send  take=%s\n' "$(date +%T)" "$TAKE" >> "$PP_LOG"
+  fi
   # Vocabulary spelled exactly (gate finish); and when no model answered, the
   # raw words without the sounds that are never words (gate fallback).
   if [ -n "${text//[[:space:]]/}" ] && [ "$STREAMED" != 1 ] && [ "$VIA" != private ]; then
@@ -463,6 +480,10 @@ emit() {
   RV_MODEL="$CLEANUP_MODEL" RV_CLEANUP_NOTE="$POOL_NOTE" RV_CLEANUP_REASON="$CLEANUP_REASON" \
   RV_APP_CLASS="${cls:-}" RV_DELIVERY_MODE="daemon" RV_DELIVERY_METHOD="${disposition:-daemon}" \
     python3 "$SCRIPT_DIR/voxtype-review.py" </dev/null >/dev/null 2>&1 &
+  # Enter once the take's receipt says it was typed, as a tap of the Do key.
+  if [ "$SPOKEN_SEND" = 1 ] && [ -z "$disposition" ]; then
+    setsid -f python3 -I "$SCRIPT_DIR/shuush_do.py" send-after "$TAKE" --spoken </dev/null >/dev/null 2>&1
+  fi
   exit 0
 }
 emit_private() {  # [unknown]: the field's kind is unknown, not secret

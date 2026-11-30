@@ -48,7 +48,11 @@ and a row in $XDG_STATE_HOME/shuush/do.jsonl (time, result, verb, app class:
 never words, never a title). Words that matched nothing go to do-misses.jsonl
 (never from a private field), for aliases in command-aliases.tsv.
 
-Results: sent, waiting, gone, moved, unsent, none, failed (a tap); listening,
+A dictation that ends with a spoken "send" (shuush_spoken_send.py) asks for the same Enter
+when it is typed: `shuush do send-after TAKE --spoken`, by the take's cleanup; in a terminal
+only into an agent's prompt ("prompt" otherwise).
+
+Results: sent, waiting, gone, moved, prompt, unsent, none, failed (a tap); listening,
 hearing, did, ask, miss, nothing, not, failed, cancelled, help (a command).
 
 Adapters: Hyprland (`hyprctl`, arguments as an array, Lua dispatchers built from
@@ -598,8 +602,10 @@ def receipt_of(take: str, rt: Path) -> tuple[str, float | None]:
 # ── phase 1: a tap sends ─────────────────────────────────────────────────────────
 
 
-def send(take: str, rt: Path, ad=None) -> dict:
-    """Enter into the take's own window: only if it still exists and still has focus."""
+def send(take: str, rt: Path, ad=None, spoken: bool = False) -> dict:
+    """Enter into the take's own window: only if it still exists and still has focus. `spoken`: the
+    take ended with a spoken "send" (shuush_spoken_send.py); in a terminal it goes only to an agent
+    still in front of the take's pane."""
     ad = ad or adapter()
     w = rel._take_window(rt / "takes" / take)
     cls = str(w.get("class") or "")
@@ -627,6 +633,8 @@ def send(take: str, rt: Path, ad=None) -> dict:
         pane = _read(d / "kitty_pane")
         if not pane or kitty_focus(w) != pane:
             return emit("moved", take, cls, "not the pane the take went into", rt=rt)
+    if spoken and is_terminal(cls) and not agent_in(w, pane or None):
+        return emit("prompt", take, cls, "no agent in front of the take's pane", rt=rt)
     try:
         os.close(os.open(d / "sent", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
@@ -638,7 +646,7 @@ def send(take: str, rt: Path, ad=None) -> dict:
         with contextlib.suppress(OSError):
             (d / "sent").unlink()
         return emit("failed", take, cls, "the key could not be sent", rt=rt)
-    return emit("sent", take, cls, via=via, rt=rt)
+    return emit("sent", take, cls, via=via, rt=rt, verb="spoken" if spoken else None)
 
 
 def ended(take: str, rt: Path) -> str:
@@ -673,7 +681,10 @@ def wait_receipt(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wa
     return ""
 
 
-def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait_s: float = WAIT_S, ad=None) -> dict:
+def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait_s: float = WAIT_S, ad=None,
+               spoken: bool = False) -> dict:
+    """Enter once the take's receipt says it was typed. `spoken`: asked by the take's own last word;
+    a take that was not typed (cancelled, kept, private) already says so, so this says nothing."""
     d = rt / "takes" / take
     try:
         fd = os.open(d / "send_after", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -683,14 +694,17 @@ def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait
     except OSError:
         pass
     cls = rel._take_class(d)
-    emit("waiting", take, cls, rt=rt)
+    if not spoken:
+        emit("waiting", take, cls, rt=rt)
     kind = wait_receipt(take, rt, clock, sleep, wait_s)
+    if spoken and kind != "delivered":
+        return {"result": "unsent", "take_id": take, "why": kind or "the take did not finish"}
     if not kind:
         return emit("unsent", take, cls, "the take did not finish", rt=rt)
     if kind != "delivered":
         return emit("unsent", take, cls, kind, rt=rt)
     sleep(int(os.environ.get("SHUUSH_DO_SETTLE_MS", SETTLE_MS) or 0) / 1000)
-    return send(take, rt, ad)
+    return send(take, rt, ad, spoken=spoken)
 
 
 def finish_take(rt: Path) -> None:
@@ -1416,12 +1430,14 @@ def last_sentence_len(text: str) -> int:
     return len(t) - cut + trail
 
 
-def agent_in(win: dict) -> str | None:
-    """The agent a terminal window runs in front, "" for none, None when it cannot be told."""
+def agent_in(win: dict, pane: str | None = None) -> str | None:
+    """The agent a terminal window runs in front (in kitty, of `pane`, else of its focused pane),
+    "" for none, None when it cannot be told. With a pane, kitty's answer for that pane counts
+    before the window's title (a title can name a folder called "claude")."""
     pid = str(win.get("pid") or "")
     sock = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / f"mykitty-{pid}"
     title = grammar.normalise(str(win.get("title") or ""))
-    for a in AGENTS:
+    for a in AGENTS if not pane else ():
         if re.search(rf"\b{re.escape(a)}\b", title):
             return a
     if is_kitty(win.get("class", "")) and pid.isdigit() and sock.is_socket() and shutil.which("kitten"):
@@ -1430,7 +1446,7 @@ def agent_in(win: dict) -> str | None:
             for osw in doc:
                 for tab in osw.get("tabs") or []:
                     for w in tab.get("windows") or []:
-                        if not w.get("is_focused"):
+                        if not (str(w.get("id")) == pane if pane else w.get("is_focused")):
                             continue
                         for proc in w.get("foreground_processes") or []:
                             line = " ".join(os.path.basename(str(x)) for x in proc.get("cmdline") or [])
@@ -1438,6 +1454,8 @@ def agent_in(win: dict) -> str | None:
                                 if re.search(rf"\b{re.escape(a)}\b", line.lower()):
                                     return a
                         return ""
+    if pane:
+        return agent_in(win)
     return None
 
 
@@ -1636,6 +1654,8 @@ def main(argv: list[str]) -> int:
         r = release()
     elif verb == "tap":
         r = tap()
+    elif verb == "send-after" and len(argv) > 1 and argv[1].isdigit():
+        r = send_after(argv[1], runtime(), spoken="--spoken" in argv[2:])
     elif verb in ("answer", "confirm"):
         r = confirm(ask_id=argv[1] if len(argv) > 1 else "", option=argv[2] if len(argv) > 2 else None)
     elif verb in ("leave", "dismiss"):
