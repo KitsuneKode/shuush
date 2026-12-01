@@ -1395,6 +1395,7 @@ class DeliveryServer:
             "RV_MODE": mode,
             "RV_VIA": via,
             "RV_MODEL": str(meta.get("model") or ""),
+            "RV_CONTEXT_USED": "true" if meta.get("context_used") is True else "false",
             "RV_CLEANUP_NOTE": str(meta.get("note") or ""),
             "RV_CLEANUP_REASON": str(meta.get("reason") or ""),
             "RV_RAW": job.raw,

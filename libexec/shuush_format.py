@@ -1488,23 +1488,25 @@ def read_field(path: str, max_age_s: int = FIELD_MAX_AGE_S) -> tuple[str, str] |
         return None
     if not isinstance(doc, dict):
         return None
-    before = doc.get("before") if isinstance(doc.get("before"), str) else ""
-    after = doc.get("after") if isinstance(doc.get("after"), str) else ""
+    before, after = doc.get("before"), doc.get("after")
+    if not isinstance(before, str) or not isinstance(after, str):
+        return None
     return before[-4096:], after[:2048]
 
 
 def field_block(before: str, after: str, redact) -> str:
     """The text around the cursor for the model: bounded, redacted, and the
     cursor marked with ‸. Empty when the field is empty."""
+    before, after = redact(before), redact(after)
     b = before[-FIELD_BEFORE:]
     a = after[:FIELD_AFTER]
     if not (b.strip() or a.strip()):
         return ""
     if len(before) > FIELD_BEFORE:
-        b = "…" + b[b.find(" ") + 1:] if " " in b else "…" + b
+        b = "…" + (b[b.find(" ") + 1:] if " " in b else b[1:])
     if len(after) > FIELD_AFTER:
-        a = (a[:a.rfind(" ")] if " " in a else a) + "…"
-    return redact(b) + "‸" + redact(a)
+        a = (a[:a.rfind(" ")] if " " in a else a[:-1]) + "…"
+    return b + "‸" + a
 
 
 _SENT_END = re.compile(r"[.!?…:]['\")\]]*\s*$")

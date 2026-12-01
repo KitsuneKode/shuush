@@ -5,7 +5,7 @@ import json
 import shutil
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -320,6 +320,50 @@ def test_blocked_cloud_uses_local_and_records_the_model(tmp_path, take_env):
     assert row["raw"] == "send the report on monday"
     assert row["clean"] == out
     assert row["pp_ms"] >= row["llm_ms"] > 0
+
+
+def test_slow_groq_goes_straight_to_local(tmp_path, take_env):
+    paths = []
+    release_proxy = threading.Event()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            paths.append(self.path)
+            if self.path == "/openai/v1/chat/completions":
+                release_proxy.wait(4)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"model":"local-fixture","message":{"content":"Send the report on Monday."}}')
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        conf = tmp_path / "config/voxtype"
+        (conf / "postprocess.env").write_text(
+            f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            'PP_GROQ_TIMEOUT_MS=500\nPP_KEEP_ON_CLIPBOARD=0\n')
+        # If a direct retry were attempted, record it without going online.
+        direct_log = tmp_path / "home/direct"
+        _write_exec(tmp_path / "bin/curl", '#!/bin/sh\n'
+                    'case "$*" in *https://api.groq.com*) touch "$HOME/direct"; exit 1;; esac\n'
+                    'exec /usr/bin/curl "$@"\n')
+        try:
+            out, pill = run_take(tmp_path, take_env)
+        finally:
+            release_proxy.set()
+            server.shutdown()
+            thread.join()
+    assert paths == ["/openai/v1/chat/completions", "/api/chat"]
+    assert not direct_log.exists()
+    assert out == "Send the report on Monday." and pill[1] == "local"
+    row = json.loads(wait_for(tmp_path / "state/voxtype/history.jsonl"))
+    assert row["cleanup_reason"] == "primary_slow"
 
 
 def test_provenance_handles_legacy_rows_and_skipped_takes():

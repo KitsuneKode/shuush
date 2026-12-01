@@ -185,6 +185,8 @@ def stage_case(box: Path, case: dict) -> Path:
         "source": "atspi" if ctx.get("draft") or ctx.get("screen") else "none",
         "before_caret": ctx.get("before_caret", "")}))
     if "field" in ctx:
+        (rt / "current_capture").write_text(take.name)
+        (take / "take_window").touch()
         (rt / "field_text.json").write_text(json.dumps(ctx["field"]))
     if ctx.get("clipboard"):
         # Copied during the take: the toggle's clipboard capture at key-down.

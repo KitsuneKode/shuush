@@ -2186,6 +2186,8 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         date = (d.get("ts") or "")[:10]
         self.detail_title.set_text(f"Dictation · {ts}")
         cleanup, reason = cleanup_provenance(d)
+        if d.get("context_used") is True:
+            cleanup += " · Context used"
         edited = " · Studio re-clean saved" if d.get("original_clean", d.get("clean")) != d.get("clean") else ""
         rev = reason or d.get("review") or ""
         wpm = take_wpm(d)

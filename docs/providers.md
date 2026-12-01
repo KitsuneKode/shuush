@@ -21,6 +21,11 @@ PP_ORDER="groq cloudflare local"
 | 2 | **Cloudflare Workers AI** free, `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | 10,000 Neurons a day (resets 00:00 UTC): about 100 takes; `@cf/meta/llama-3.1-8b-instruct-fp8-fast` costs a fifth as much | Does not train on it, and keeps nothing after the answer | not measured (no key; a test would spend the quota) |
 | 3 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
 
+Groq has a 1.25-second deadline for short dictation, rising to 2.5 seconds for
+long takes. `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
+share this deadline. A reachable proxy that times out or runs out of quota
+hands off to the next provider. A refused proxy connection can retry direct.
+
 The local model is added after the cloud ones on its own
 (`PP_LOCAL_FALLBACK=1`), and the cloud providers leave it
 `PP_LOCAL_RESERVE_MS` (2.8 s) of the take's budget. When every model fails,
@@ -102,7 +107,9 @@ for private dictation.
    ```
 
    A user service with the same environment keeps it running after login.
-   The recording watcher warms the model when `local` is in `PP_ORDER`.
+   The recording watcher warms the model when `local` comes first. For a
+   CPU-only reserve, `PP_LOCAL_PREWARM=1` warms it while you speak even when
+   cloud comes first.
 2. **Groq** free key as `GROQ_API_KEY` ([keys](https://console.groq.com/keys)).
    Optionally turn on Zero Data Retention under Settings → Data Controls.
 3. **Cloudflare**: on Workers Free, create an API token with Workers AI

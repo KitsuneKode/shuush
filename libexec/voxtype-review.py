@@ -238,6 +238,8 @@ def main() -> int:
                           ("cleanup_reason", "RV_CLEANUP_REASON")):
         if value := e.get(env_name, "").strip():
             row[key] = value
+    if e.get("RV_CONTEXT_USED") == "true":
+        row["context_used"] = True
     if app_class:
         row["app_class"] = app_class
     if timing_compact:

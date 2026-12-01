@@ -220,8 +220,19 @@ target_still_focused() {
   jq -e --arg addr "$addr" --arg pid "$pid"     '.address == $addr and ($pid == "0" or (.pid | tostring) == $pid)' <<< "$current" >/dev/null 2>&1
 }
 
+# A speculative segment works in a scratch directory, but the fork's
+# sticky privacy marker still belongs to the real take.
+ORIGIN_CAPTURE="$CAPTURE"
+ORIGIN_TAKE="$TAKE"
+if [ "${PP_SPEC_ROLE:-}" = segment ] && [[ "${PP_SPEC_TAKE_ID:-}" =~ ^[0-9]+$ ]]; then
+  ORIGIN_TAKE="$PP_SPEC_TAKE_ID"
+  ORIGIN_CAPTURE="$RT/takes/$ORIGIN_TAKE"
+fi
+
 private_marker() {
-  { [ -e "$RT/sensitive_field" ] && python3 -I "$SCRIPT_DIR/shuush_caps.py" sensitive; } || { [ -n "$TAKE" ] && [ -e "$CAPTURE/pp_private" ]; }
+  [ -e "$RT/sensitive_field" ] || {
+    [ -n "$ORIGIN_TAKE" ] && [ -e "$ORIGIN_CAPTURE/pp_private" ]
+  } || { [ -n "$TAKE" ] && [ -e "$CAPTURE/pp_private" ]; }
 }
 
 # Called right before anything leaves for a provider: a field can turn out
@@ -248,14 +259,26 @@ take_privacy() {
   done
 }
 
-# A field the AT-SPI probe could not tell, known through the input method:
-# voxtype's (read_field / preedit) or shuush-ime's field_text.json exists
-# only while a field that is not a password or PIN field is bound, and
-# sensitive_field is there while one that is, is.
-ime_knows_field() {
-  [ -f "$RT/field_text.json" ] && [ ! -e "$RT/sensitive_field" ] || return 1
-  # Written while this take was under way, or still bound from the last take.
-  [ "$(( $(date +%s) - $(stat -c %Y "$RT/field_text.json" 2>/dev/null || echo 0) ))" -le 130 ]
+# The fork's shared file has before/after strings, with no take ID. Only
+# accept a fresh publication for the active take. A target-bound fork
+# publishes only its own window's field. Other readers need a focus check.
+bind_current_field() {
+  local f="$RT/field_text.json" fd_path
+  [ -n "$ORIGIN_TAKE" ] && [ "$ORIGIN_TAKE" = "$(<"$RT/current_capture")" ] \
+    && [ -f "$ORIGIN_CAPTURE/target_window" ] && [ -f "$f" ] \
+    && [ ! -e "$RT/field_text.off" ] && ! private_marker \
+    && { [ -f "$ORIGIN_CAPTURE/take_window" ] || target_still_focused; } || return 1
+  # The fork publishes by rename. Pin this inode so a later take cannot
+  # change which field prepare reads.
+  exec {FIELD_FD}<"$f" || return 1
+  fd_path="/proc/$$/fd/$FIELD_FD"
+  if [ "$fd_path" -nt "$ORIGIN_CAPTURE/target_window" ] && [ "$fd_path" -ef "$f" ] \
+     && [ "$ORIGIN_TAKE" = "$(<"$RT/current_capture")" ] && ! private_marker; then
+    IME_FIELD="$fd_path"
+  else
+    exec {FIELD_FD}<&-
+    FIELD_FD=""
+  fi
 }
 
 # Back-to-back takes into the same field: "…done." + "Next" used to land as
@@ -410,8 +433,9 @@ emit() {
         --arg note "${POOL_NOTE:-}" \
         --arg model "$CLEANUP_MODEL" \
         --arg reason "$CLEANUP_REASON" \
+        --argjson context_used "${CONTEXT_USED:-false}" \
         '{via:$via, note:$note, model:$model, reason:$reason, mode:$mode, app_class:$app_class, screen_terms:$screen_terms,
-          private:$priv, streamed:$streamed, pp_ms:$pp_ms, llm_ms:$llm_ms,
+          private:$priv, streamed:$streamed, pp_ms:$pp_ms, llm_ms:$llm_ms, context_used:$context_used,
           cleanup_first_byte_ms:$c_first, cleanup_last_byte_ms:$c_last}' \
         > "${PP_META_OUT}.tmp.$$" && mv -f "${PP_META_OUT}.tmp.$$" "$PP_META_OUT"
     fi
@@ -481,7 +505,7 @@ emit() {
   RV_TAKE_ID="$TAKE" RV_TAGGED="${VOXTYPE_TAKE_ID:+1}" RV_DISPOSITION="$disposition" RV_TARGET="$TARGET" RV_SESSION_ID="$SESSION_ID" \
   RV_TS="$(date -Is)" RV_MODE="$MODE" RV_VIA="$VIA" RV_RAW="$RAW_ORIG" RV_CLEAN="$text" \
   RV_PP="$(( $(date +%s%3N) - T0 ))" RV_LLM="$LLM_MS" RV_T0="$T0" RV_SCREEN_TERMS="${PP_SCREEN_TERMS:-}" \
-  RV_MODEL="$CLEANUP_MODEL" RV_CLEANUP_NOTE="$POOL_NOTE" RV_CLEANUP_REASON="$CLEANUP_REASON" \
+  RV_CONTEXT_USED="${CONTEXT_USED:-false}" RV_MODEL="$CLEANUP_MODEL" RV_CLEANUP_NOTE="$POOL_NOTE" RV_CLEANUP_REASON="$CLEANUP_REASON" \
   RV_APP_CLASS="${cls:-}" RV_DELIVERY_MODE="daemon" RV_DELIVERY_METHOD="${disposition:-daemon}" \
     python3 "$SCRIPT_DIR/voxtype-review.py" </dev/null >/dev/null 2>&1 &
   # Enter once the take's receipt says it was typed, as a tap of the Do key.
@@ -491,6 +515,7 @@ emit() {
   exit 0
 }
 emit_private() {  # [unknown]: the field's kind is unknown, not secret
+  CONTEXT_USED=false
   VIA=private
   if [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ]; then
     # The legacy fork watches mtime after postprocess starts.
@@ -519,7 +544,9 @@ GATE="$SCRIPT_DIR/voxtype_pp_gate_run.py"
 cls=""; title=""; kpid=""
 PROFILE_SAVED=""     # the toggle's profile for this window (agent, chat, ...)
 BEFORE_CARET=""      # AT-SPI: the field's text before the caret at record start
+CONTEXT_USED=false
 FIELD_PATH=""        # the input method's field_text.json, when it may be read
+FIELD_FD=""
 SCREEN_RAW=""
 DRAFT_RAW=""
 AT_SPI_PASSWORD=0
@@ -603,9 +630,13 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
     CTX_WHY="unknown: no answer"
   fi
   if [ "$AT_SPI_PASSWORD" = 1 ]; then emit_private; fi
-  # A field nobody could tell is private, unless the input method knows it.
+  IME_FIELD=""
+  bind_current_field 2>/dev/null || true
+  # An unknown AT-SPI field needs a well-formed current input-method
+  # publication before we can send any of this take to a provider.
   if [ "$CTX_PRIVATE" != 0 ] || [ "$PRIVACY" = unknown ]; then
-    if ime_knows_field; then
+    if [ -n "$IME_FIELD" ] && [ "$(stat -Lc %s "$IME_FIELD" 2>/dev/null || echo 262145)" -le 262144 ] \
+       && jq -e '(.before | type == "string") and (.after | type == "string")' "$IME_FIELD" >/dev/null 2>&1; then
       printf '%s  known  input method (%s)\n' "$(date +%T)" "${CTX_WHY:-$PRIVACY}" >> "$PP_LOG"
     else
       printf '%s  private  %s\n' "$(date +%T)" "${CTX_WHY:-unknown field}" >> "$PP_LOG"
@@ -613,12 +644,8 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
     fi
   fi
   if [ "${PP_SCREEN_CONTEXT:-1}" != 1 ]; then SCREEN_RAW=""; DRAFT_RAW=""; BEFORE_CARET=""; fi
-  # The focused field as the input method reads it (the fork's read_field,
-  # or shuush-ime): never after a private take (field_text.off), and a
-  # private take never gets here.
-  if [ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && [ "${PP_APP_CONTEXT:-1}" = 1 ] && [ "$MODE" != command ] \
-     && [ -f "$RT/field_text.json" ] && [ ! -e "$RT/field_text.off" ]; then
-    FIELD_PATH="$RT/field_text.json"
+  if [ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && [ "${PP_APP_CONTEXT:-1}" = 1 ] && [ "$MODE" != command ]; then
+    FIELD_PATH="$IME_FIELD"
   fi
 
   # Selection & fresh (<=15s) clipboard raw text (redacted inside gate prepare)
@@ -681,8 +708,6 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   fi
 fi
 
-# The vocabulary line is asked alongside prepare (each is a Python start).
-exec {VOCAB_FD}< <(python3 -I "$GATE" vocab "$MODE" "${cls:-}" 2>/dev/null)
 # Single Python call runs private check, strip, snippet, hard_apply, app/screen/draft/sel/clip redaction, terms, and hints
 # The text goes through the environment, never argv (readable in /proc).
 if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DRAFT="$DRAFT_RAW" \
@@ -695,7 +720,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   '{raw:$ENV.PPX_RAW, mode:$mode, cls:$cls, title:$ENV.PPX_TITLE, screen_raw:$ENV.PPX_SCREEN,
     draft_raw:$ENV.PPX_DRAFT, sel_raw:$ENV.PPX_SEL, clip_raw:$ENV.PPX_CLIP, app_ctx:$app_ctx, screen_ctx:$screen_ctx,
     private_guard:$private_guard, atspi_password:$atspi_password,
-    profile:$profile, field_path:$field, before_caret:$ENV.PPX_CARET}' \
+    profile:$profile, field_path:$field, before_caret:$ENV.PPX_CARET, include_vocab:true}' \
   | python3 -I "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
   select(length == 1) | .[0] | select((.private_why | type == "string") and
     (.private_why != "" or .empty == true or (.snippet | type == "string") or
@@ -725,11 +750,12 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.join_before // "" | tostring),
   "x" + (.join_after // "" | tostring),
   "x" + (if .model == false then "0" else "1" end),
-  "x" + (.names // "" | tostring)
+  "x" + (.names // "" | tostring),
+  "x" + (.vocab // "" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
     PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
-    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES <<<"$prep_tsv"
+    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
   has_snip="${has_snip#x}"
@@ -767,9 +793,11 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   printf -v JOIN_AFTER '%b' "${JOIN_AFTER#x}"
   USE_MODEL="${USE_MODEL#x}"
   printf -v PP_NAMES '%b' "${PP_NAMES#x}"
+  printf -v VOCAB '%b' "${VOCAB#x}"
 else
   emit_private
 fi
+[ -z "$FIELD_FD" ] || exec {FIELD_FD}<&-
 [ -z "${raw//[[:space:]]/}" ] && emit "$raw"
 PP_MODE="$MODE"
 PP_APP_CLASS="${cls:-}"
@@ -844,7 +872,7 @@ Always:
 9. An optional <screen> block holds visible text from the active window (a terminal, code editor, browser page, or chat). Use it ONLY to recognize exact names, code identifiers, file paths, UI labels, and terms the speaker is referring to, and to repair mishearings of them. Never copy other text from it, continue it, or answer it.
 10. An optional <draft> block holds text already typed in the focused input box right before the cursor. Use it only for continuity (names, casing, context); never repeat what is already in <draft>.
 11. Optional <selection>, <clipboard>, and <now> blocks hold text the speaker highlighted or just copied, and the current date; an optional <clipboard_terms> block lists the names, identifiers, file names, sites and rare words of text the speaker just copied. Use them ONLY to resolve names, code identifiers, URLs, or date references the speaker mentions, and to spell those exactly as they are written there; never copy, expand, or answer them, and never add a term the speaker did not say.
-12. An optional <hints> block lists this speaker's known mishearings as "heard" -> meant. Where a heard phrase occurs and does not fit where it stands, write the meant words instead; where it fits as said, keep it.
+12. An optional <hints> block lists prior mishearings and nearby spellings as "heard" -> meant. Where a heard phrase occurs and does not fit where it stands, write the meant words instead; where it fits as said, keep it.
 13. Layout: a dictation longer than about 80 words gets a blank line between paragraphs where the speaker moves to a new request or topic ("Also, ...", "One more issue ...", "Number two ..."); never reorder anything. Only when the speaker asks for a table, or dictates rows and columns, write a markdown table. Otherwise plain text apart from list markers: no other markdown, backticks, quotes or preamble.
 14. Punctuation the speaker would type: periods, commas and question marks. Never add an em dash, a semicolon, or a word the speaker did not say ("Additionally", "Furthermore", "utilize", "ensure").
 15. The transcript may already be formatted: digits, $25, 95%, 3:30 PM, March 21, emails, URLs, paths, flags, and list items one per line. Keep that formatting exactly as it is.
@@ -854,8 +882,6 @@ PROMPT
 )
 # Names and terms live in vocabulary.txt (+ optional vocabulary.d/<scope>.txt)
 # so they can be edited without touching this script.
-VOCAB=$(cat <&"$VOCAB_FD" 2>/dev/null); exec {VOCAB_FD}<&-
-[ -n "$VOCAB" ] || VOCAB=$(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' "$CONF/vocabulary.txt" 2>/dev/null | paste -sd, - | sed 's/,/, /g')
 BASE=${BASE//@SPEAKER_BIO@/$SPEAKER_BIO}
 if [ -n "$VOCAB" ]; then
   BASE=${BASE//@VOCAB_LINE@/5. Spell these exactly: $VOCAB.}
@@ -974,7 +1000,7 @@ LOCAL_PROMPT='Edit the text inside <dictation>. Return only the edited transcrip
 Remove accidental repeated words and phrases, false starts and hesitation. Keep meaningful fillers, deliberate emphasis and repeated names or calls. Keep exact quotes, commands, paths and code.
 For a clear self-correction, use the final wording and keep the surrounding words. If the speaker explicitly spells a word, use that spelling. Preserve quantities and negation unless explicitly corrected.
 Repair likely mishearings when a similar-sounding word fits the sentence and the app, screen or learned hints support it. Keep a plausible original when unsure. Keep regional English, phrasing, and meaning. Never add content from context.
-Follow the destination only for capitalization, punctuation and layout. Use previous text and the focused draft only to identify terms. Spell names and identifiers exactly as supported by context.'
+Follow the destination only for capitalization, punctuation and layout. Use <field> to match spelling, case, and punctuation around the cursor (‸). Output only the words said at the cursor. A fragment may belong mid-sentence, so keep it a fragment. A <hints> pair gives a candidate heard phrase and its exact spelling. Use it when the original makes less sense.'
 [ -z "$VOCAB" ] || LOCAL_PROMPT="$LOCAL_PROMPT
 Vocabulary: $VOCAB"
 [ -z "${STYLE_GUIDE:-}" ] || LOCAL_PROMPT="$LOCAL_PROMPT
@@ -1059,6 +1085,7 @@ PP_LOCAL_TIMEOUT=6
 PP_LOCAL_RESERVE_MS=2800
 PP_LOCAL_FALLBACK=1
 PP_GROQ_PROXY="http://127.0.0.1:11435"
+PP_GROQ_TIMEOUT_MS=""
 PP_CEREBRAS_MODEL="qwen-3.8-27b"
 # OpenCode Zen: its free models answer only inside the OpenCode app (the API
 # says "Free usage limit reached", measured 2026-11-23), so this provider
@@ -1166,6 +1193,13 @@ export PP_MAXTOK=${PP_MAXTOK:-$(( RAW_WORDS * 2 > 1024 ? RAW_WORDS * 2 : 1024 ))
 export PP_MAXTOK_LOCAL=${PP_MAXTOK_LOCAL:-$(( RAW_WORDS * 2 > 512 ? RAW_WORDS * 2 : 512 ))}
 # Command mode writes a whole selection back, not one sentence.
 [ "$MODE" = command ] && PP_BUDGET_MS=${PP_COMMAND_BUDGET_MS:-11000}
+# Long answers need more generation time. An explicit timeout applies to
+# both the proxy and any direct retry, including streamed replies.
+if [[ ! "$PP_GROQ_TIMEOUT_MS" =~ ^[1-9][0-9]{2,4}$ ]]; then
+  PP_GROQ_TIMEOUT_MS=$(( 1250 + (RAW_WORDS > 40 ? (RAW_WORDS - 40) * 5 : 0) ))
+  (( PP_GROQ_TIMEOUT_MS <= 2500 )) || PP_GROQ_TIMEOUT_MS=2500
+  [ "$MODE" != command ] || PP_GROQ_TIMEOUT_MS=4000
+fi
 TOTAL_DEADLINE_MS=$((T0 + PP_BUDGET_MS))
 CLOUD_DEADLINE_MS=$TOTAL_DEADLINE_MS
 if [[ "$PP_ORDER" == *" local" ]] && [[ "$PP_LOCAL_RESERVE_MS" =~ ^[0-9]{1,5}$ ]]; then
@@ -1285,30 +1319,22 @@ try_groq() {
         PP_FIRST_BYTE_S=3 stream_call https://api.groq.com/openai/v1/chat/completions "$skey" "$body"
         return
     fi
-    # Preferred: the keep-alive proxy (voxtype-llm-proxy.service). It holds a
-    # warm TLS connection — warmed when recording starts — so this call skips
-    # TCP+TLS, which measured 0.4–2.1s on a slow network vs ~0.3s for the model.
-    # 2.5s: a warm call is ~0.3s; past this the proxy is hung (seen
-    # 2026-10-10: a 4.3s dictation), and the direct path below is faster.
-    # Both legs share the cleanup budget, so a hung proxy cannot be
-    # followed by a full direct wait and then another provider.
-    local t
-    t=$(cap_sec 2.5)
-    if awk -v t="$t" 'BEGIN{exit !(t+0 >= 0.4)}'; then
-        answer=$(curl -fsS --max-time "$t" "$PP_GROQ_PROXY/openai/v1/chat/completions" \
-            -H "Content-Type: application/json" --data-binary @- <<<"$body" 2>/dev/null)
+    # Retry direct only when the local proxy was unreachable. An upstream
+    # timeout or a 429 already used this provider's turn in the chain.
+    local t rc=0 key t0
+    t=$(cap_sec 10)
+    [ "$t" != 0.00 ] || return
+    answer=$(curl -fsS --connect-timeout 0.2 --max-time "$t" "$PP_GROQ_PROXY/openai/v1/chat/completions" \
+        -H "Content-Type: application/json" --data-binary @- <<<"$body" 2>/dev/null) || rc=$?
+    if [ "$rc" = 0 ]; then
         parse_answer "$answer" '.choices[0].message.content // empty'
+        return
     fi
-    [ -n "$out" ] && return
-    # Fallback: direct. Groq key — ~/.config/voxtype/secrets.env (GROQ_API_KEY="...")
-    # Verified 2026-10-10: qwen3.8-27b is the only usable cleanup model on this
-    # account (gpt-oss answers dictated questions). Timeouts: connect 2.5s,
-    # total 4s — past that, raw text beats waiting.
-    local key t0
-    pool_key_out GROQ_API_KEY && { out=""; return; }
-    key=$(sed -n 's/^GROQ_API_KEY\s*=\s*"\{0,1\}\([^"]*\)"\{0,1\}\s*$/\1/p' \
-              "$CONF/secrets.env" 2>/dev/null | head -1)
-    [ -z "$key" ] && { out=""; return; }
+    [ "$rc" != 28 ] || CLEANUP_REASON=primary_slow
+    [ "$rc" = 7 ] || return
+    pool_key_out GROQ_API_KEY && return
+    key=$(secret GROQ_API_KEY)
+    [ -n "$key" ] || return
     guard_private
     t=$(cap_sec 3)
     if awk -v t="$t" 'BEGIN{exit !(t+0 < 0.4)}'; then
@@ -1417,12 +1443,21 @@ try_openrouter() {
         || try_compat https://openrouter.ai/api/v1/chat/completions "$key" "$body" 5
 }
 
+GROQ_DEADLINE_MS=0
 for provider in $PP_ORDER; do
     if private_marker; then emit_private; fi
     DEADLINE_MS=$CLOUD_DEADLINE_MS
-    [ "$provider" != local ] || DEADLINE_MS=$TOTAL_DEADLINE_MS
+    case "$provider" in
+        local) DEADLINE_MS=$TOTAL_DEADLINE_MS ;;
+        groq|groq2)
+            if [ "$GROQ_DEADLINE_MS" = 0 ]; then
+                GROQ_DEADLINE_MS=$(( $(date +%s%3N) + PP_GROQ_TIMEOUT_MS ))
+            fi
+            (( GROQ_DEADLINE_MS >= DEADLINE_MS )) || DEADLINE_MS=$GROQ_DEADLINE_MS
+            ;;
+    esac
     left=$(remain_sec)
-    if awk -v l="$left" 'BEGIN{exit !(l+0 < 0.8)}'; then
+    if [ "$left" = 0.00 ]; then
         printf '%s  budget  left=%ss  skip %s\n' "$(date +%T)" "$left" "$provider" >> "$PP_LOG"
         CLEANUP_REASON=budget
         continue
@@ -1455,6 +1490,7 @@ for provider in $PP_ORDER; do
         # Checked sentence by sentence while streaming; 11 = the stream broke
         # off or was cut short and the transcript's rest was appended as heard.
         VIA=$provider
+        [ -z "$FIELD" ] || CONTEXT_USED=true
         [ "$STREAM_RC" = 11 ] && { VIA="$provider-partial"; CLEANUP_REASON=partial; }
         emit "$out"
     fi
@@ -1484,6 +1520,7 @@ for provider in $PP_ORDER; do
         fi
     fi
     if sane; then
+        [ -z "$FIELD" ] || CONTEXT_USED=true
         VIA=$provider
         emit "$out"
     fi

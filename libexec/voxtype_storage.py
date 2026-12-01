@@ -55,6 +55,7 @@ CLEANUP_REASONS = {
     "budget": "Cleanup ran out of time",
     "provider_blocked": "A provider was unavailable or rate limited",
     "primary_blocked": "Primary provider was unavailable or rate limited",
+    "primary_slow": "Primary provider timed out",
     "rejected": "A model reply failed the transcript checks",
     "unavailable": "No model returned a usable reply",
     "worker_failed": "Cleanup did not finish",

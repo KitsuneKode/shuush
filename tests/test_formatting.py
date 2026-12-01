@@ -319,6 +319,18 @@ def test_prepare_sends_the_field_bounded_and_redacted(tmp_path):
     assert "window: Review - Slack" in got["app"]
 
 
+def test_field_adds_a_spelling_hint_for_an_unambiguous_identifier(tmp_path, monkeypatch):
+    req = {"raw": "deck a map to catch the mismatch", "mode": "terminal", "cls": "com.t3tools.t3code"}
+    prepared = _prep(tmp_path, {"before": "DecaMap is ready.", "after": ""}, **req)
+    assert '"deck a map" -> DecaMap' in prepared["hints"]
+    assert "decamap" in prepared["screen_terms"].split()
+    assert "DecaMap" not in prepared["hard"]
+    monkeypatch.setenv("PP_SCREEN_TERMS", prepared["screen_terms"])
+    assert gate.constrain(prepared["hard"], "DecaMap to catch the mismatch") == "DecaMap to catch the mismatch"
+    ambiguous = _prep(tmp_path, {"before": "DecaMap and DeckAMap are ready.", "after": ""}, **req)
+    assert "DecaMap" not in ambiguous["hints"] and "DeckAMap" not in ambiguous["hints"]
+
+
 def test_private_takes_never_read_the_field(tmp_path):
     got = _prep(tmp_path, {"before": "hunter2", "after": ""}, atspi_password=True)
     assert set(got) == {"private_why"}
@@ -404,9 +416,15 @@ def _daemon_run(tmp_path, raw: str, field: dict | None, env_lines: str = "", sty
         (conf / "styles.toml").write_text(styles)
     rt = tmp_path / "rt/voxtype"
     rt.mkdir(parents=True)
-    (rt / "take_screen_ctx.json").write_text('{"password": false, "private": false, "known": "atspi", "draft": "", "screen": ""}')
+    capture = rt
     if field is not None:
+        capture = rt / "takes/1"
+        capture.mkdir(parents=True)
+        (rt / "current_capture").write_text("1")
+        (capture / "target_window").write_text('{"address":"0x1","class":"com.t3tools.t3code","pid":1}')
+        (capture / "take_window").touch()
         (rt / "field_text.json").write_text(json.dumps(field))
+    (capture / "take_screen_ctx.json").write_text('{"password": false, "private": false, "known": "atspi", "draft": "", "screen": ""}')
     env = {"PATH": f"{shim}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config"),
            "XDG_RUNTIME_DIR": str(tmp_path / "rt"), "XDG_STATE_HOME": str(tmp_path / "state"),
            "SHUUSH_VOXTYPE_BIN": str(ROOT / "tests/fixtures/fake-voxtype")}

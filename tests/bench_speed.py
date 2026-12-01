@@ -3,6 +3,7 @@
 speed paths, with a fake model whose latency follows the measured one.
 
     python3 tests/bench_speed.py [--history F] [--runs N] [--revise P] [--seed S]
+    python3 tests/bench_speed.py --timed [--prep-delta-ms N] [--spec-model-scale N]
 
 Reads history.jsonl (read only) and prints only aggregate numbers: no take's
 text leaves this process. Nothing is sent anywhere.
@@ -28,6 +29,7 @@ the live text showed differently (the stitch then cleans from there on).
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import random
@@ -112,16 +114,18 @@ def sentence_ranges(raw: str, clean: str):
     return out
 
 
-def speculative(r, model, rng, revise: float, skip=True):
+def speculative(r, model, rng, revise: float, skip=True, *, stages=None, base=None, model_scale=1.0):
     """Drive the real Speculator and plan on a simulated clock."""
     raw, clean = r["raw"].strip(), r["clean"]
+    if base is None:
+        base = baseline(r, model, rng, skip)
     if r.get("via") not in PROVIDERS or r.get("mode") == "command":
-        return baseline(r, model, rng, skip), 0, 0
+        return base, 0, 0
     ratio = len(clean) / max(1, len(raw))
     words = sp.keys(raw)
     ranges = sentence_ranges(raw, clean)
     if not ranges:
-        return baseline(r, model, rng, skip), 0, 0
+        return base, 0, 0
     # What the live text showed: the final pass may change a word anywhere.
     live_words = list(words)
     for _, a, b in ranges:
@@ -147,7 +151,7 @@ def speculative(r, model, rng, revise: float, skip=True):
     pending: list = []   # (segment, done at, its cleanup)
 
     def launch(seg, now):
-        out = model.overhead(len(seg["raw"])) + model.llm(int(len(seg["raw"]) * ratio))
+        out = model.overhead(len(seg["raw"])) + model.llm(int(len(seg["raw"]) * ratio)) * model_scale
         calls.append(seg)
         pending.append((seg, now + out, fake_clean(seg)))
 
@@ -171,7 +175,7 @@ def speculative(r, model, rng, revise: float, skip=True):
     # to write, its own 50 ms poll): one look, the flush. Words still being
     # said then (a release tail over 70 ms) are not in it yet: a second look
     # when the daemon stops, alongside the first.
-    tail, asr = stage_ms(rng, len(words))
+    tail, asr = stages if stages is not None else stage_ms(rng, len(words))
     at_flush = live_words[:-1] if tail > 70 and len(live_words) > 1 else live_words
     for t_look, seen in ((t_end + 70, at_flush), (t_end + tail + 50, live_words)):
         clock[0] = t_look
@@ -187,18 +191,95 @@ def speculative(r, model, rng, revise: float, skip=True):
         p = sp.plan(raw, s.state["segments"])
         item = live_pend[0]
         rest = words[p["reused_words"]:]
-        want = item[0]["keys"][:-sp.HOLD_BACK] or item[0]["keys"]
-        match = rest == item[0]["keys"] if item[0].get("final") else rest[:len(want)] == want
-        if match and item[1] <= t_stitch + 700:
+        match = item[0].get("final") and rest == item[0]["keys"]
+        if match and item[1] <= t_stitch + sp.setting_int("PP_SPEC_WAIT_MS", 80):
             t_stitch = max(t_stitch, item[1])
             settle(t_stitch)
     p = sp.plan(raw, s.state["segments"])
     stitch_ms = 60.0 if p["reused"] else 0.0
     if not p["reused"]:
-        return baseline(r, model, rng, skip), len(calls), 0
+        return base, len(calls), 0
     if not p["tail"].strip():
         return t_stitch + stitch_ms - t_end, len(calls), 1
     return (t_stitch + stitch_ms + model.llm(int(len(p["tail"]) * ratio)) - t_end), len(calls), 0
+
+
+class TimedModel:
+    """Preserve each take's measured script time and model time."""
+
+    def __init__(self, take, prep_delta_ms):
+        self.model_ms = take["llm_ms"]
+        self.overhead_ms = max(0, take["timing"]["cleanup_ms"] - self.model_ms + prep_delta_ms)
+        self.chars = len(take["clean"])
+
+    def overhead(self, _chars):
+        return self.overhead_ms
+
+    def llm(self, chars):
+        # Preserve this take's first-token cost. Only scale generated text.
+        return max(100, self.model_ms + PER_CHAR * (chars - self.chars))
+
+
+def timed(rows, args, rng):
+    import voxtype_pp_gate as gate
+
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+    eligible = [r for r in rows if r.get("timing") and datetime.datetime.fromisoformat(r["ts"]) >= since]
+    skip = {}
+    skipped = [0, 0]
+    for r in eligible:
+        if r.get("via") not in PROVIDERS:
+            continue
+        request = {"raw": r["raw"], "mode": r.get("mode"), "cls": r.get("app_class")}
+        prepared = gate.prepare_payload(request)
+        if prepared.get("trivial") or prepared.get("numbers_only"):
+            skip[id(r)] = True
+            skipped[0] += 1
+            finished = gate.finish(prepared["hard"], mode=request["mode"], cls=request["cls"])
+            skipped[1] += finished.strip() == r["clean"].strip()
+
+    rows = [r for r in eligible if "release_to_done_ms" in r["timing"]]
+    if not rows:
+        raise SystemExit("No complete release timings in the last seven days.")
+    fixed = {k: [] for k in ("recorded", "zero cleanup", "+rules", "+batch")}
+    scenarios = []
+    for _ in range(args.runs):
+        spec = []
+        all_reused = calls = 0
+        for r in rows:
+            t = r["timing"]
+            model = TimedModel(r, args.prep_delta_ms)
+            before = t["transcript_ready_ms"] - t["key_release_ms"]
+            after = t["release_to_done_ms"] - before - t["cleanup_ms"]
+            skip_model = skip.get(id(r), False)
+            with_rules = t["cleanup_ms"] - (r["llm_ms"] if skip_model else 0)
+            batch = max(0, with_rules + args.prep_delta_ms)
+            if not scenarios:
+                for name, value in zip(fixed, (t["release_to_done_ms"], before + after,
+                                               before + with_rules + after, before + batch + after)):
+                    fixed[name].append(value)
+            release_tail = t.get("release_tail_ms", 0)
+            if skip_model:
+                spec.append(before + batch + after)
+                continue
+            elapsed, extra, whole = speculative(
+                r, model, rng, args.revise, stages=(release_tail, before - release_tail),
+                base=before + batch, model_scale=args.spec_model_scale)
+            spec.append(elapsed + after)
+            calls += extra
+            all_reused += whole
+        scenarios.append((q(spec, .5), q(spec, .9), all_reused, calls))
+    print(f"{len(rows)} complete takes, {len(eligible)} timed in seven days")
+    print(f"Rules skip {skipped[0]} of {sum(r.get('via') in PROVIDERS for r in eligible)} historical model calls"
+          f" ({skipped[1]} match recorded cleaned text before field joining)")
+    for name, values in fixed.items():
+        print(f"{name:<15} {q(values, .5):.0f}/{q(values, .9):.0f} ms p50/p90")
+    for name, values in zip(("spec p50 ms", "spec p90 ms", "whole reuses", "extra calls"), zip(*scenarios)):
+        print(f"{name:<15} {statistics.median(values):.0f} (range {min(values):.0f}–{max(values):.0f})")
+    print(f"Replay assumptions: {args.runs} runs, revision probability {args.revise}, "
+          f"preparation delta {args.prep_delta_ms} ms, speculative model latency ×{args.spec_model_scale}")
+    return 0
+
 
 
 def main() -> int:
@@ -209,6 +290,9 @@ def main() -> int:
     ap.add_argument("--revise", type=float, default=0.15)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--typed", action="store_true", help="fields without an input method: typing, not a commit")
+    ap.add_argument("--timed", action="store_true", help="use recorded release, cleanup and delivery timings")
+    ap.add_argument("--prep-delta-ms", type=float, default=0, help="fixture-measured script delta for timed replay")
+    ap.add_argument("--spec-model-scale", type=float, default=1, help="relative inference latency for speculative calls")
     a = ap.parse_args()
     rows = []
     for line in open(a.history, encoding="utf-8"):
@@ -219,6 +303,8 @@ def main() -> int:
         if isinstance(r, dict) and r.get("raw") and isinstance(r.get("pp_ms"), int) and r.get("via") != "private":
             rows.append(r)
     rng = random.Random(a.seed)
+    if a.timed:
+        return timed(rows, a, rng)
     model = Model(rows, rng)
     os.environ.setdefault("PP_SKIP_CLEAN", "1")
     res = {name: {"before": [], "skip": [], "spec": []} for name, _, _ in BANDS}

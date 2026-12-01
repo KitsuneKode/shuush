@@ -149,15 +149,23 @@ def test_a_revised_sentence_is_cleaned_again(spec):
     assert "logout" in out and "login" not in out
 
 
-def test_the_final_pass_changing_a_sentence_reuses_up_to_it(spec):
+def test_the_final_pass_changing_a_settled_sentence_cleans_the_whole_take(spec):
     s, clock = spec
     take = " ".join(SENTENCES[:6])
     speak(s, take, clock, pause_ms=900)
     final = take.replace("old domain", "new domain")
     out, p = stitched(final, s.state["segments"])
     assert out == one_shot(final)
-    assert 0 < p["reused_words"] < p["total_words"]
+    assert p["reused_words"] == 0
     assert "old domain" not in out and "new domain" in p["tail"]
+
+
+def test_a_new_quote_or_question_at_stop_is_cleaned_as_a_whole_take():
+    segments = [{"clean": "We should go now.", "keys": sp.keys("we should go now"),
+                 "status": "done", "last": True}]
+    for final in ('We should go "now".', "We should go now?"):
+        result = sp.plan(final, segments)
+        assert result["reused"] == 0 and result["tail"] == final
 
 
 def test_a_correction_takes_back_the_segment_it_corrects():
@@ -341,10 +349,10 @@ def test_segment_runs_use_the_takes_prompt_and_the_text_so_far(tmp_path, box, mo
         monkeypatch.setenv(k, v)
     s = sp.Speculator(take.name, take, rt)
     first = {"raw": " ".join(SENTENCES[:2]), "keys": sp.keys(" ".join(SENTENCES[:2])), "status": "pending"}
-    clean, via = s._run_script(first, "")
+    clean, via, _ = s._run_script(first, "")
     assert via == "groq" and clean == one_shot(first["raw"])
     second = {"raw": SENTENCES[2], "keys": sp.keys(SENTENCES[2]), "status": "pending"}
-    clean2, via2 = s._run_script(second, clean)
+    clean2, via2, _ = s._run_script(second, clean)
     assert via2 == "groq" and clean2 == one_shot(SENTENCES[2])
     user = requests[-1]["messages"][-1]["content"]
     assert f"<draft>{clean}</draft>" in user and "<app>" in user
@@ -408,6 +416,14 @@ def test_an_already_clean_take_asks_no_model(tmp_path, box, model):
     assert result(tmp_path)[0] == "short"
     r = run_final(box, "Let me know when you are ready.", take, PP_SKIP_CLEAN="0")
     assert len(requests) == 1
+
+
+def test_simple_prose_can_be_punctuated_without_a_model(tmp_path, box, model):
+    _, requests = model
+    _, take = make_take(tmp_path)
+    r = run_final(box, "i will see you later", take)
+    assert r.stdout.strip() == "I will see you later."
+    assert not requests
 
 
 def test_stop_ignores_speculation_when_off_or_private(tmp_path, box, model):

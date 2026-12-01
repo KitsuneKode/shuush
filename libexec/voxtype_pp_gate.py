@@ -104,7 +104,7 @@ NEGATIONS = frozenset(
 )
 FIRST_PERSON = frozenset("i me my mine myself im ive ill id lemme gimme".split())
 _RESERVED_TAG_RE = re.compile(
-    r"<(/?(?:dictation|previous|app|hints|screen|draft|selection|clipboard|clipboard_terms|now|instruction)\b)",
+    r"<(/?(?:dictation|previous|app|hints|screen|draft|field|style|selection|clipboard|clipboard_terms|now|instruction)\b)",
     re.I,
 )
 _ONES_VAL = {
@@ -1709,6 +1709,34 @@ def repair_resaid_word(text: str, screen_terms: str, mode: str, cls: str) -> str
     return fmt.outside_literals(lambda part: _RESAID.sub(resolve, part), text)
 
 
+def field_hint(heard: str, field: str) -> str:
+    """Suggest an exact identifier spelling when its sound match is unambiguous."""
+    if not field:
+        return ""
+    identifiers = {m[0] for m in _TERM_WORD.finditer(field)
+                   if 5 <= len(m[0]) <= 48 and re.fullmatch(r"[A-Za-z]+", m[0]) and _is_identifier(m[0])}
+    if not identifiers:
+        return ""
+    words = [t.key for t in tokens(heard)]
+    matches = set()
+    for term in identifiers:
+        key = term.lower()
+        for i in range(len(words)):
+            for size in (1, 2, 3):
+                part = words[i:i + size]
+                if len(part) != size or not all(w.isalpha() for w in part):
+                    continue
+                joined = "".join(part)
+                if joined == key and size == 1:
+                    continue
+                if joined[0] == key[0] and abs(len(joined) - len(key)) <= 1 and _ratio(joined, key) >= 0.9:
+                    matches.add((" ".join(part), term))
+    if len(matches) != 1:
+        return ""
+    wrong, spelling = matches.pop()
+    return f'"{wrong}" -> {spelling}'
+
+
 def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     """Run all pre-LLM deterministic steps in a single Python invocation.
 
@@ -1757,7 +1785,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     # Spoken punctuation, fillers, self-corrections, emails, paths, lists and
     # numbers, formatted before the model sees them (shuush_format.py); a
     # style may list its own steps and word replacements.
-    if mode != "command" and req.get("format", fmt._env_flag("PP_FORMAT")):
+    format_on = mode != "command" and req.get("format", fmt._env_flag("PP_FORMAT"))
+    if format_on:
         heard = fmt.pre_llm(stripped, style_spec.get("steps"), style_spec.get("replacements"))
     hard = heard
 
@@ -1802,17 +1831,28 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     if mode != "command":
         hard = repair_resaid_word(hard, screen_terms, mode, cls)
     hard = fmt.outside_literals(lambda part: hard_apply(part, mode=mode, cls=cls), hard)
-    hints = hint_line(hard, mode=mode, cls=cls)
+    hints = "; ".join(filter(None, (hint_line(hard, mode=mode, cls=cls), field_hint(hard, field_str))))
+    short = mode != "command" and is_trivial(hard, hints, title_pair)
+    clean = mode != "command" and skip_clean(hard, hints, title_pair, mode)
+    has_context = any((field_str, screen_str, draft_str, sel_str, clip_terms))
+    if not short and not clean and format_on and not has_context:
+        # One simple sentence with conventional words can use the same
+        # punctuation rule as the offline fallback. Contextual terms still
+        # get a model pass.
+        punctuated = fmt.finalize_fallback(fmt.polish(hard), style or mode)
+        if punctuated != hard and skip_clean(punctuated, hints, title_pair, mode):
+            hard = punctuated
+            clean = True
     return {
         "private_why": "",
         "stripped": stripped,
         "snippet": None,
         "numbers_only": is_numbers_only(hard) if mode != "command" else False,
-        "trivial": (is_trivial(hard, hints, title_pair) or
-                    skip_clean(hard, hints, title_pair, mode)) if mode != "command" else False,
+        "trivial": short or clean,
         "heard": heard,
         "hard": hard,
         "hard_framed": neutralize_tags(hard),
+        "vocab": ", ".join(vocab_terms(mode=mode, cls=cls, min_alnum=1)) if req.get("include_vocab") else "",
         "title_pair": title_pair,
         "app": neutralize_tags(app_str),
         "screen": screen_str,
@@ -1893,6 +1933,8 @@ def main(argv: list[str]) -> int:
     elif cmd == "app" and len(argv) == 4:
         pair, block = app_fields(_read_stdin(), argv[2], argv[3])
         sys.stdout.write(pair + "\x1e" + block)
+    elif cmd == "join-field":
+        sys.stdout.write(last_touch(_read_stdin(), ""))
     elif cmd == "finish":
         text = _read_stdin()
         sys.stdout.write(last_touch(expand_inline(finish(text)), os.environ.get("PP_HEARD", "") or text))

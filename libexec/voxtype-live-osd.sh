@@ -46,10 +46,14 @@ prewarm() {
     { curl -fsS --max-time 5 "http://127.0.0.1:11435/warm?hold=900$also" \
         || curl -fsS --max-time 5 http://127.0.0.1:11435/warm; } >/dev/null 2>&1 & ;;
   esac
-  # Only when the local model is the first choice: as a last resort it would
-  # hold memory (and once took the GPU from the speech model) for nothing.
-  case "$PP_ORDER" in local|local\ *) ;; *) return ;; esac
-  curl -fsS --max-time 30 "$PP_LOCAL_URL/api/generate" \
+  # A CPU-only reserve can be kept ready without competing for ASR VRAM.
+  case "$PP_ORDER" in
+    local|local\ *) ;;
+    *) [ "${PP_LOCAL_PREWARM:-0}" = 1 ] || return ;;
+  esac
+  [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return
+  [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]] || return
+  curl -fsS --noproxy '*' --connect-timeout 0.3 --max-time 30 "$PP_LOCAL_URL/api/generate" \
     -d "{\"model\":\"$PP_LOCAL_MODEL\",\"keep_alive\":\"30m\"}" >/dev/null 2>&1 &
 }
 

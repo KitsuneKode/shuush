@@ -36,8 +36,8 @@ History: it fires on 18 of 337 model takes (5%, all short). The model changed 2 
 - **At the key-up.** The toggle's `key_release` mark triggers one more look, now including the last sentence. A second look runs alongside if words arrive during the release tail.
 - **At stop** (`speed_context` in `voxtype-postprocess.sh`), `stitch` reuses cleaned sentences, in order, whose words the final pass left exactly as they were. Only the rest goes to the model, with the reused text as `<draft>`.
   - Nothing is left: no model call (`via: spec`).
-  - A chunk still with the model is waited for (`PP_SPEC_WAIT_MS`, 700) only when it is exactly the rest of the take.
-  - A tail that opens with a correction ("no wait", "actually") takes back the sentence before it.
+  - A final chunk already cleaning exactly the remaining words gets up to `PP_SPEC_WAIT_MS` (80) to finish.
+  - Revised words in a settled sentence, a correction at the boundary, or newly detected quotes or code send the whole take through cleanup.
 
 Replayed on history, key-up → text in field, ms (`tests/bench_speed.py --runs 8`). The "revised" column is the share of sentences whose words the final pass changed. That share is not recorded yet; the `spec` lines in `pp.log` will show it once this is on.
 
@@ -107,9 +107,25 @@ Hex pastes the instant you let go because recognition streams and its default cl
 | `PP_SPEC_MIN_WORDS` | `20` | New words before a chunk is sent |
 | `PP_SPEC_MAX_WORDS` | `80` | Largest chunk |
 | `PP_SPEC_PER_MINUTE` / `PP_SPEC_MAX_CALLS` | `3` / `8` | Call caps (the key-up look is exempt) |
-| `PP_SPEC_MIN_TAKE_WORDS` | `30` | Shorter takes are not speculated at all |
+| `PP_SPEC_MIN_TAKE_WORDS` | `4` | Minimum for a first speculative request at key-up |
 | `PP_SPEC_PAUSE_MS` | `600` | A pause this long sends a chunk of 8+ words |
-| `PP_SPEC_WAIT_MS` | `700` | Longest wait at stop for a chunk still with the model |
+| `PP_SPEC_WAIT_MS` | `80` | Longest wait at stop for a final chunk cleaning exactly the remaining words |
+| `PP_SPEC_PROVIDER` | `primary` | Use the first configured provider, or set `local` to keep speculative requests off cloud quota |
 | `PP_SPEC_BUDGET_MS` | `4000` | Time limit for one speculative call |
 | `PP_FAST_MODEL` / `PP_FAST_MAX_WORDS` | unset / `12` | Faster model for short takes |
 | `PP_STREAM_PASTE` | as `PP_SPECULATIVE` | Shuush's delivery streams long takes as two pastes |
+
+## Replay with measured release and delivery
+
+`python3 tests/bench_speed.py --timed --runs 5` uses the last seven days of
+local timing records and prints aggregates. It holds each take's observed
+release, ASR, queue and delivery time fixed. The speculative run simulates
+streaming from the recorded words, with final-pass revisions at the rate in
+`--revise`. Use `--spec-model-scale` to model a slower speculative provider
+and `--prep-delta-ms` for a measured script overhead difference.
+
+Field context uses a fresh input-method publication from the active take and
+the captured app class. The prompt receives at most 600 characters before the
+caret and 200 after, with secret redaction. The cleanup record keeps a boolean
+for Studio when a model that received this context contributed to the result.
+Private takes bypass providers before any field text is read.
