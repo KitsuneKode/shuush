@@ -231,7 +231,7 @@ def timed(rows, args, rng):
         if r.get("via") not in PROVIDERS:
             continue
         request = {"raw": r["raw"], "mode": r.get("mode"), "cls": r.get("app_class")}
-        prepared = gate.prepare_payload(request)
+        prepared = gate.prepare_payload(request, clipboard_reader=lambda: None)
         if prepared.get("trivial") or prepared.get("numbers_only"):
             skip[id(r)] = True
             skipped[0] += 1
