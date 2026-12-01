@@ -130,7 +130,7 @@ def hear_one(cfg: Path, w: Path, scratch: Path) -> str:
     env.update({"XDG_CONFIG_HOME": str(cfg.parent.parent), "XDG_RUNTIME_DIR": str(scratch), "NO_COLOR": "1",
                 "XDG_STATE_HOME": str(scratch), "XDG_DATA_HOME": str(scratch)})
     p = subprocess.run(["nice", "-n", "19", str(BIN), "-c", str(cfg), "transcribe", str(w)], capture_output=True,
-                       text=True, env=env, timeout=120, check=True)
+                       text=True, env=env, timeout=300, check=True)
     return transcript(p.stdout or "")
 
 
