@@ -1,0 +1,11 @@
+{
+  "libexec/shuush_speed_hook.sh": {
+    "SC2034": 4
+  },
+  "libexec/voxtype-cancel.sh": {
+    "SC1007": 1
+  },
+  "libexec/voxtype-toggle.sh": {
+    "SC2034": 1
+  }
+}

@@ -12,17 +12,49 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
 WIRE_CONFIG=0
 UNINSTALL=0
+CHECK_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --wire-config) WIRE_CONFIG=1 ;;
     --uninstall)   UNINSTALL=1 ;;
+    --check)       CHECK_ONLY=1 ;;
     -h|--help)
-      echo "Usage: ./install.sh [--wire-config] [--uninstall]"
+      echo "Usage: ./install.sh [--wire-config] [--uninstall] [--check]"
       echo "  --wire-config  Wire [output.post_process], profiles & OSD into ~/.config/voxtype/config.toml with `voxtype config set` (backed up; `shuush unwire` restores)"
       echo "  --uninstall    Remove installed shuush binaries, units, and desktop entry (keeps user data)"
+      echo "  --check        Only run the tests an install runs first (pytest, bun test tests/hud, shellcheck); install nothing"
+      echo "  SHUUSH_INSTALL_SKIP_TESTS=1 installs without running them"
       exit 0 ;;
   esac
 done
+
+# The tests run before anything is copied: a failing one leaves the installed
+# shuush as it is. pytest gets a short --basetemp (socket paths have a length limit).
+verify() {
+  local t0=$SECONDS tmp rc=0
+  tmp="$(mktemp -d /tmp/shuush-it.XXXXXX)"
+  echo "Checking shuush before installing (SHUUSH_INSTALL_SKIP_TESTS=1 skips this)"
+  if command -v bun >/dev/null 2>&1; then
+    (cd "$SRC" && bun test tests/hud) || { echo "FAILED: bun test tests/hud (above)"; rc=1; }
+  else
+    echo "note: bun isn't installed; tests/hud not run"
+  fi
+  command -v shellcheck >/dev/null 2>&1 || echo "note: shellcheck isn't installed; tests/test_shellcheck.py skips"
+  (cd "$SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rfE --basetemp="$tmp/pt" tests) \
+    || { echo "FAILED: pytest (the failing tests are listed above)"; rc=1; }
+  rm -rf "$tmp"
+  [ "$rc" = 0 ] && echo "Checks passed ($((SECONDS - t0)) s)"
+  return "$rc"
+}
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  verify
+  exit $?
+fi
+if [ "$UNINSTALL" != 1 ] && [ "${SHUUSH_INSTALL_SKIP_TESTS:-0}" != 1 ] && ! verify; then
+  echo "Not installed: a check failed (above); the installed shuush is unchanged. SHUUSH_INSTALL_SKIP_TESTS=1 installs anyway." >&2
+  exit 1
+fi
 
 if [ "$UNINSTALL" = 1 ]; then
   if [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/shuush/wired.json" ]; then
