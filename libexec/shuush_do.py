@@ -289,10 +289,13 @@ class Hyprland:
         for m in mons if isinstance(mons, list) else []:
             if isinstance(m, dict) and desktop.SCREEN_NAME.match(str(m.get("name") or "")):
                 ws = m.get("activeWorkspace") or {}
-                out.append({"name": str(m["name"]), "x": int(m.get("x") or 0), "focused": bool(m.get("focused")),
+                out.append({"name": str(m["name"]), "x": int(m.get("x") or 0), "y": int(m.get("y") or 0),
+                            "focused": bool(m.get("focused")),
                             "area": int(m.get("physicalWidth") or 0) * int(m.get("physicalHeight") or 0),
-                            "workspace": int(ws.get("id") or 0) if isinstance(ws, dict) else 0})
-        out.sort(key=lambda m: (m["x"], m["name"]))
+                            "workspace": int(ws.get("id") or 0) if isinstance(ws, dict) else 0,
+                            "make": str(m.get("make") or "")[:80], "model": str(m.get("model") or "")[:80],
+                            "description": str(m.get("description") or "")[:160]})
+        out.sort(key=lambda m: (m["x"], m["y"], m["name"]))
         return out
 
     def op(self, op: str, plan: dict) -> bool:
@@ -330,6 +333,17 @@ class Hyprland:
                    'for _, m in ipairs(hl.get_monitors()) do if m.name == "%s" then '
                    'kuwai.go_ws(m.name, kuwai.workspaces.base(m) + %d); return true end end end; return false')
             code, out = _run(["hyprctl", "repl", lua % (name, n)])
+            return code == 0 and out.strip() == "true"
+        if op == "move_workspace_monitor" and win and desktop.SCREEN_NAME.fullmatch(name):
+            n = int(plan.get("n") or 0)
+            if not 1 <= n <= 10:
+                return False
+            lua = ('if not (kuwai and kuwai.go_ws and kuwai.feature("per_monitor_ws")) then return false end; '
+                   'for _, m in ipairs(hl.get_monitors()) do if m.name == "%s" then '
+                   'local id = kuwai.workspaces.base(m) + %d; '
+                   'hl.dispatch(hl.dsp.window.move({ %s, workspace = id, follow = false })); '
+                   'if %s then kuwai.go_ws(m.name, id) end; return true end end; return false')
+            code, out = _run(["hyprctl", "repl", lua % (name, n, win, "true" if plan.get("follow") else "false")])
             return code == 0 and out.strip() == "true"
         if op == "focus_monitor" and desktop.SCREEN_NAME.match(name):
             return self._dispatch('hl.dsp.focus({ monitor = "%s" })' % name)

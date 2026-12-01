@@ -544,6 +544,18 @@ def test_a_hold_records_a_command_take_that_cannot_type(take_world):
     assert not (rt / "current_capture").exists()
 
 
+def test_a_command_take_is_seated_on_its_own_window_like_dictation(take_world):
+    rt, desk = take_world
+    (rt / "target_window").write_text(json.dumps({"address": "0xc3", "class": "kitty"}))
+    armed, started = [], []
+    do.press(rt, desk, arm=armed.append)
+    do.arm(armed[0], rt, sleep=lambda s: None, start=lambda d: started.append(d) or True)
+    [d] = started
+    assert (rt / "target_window").is_symlink() and (rt / "target_window").resolve() == (d / "target_window").resolve()
+    assert json.loads((rt / "target_window").read_text())["address"] == "0xa1"
+    assert not (d / "window.link").exists()
+
+
 def test_the_take_starts_with_file_output_and_no_cleanup(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(do, "_run", lambda cmd, timeout=2.0: (calls.append(cmd), (0, ""))[1])
