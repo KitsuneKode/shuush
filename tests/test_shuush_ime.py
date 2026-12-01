@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
+import pytest
 import socket
 import subprocess
 import sys
@@ -24,6 +27,24 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import test_dictation_pass as base  # noqa: E402
 from test_layer_groundwork import FORK, ORIGINAL, STOCK, caps, run, sandbox, wire, wire_env  # noqa: E402
+
+
+SHORT = Path(tempfile.mkdtemp(prefix="sh-", dir="/tmp"))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _short_root():
+    yield
+    shutil.rmtree(SHORT, ignore_errors=True)
+
+
+@pytest.fixture
+def tmp_path():
+    """A short folder: a unix socket path must stay under 108 bytes, and
+    pytest's own tmp_path under a long TMPDIR goes past it."""
+    d = Path(tempfile.mkdtemp(dir=SHORT))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 BUILD = LIBEXEC / "shuush-build-ime.sh"
 

@@ -2,6 +2,8 @@
 Fakes only: a loopback model, a fake window, a stand-in for shuush_do; no key reaches anything."""
 import json
 import os
+import shutil
+import tempfile
 import sys
 import threading
 import time
@@ -17,6 +19,24 @@ from test_voice_do import Fake, idle_world
 sys.path.insert(0, str(LIBEXEC))
 import shuush_do as do  # noqa: E402
 import shuush_spoken_send as spoken  # noqa: E402
+
+
+SHORT = Path(tempfile.mkdtemp(prefix="sh-", dir="/tmp"))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _short_root():
+    yield
+    shutil.rmtree(SHORT, ignore_errors=True)
+
+
+@pytest.fixture
+def tmp_path():
+    """A short folder: a unix socket path must stay under 108 bytes, and
+    pytest's own tmp_path under a long TMPDIR goes past it."""
+    d = Path(tempfile.mkdtemp(dir=SHORT))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 SENDS = [
     ("Hey, I'm not thinking about this right. Send.", "Hey, I'm not thinking about this right."),
