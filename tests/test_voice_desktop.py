@@ -492,6 +492,39 @@ def test_model_only_proposes_and_private_commands_skip_it(world, monkeypatch):
     assert proposals == ["could I have my chat back"]
 
 
+@pytest.mark.parametrize("text,entry", [
+    ("bring Firefox back to me", "open firefox"),
+    ("take me to desktop three", "workspace 3"),
+    ("bring up workspace 3 on the laptop display", "workspace 3 on the laptop screen"),
+    ("focus monitor number 2 again", "focus monitor 2"),
+    ("put the music on hold", "pause"),
+    ("put the music on hold in Cider", "pause on cider"),
+    ("move my window to workspace two on monitor 1", "move this to workspace 2 on monitor 1"),
+    ("send my window to workspace 2", "send this to workspace 2"),
+    ("could you send my window to workspace 2", "send this to workspace 2"),
+    ("could we raise the volume a little", "volume up"),
+])
+def test_model_candidates_are_grounded_in_the_requested_task(text, entry):
+    import shuush_do_model as model
+
+    assert model.candidates(text, ["Firefox", "Cider"]) == [entry]
+
+
+@pytest.mark.parametrize("text", [
+    "I have two apples", "thank you", "this screen is too bright", "don't pause the music",
+    "how many workspaces do I have", "workspace two was busy all day", "I was listening to music",
+])
+def test_unrelated_or_negated_text_never_reaches_the_model(text, monkeypatch):
+    import shuush_do_model as model
+    monkeypatch.setenv("SHUUSH_DO_MODEL", model.MODEL)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("opened a model connection for an utterance with no command candidates")
+
+    monkeypatch.setattr(model.http.client, "HTTPConnection", unexpected)
+    assert model.propose(text, ["Firefox"]) == ""
+
+
 def test_model_rejects_output_outside_schema_and_skips_builds(monkeypatch):
     import shuush_do_model as model
     from types import SimpleNamespace
@@ -507,7 +540,7 @@ def test_model_rejects_output_outside_schema_and_skips_builds(monkeypatch):
             assert "format" in body and not body["think"]
             calls.append(path)
         def getresponse(self):
-            msg = {"command": "open", "argument": "invented"}
+            msg = {"say": "open invented"}
             return SimpleNamespace(status=200, read=lambda size: json.dumps({"message": {"content": json.dumps(msg)}}))
         def close(self):
             pass
@@ -516,6 +549,37 @@ def test_model_rejects_output_outside_schema_and_skips_builds(monkeypatch):
     monkeypatch.setattr(model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
     assert model.propose("bring firefox back", ["Firefox"]) == ""
     assert calls == ["/api/chat"]
+
+
+def test_model_suggestion_waits_then_uses_the_named_workspace_handler(world, monkeypatch):
+    import shuush_do_model as model
+    from types import SimpleNamespace
+
+    rt, ad = world
+    monkeypatch.setenv("SHUUSH_DO_MODEL", model.MODEL)
+    monkeypatch.setattr(model.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    phrase = "workspace 3 on the laptop screen"
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert timeout == model.TIMEOUT
+
+        def request(self, method, path, raw, headers):
+            assert (method, path) == ("POST", "/api/chat")
+            assert json.loads(raw)["format"]["properties"]["say"]["enum"] == ["none", phrase]
+
+        def getresponse(self):
+            reply = {"message": {"content": json.dumps({"say": phrase})}}
+            return SimpleNamespace(status=200, read=lambda size: json.dumps(reply))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(model.http.client, "HTTPConnection", Connection)
+    r = do.route("could you show me workspace 3 on the laptop display again", ad.active(), rt, ad)
+    assert r["result"] == "ask" and not ad.done and not ad.kuwai.done
+    assert do.confirm(rt, ad, ask_id=r["ask_id"])["result"] == "did"
+    assert ad.done == ["op:workspace_monitor:eDP-1:3"]
 
 
 def test_model_asks_only_an_ollama_on_this_machine(monkeypatch):

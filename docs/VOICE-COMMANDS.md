@@ -128,17 +128,17 @@ When Cider is not answering, nothing else is played.
 ## A local model, only when asked
 
 `SHUUSH_DO_MODEL=qwen3:1.7b` lets a small model suggest a command when the
-grammar finds none. It picks one of the commands the words can mean (the apps
-named in them, the numbers, Cider's and the screens' commands, or none),
-constrained by a JSON schema, and the island asks before anything is done
-("Did you mean …?"). It runs on the CPU (`num_gpu` 0) of the Ollama cleanup
-already uses (`PP_LOCAL_URL`, or `SHUUSH_DO_MODEL_URL`; loopback only), unloads
-15 s after its last suggestion, is skipped for a private field or while
-`cargo` builds, and never sees a take that isn't a command. Measured
-2026-11-30 on this laptop it takes 1.2–4.2 s on the CPU and 2.6–15 s on the
-Intel GPU (Vulkan), and chose wrong for 1 in 6 phrasings, so it is off by
-default. `tests/e2e/command_bench.py model` measures it again on what the
-grammar leaves undone.
+grammar finds none. Shuush builds a short list using the task, names and numbers
+it heard. Media requests keep the player named and navigation keeps the screen
+or workspace named. The model can choose a listed command or abstain. The pill
+asks "Did you mean …?" before the command router handles a confirmed suggestion.
+
+Ollama runs the model on the CPU and is reachable only over loopback through
+`SHUUSH_DO_MODEL_URL` or `PP_LOCAL_URL`. Shuush waits 1.5 s for a reply and asks
+Ollama to unload the model 15 s after its last suggestion. The model stays off
+by default. When enabled, Shuush skips it for private takes, while a card or
+Cargo build is active, and for speech without command cues. Use `tests/e2e/command_bench.py model` to evaluate suggestions
+on commands the grammar left undone.
 
 ## Measuring it
 

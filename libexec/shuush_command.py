@@ -433,12 +433,22 @@ def _similar(a: str, b: str) -> float:
 def nearest(t: str, extra: list[str] | None = None) -> tuple[str, float]:
     """The whole command that sounds most like t, and how alike (0..1)."""
     best, score = "", 0.0
+    sounded = " ".join(phonetic(w) for w in t.split())
+    spelling = difflib.SequenceMatcher(None, t)
+    sound = difflib.SequenceMatcher(None, sounded)
     for p in sorted(set(SIMPLE) | set(phrases()) | set(extra or [])):
         if p in GO or p in PRESS:
             continue
-        s = _similar(t, p)
-        if s > score:
-            best, score = p, s
+        spelling.set_seq2(p)
+        if spelling.real_quick_ratio() > score and spelling.quick_ratio() > score:
+            s = spelling.ratio()
+            if s > score:
+                best, score = p, s
+        sound.set_seq2(" ".join(phonetic(w) for w in p.split()))
+        if 0.95 * sound.real_quick_ratio() > score and 0.95 * sound.quick_ratio() > score:
+            s = 0.95 * sound.ratio()
+            if s > score:
+                best, score = p, s
     return best, score
 
 

@@ -336,16 +336,16 @@ def cmd_model(args) -> int:
         real = model.subprocess.run
         model.subprocess.run = lambda argv, **kw: (subprocess.CompletedProcess(argv, 1) if argv[:2] == ["pgrep", "-x"]
                                                      else real(argv, **kw))
-    os.environ["SHUUSH_DO_MODEL"] = model.MODEL
     for name in args.models.split(","):
         model.MODEL = name
         os.environ["SHUUSH_DO_MODEL"] = name
-        model.propose("warm up please", apps, timeout=60)
+        if apps:
+            model.propose(f"please bring {apps[0]} back", apps, timeout=60)
         tally = {"in": 0, "rescued": 0, "wrong_card": 0, "no_card": 0, "out": 0, "false_card": 0}
         took = []
         for r in todo:
             t0 = time.perf_counter()
-            near = model.propose(r["heard"], apps, timeout=30)
+            near = model.propose(r["heard"], apps, timeout=args.timeout)
             took.append((time.perf_counter() - t0) * 1000)
             meant = fake.outcome(near) if near else ""
             if r["want"] == ["nothing"]:
@@ -386,6 +386,7 @@ def main() -> int:
     mo.add_argument("--owner", action="store_true")
     mo.add_argument("--show", action="store_true")
     mo.add_argument("--models", default="qwen3:1.7b")
+    mo.add_argument("--timeout", type=float, default=1.5, help="seconds to wait for an Ollama reply per take")
     mo.add_argument("--while-building", action="store_true", help="ask even while cargo builds (the router never does)")
     lat = sub.add_parser("latency")
     lat.add_argument("file", nargs="?")
