@@ -332,6 +332,10 @@ def cmd_model(args) -> int:
         if got in NOTHING or got == "ask:teach":
             todo.append(r)
     print(f"{len(todo)} of {len(rows)} takes left undone (or only a teach card) by the grammar")
+    if args.while_building:
+        real = model.subprocess.run
+        model.subprocess.run = lambda argv, **kw: (subprocess.CompletedProcess(argv, 1) if argv[:2] == ["pgrep", "-x"]
+                                                     else real(argv, **kw))
     os.environ["SHUUSH_DO_MODEL"] = model.MODEL
     for name in args.models.split(","):
         model.MODEL = name
@@ -382,6 +386,7 @@ def main() -> int:
     mo.add_argument("--owner", action="store_true")
     mo.add_argument("--show", action="store_true")
     mo.add_argument("--models", default="qwen3:1.7b")
+    mo.add_argument("--while-building", action="store_true", help="ask even while cargo builds (the router never does)")
     lat = sub.add_parser("latency")
     lat.add_argument("file", nargs="?")
     args = ap.parse_args()
