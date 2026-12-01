@@ -267,6 +267,8 @@ def _screen_target(words: str):
     """'the left screen' -> 'left'; 'monitor two' -> 2; 'the second screen' -> 2; 'the laptop' ->
     'laptop'; 'the acer monitor' -> 'named:acer'; None."""
     w = re.sub(r"^(?:on |to |onto )?(?:the |my |a )?", "", words.strip())
+    w = re.sub(r"\b(%s) \1$" % SCREEN, r"\1", w)
+    w = re.sub(r"^(%s (?:number )?)(%s) \2$" % (SCREEN, NUMBER_WORD), r"\1\2", w)
     w = re.sub(r"^(?P<a>[a-z]+)'s (?=%s)" % SCREEN, r"\g<a> ", w)
     if w in ("laptop", "laptop screen", "laptop display", "laptop monitor", "built in screen", "built in display"):
         return "laptop"

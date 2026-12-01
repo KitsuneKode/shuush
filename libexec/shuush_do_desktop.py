@@ -489,19 +489,23 @@ def screen_label(m: dict) -> str:
     return make if re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{1,30}", make) else str(m.get("name") or "")
 
 
-def screen_for(to, screens: list[dict]) -> dict | None:
+def screen_for(to, screens: list[dict], origin: int | None = None) -> dict | None:
     """The screen a spoken target means. Screens are numbered left to right (then top to bottom),
     the order the island shows them in; "left" and "right" are the leftmost and rightmost."""
     if not screens:
         return None
     screens = sorted(screens, key=lambda m: (m.get("x", 0), m.get("y", 0), m["name"]))
-    here = next((i for i, m in enumerate(screens) if m.get("focused")), 0)
     if isinstance(to, int):
         return screens[to - 1] if 1 <= to <= len(screens) else None
-    if to in ("next", "other"):
-        return screens[(here + 1) % len(screens)] if len(screens) > 1 else None
-    if to == "previous":
-        return screens[(here - 1) % len(screens)] if len(screens) > 1 else None
+    if to in ("next", "other", "previous"):
+        if origin is None:
+            here = next((i for i, m in enumerate(screens) if m.get("focused")), 0)
+        else:
+            here = next((i for i, m in enumerate(screens) if m.get("id") == origin), None)
+        if here is None or len(screens) < 2:
+            return None
+        step = -1 if to == "previous" else 1
+        return screens[(here + step) % len(screens)]
     if to in ("left", "right"):
         return (screens[0] if to == "left" else screens[-1]) if len(screens) > 1 else None
     if to == "big":
@@ -779,17 +783,18 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
             return do.emit("not", take, cls, rt=rt, verb=v, say="Not done · window closed")
         return None
 
+    origin = win.get("monitor_id")
     if v == "workspace_monitor":
-        screen = screen_for(p["to"], _screens(ad))
+        screen = screen_for(p["to"], _screens(ad), origin)
         if not screen:
             return do.emit("not", take, cls, rt=rt, verb=v, say="Which screen?")
         return run(op_plan(v, f"Workspace {p['n']} · {screen_label(screen)}", v, cls, name=screen["name"], n=p["n"]))
     if v == "monitor":
         to = p["to"]
-        if has_k and (v, to) in BINDS:
+        if origin is None and has_k and (v, to) in BINDS:
             word = {"next": "Next screen", "previous": "Previous screen"}[to]
             return run(bind_plan((v, to), word, v, cls))
-        s = screen_for(to, _screens(ad))
+        s = screen_for(to, _screens(ad), origin)
         if not s:
             return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there")
         return run(op_plan("focus_monitor", screen_say(to, s), v, cls, name=s["name"]))
@@ -798,22 +803,24 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
         if miss_:
             return miss_
         to = p["to"]
-        if has_k and (v, to) in BINDS:
+        if origin is None and has_k and (v, to) in BINDS:
             return run(bind_plan((v, to), f"Moved to the {to} screen", v, cls, addr))
-        s = screen_for(to, _screens(ad))
-        if not s or s.get("focused"):
-            return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there" if not s else "Already on that screen")
+        s = screen_for(to, _screens(ad), origin)
+        if not s:
+            return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there")
+        if s.get("focused") and ad.focused() == addr:
+            return do.emit("not", take, cls, rt=rt, verb=v, say="Already on that screen")
         return run(op_plan("move_monitor", f"Moved to {screen_label(s)}", v, cls, address=addr, name=s["name"]))
     if v == "move_workspace":
         miss_ = need_window()
         if miss_:
             return miss_
         n, stay = int(p["n"]), bool(p.get("stay"))
-        s = screen_for(p["to"], _screens(ad)) if p.get("to") is not None else None
+        s = screen_for(p["to"], _screens(ad), origin) if p.get("to") is not None else None
         if p.get("to") is not None and not s:
             return do.emit("not", take, cls, rt=rt, verb=v, say="Which screen?")
         say = f"Sent to workspace {n}" if stay else f"Moved to workspace {n}"
-        if s and not s.get("focused"):
+        if s:
             return run(op_plan("move_workspace_monitor", f"{say} · {screen_label(s)}", v, cls, address=addr,
                                name=s["name"], n=n, follow=not stay))
         if has_k:
@@ -1090,7 +1097,8 @@ def vocabulary_context(ad) -> dict:
         entries = []
     entries = by_use(entries, launch_counts(ad), time.time() * 1000)
     try:
-        screens = [screen_label(m) for m in _screens(ad)] if len(_screens(ad)) > 1 else []
+        monitors = _screens(ad)
+        screens = [screen_label(m) for m in monitors] if len(monitors) > 1 else []
     except (OSError, KeyError, TypeError):
         screens = []
     return {"windows": wins, "titles": titles, "apps": app_names(entries), "binds": bind_phrases(k.palette(), short=True),

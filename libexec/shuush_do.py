@@ -265,7 +265,8 @@ class Hyprland:
             return {}
         ws = w.get("workspace") or {}
         return {"address": w.get("address"), "class": w.get("class") or "", "title": w.get("title") or "",
-                "pid": w.get("pid") or 0, "workspace": str(ws.get("id", "")) if isinstance(ws, dict) else ""}
+                "pid": w.get("pid") or 0, "workspace": str(ws.get("id", "")) if isinstance(ws, dict) else "",
+                "monitor_id": w.get("monitor")}
 
     def windows(self) -> list[dict]:
         out = []
@@ -289,7 +290,7 @@ class Hyprland:
         for m in mons if isinstance(mons, list) else []:
             if isinstance(m, dict) and desktop.SCREEN_NAME.match(str(m.get("name") or "")):
                 ws = m.get("activeWorkspace") or {}
-                out.append({"name": str(m["name"]), "x": int(m.get("x") or 0), "y": int(m.get("y") or 0),
+                out.append({"name": str(m["name"]), "id": m.get("id"), "x": int(m.get("x") or 0), "y": int(m.get("y") or 0),
                             "focused": bool(m.get("focused")),
                             "area": int(m.get("physicalWidth") or 0) * int(m.get("physicalHeight") or 0),
                             "workspace": int(ws.get("id") or 0) if isinstance(ws, dict) else 0,

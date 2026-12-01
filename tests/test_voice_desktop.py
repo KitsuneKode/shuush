@@ -629,6 +629,7 @@ SCREENS = [
     ("the second monitor's workspace 3", (3, 2)), ("workspace three of the second screen", (3, 2)),
     ("go to monitor one workspace 2", (2, 1)), ("workspace 4 on the acer monitor", (4, "named:acer")),
     ("pointer one workspace two", (2, 1)),
+    ("workspace two on the laptop screen screen", (2, "laptop")),
 ])
 def test_a_screen_and_its_workspace_are_heard_in_either_order(said, want):
     p = dd.words.parse(g.normalise(said))
@@ -639,13 +640,14 @@ def test_a_screen_and_its_workspace_are_heard_in_either_order(said, want):
     ("laptop screen", "laptop"), ("the laptop", "laptop"), ("main screen", "main"), ("the other monitor", "other"),
     ("next monitor", "next"), ("the acer screen", "named:acer"), ("pointer one", 1), ("monitor number two", 2),
     ("show me monitor two", 2), ("take me to the laptop screen", "laptop"),
+    ("go to monitor one one", 1),
 ])
 def test_a_screen_is_heard_by_number_side_kind_or_maker(said, want):
     assert dd.words.parse(g.normalise(said)) == {"verb": "monitor", "to": want}
 
 
 @pytest.mark.parametrize("said", ["monday workspace one", "monitor workspace two", "this screen", "the monitor is new",
-                                  "my laptop screen is cracked", "pointer", "the other one"])
+                                  "my laptop screen is cracked", "pointer", "the other one", "monitor one two"])
 def test_a_screen_without_its_number_or_name_is_not_guessed(said):
     p = dd.words.parse(g.normalise(said))
     assert p is None or p["verb"] not in ("monitor", "workspace_monitor", "move_workspace", "move_monitor")
@@ -677,8 +679,21 @@ def test_a_window_goes_to_another_screens_workspace_by_kuwai(world):
     assert r["say"] == "Moved to workspace 4 · Laptop"
     ad.done.clear()
     assert do.route("move this to workspace 4 on monitor two", ad.active(), rt, ad)["result"] == "did"
-    assert ad.kuwai.done == ["bind:Move window to workspace 4"] and not ad.done
+    assert ad.done == ["op:move_workspace_monitor:DP-3:4"] and not ad.kuwai.done
     assert do.route("workspace 3 on monitor 7", ad.active(), rt, ad)["say"] == "Which screen?"
+
+
+def test_relative_screen_uses_the_monitor_at_key_down_when_focus_changes(world):
+    rt, ad = world
+    win = dict(ad.active(), monitor_id=2)
+    ad.focus_on = "0xc3"
+    screens = [dict(SCREENS[0], id=2, focused=False), dict(SCREENS[1], id=1, focused=True)]
+    ad.monitors = lambda: screens
+    assert do.route("next monitor", win, rt, ad)["result"] == "did"
+    assert ad.done == ["op:focus_monitor:eDP-1"]
+    ad.done.clear()
+    assert do.route("move this to the other screen", win, rt, ad)["result"] == "did"
+    assert ad.done == ["op:move_monitor:eDP-1"]
 
 
 def test_moving_a_window_to_a_screens_workspace_is_one_checked_lua_call(monkeypatch):

@@ -179,5 +179,5 @@ focus monitor number two	op:focus_monitor:DP-3
 the acer screen	op:focus_monitor:DP-3
 move this to workspace four on the laptop screen	op:move_workspace_monitor:eDP-1:4
 send this to monitor one workspace five	op:move_workspace_monitor:eDP-1:5
-move this to workspace three on monitor two	bind:Move window to workspace 3
+move this to workspace three on monitor two	op:move_workspace_monitor:DP-3:3
 move it over to the other monitor	op:move_monitor:eDP-1
