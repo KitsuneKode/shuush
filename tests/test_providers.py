@@ -224,7 +224,8 @@ def test_an_exhausted_first_provider_is_skipped_and_the_backup_is_said(tmp_path,
     assert paths == ["/openrouter/v1/chat/completions"]
     assert result[1] == "openrouter" and result[3].strip() == "backup"
     said = wait_for(tmp_path / "home/notified")
-    assert f"Cleanup is using the backup model until {time.strftime('%H:%M', time.localtime(until))}" in said
+    reset_time = time.strftime("%H:%M", time.localtime(until))
+    assert any(f"Cleanup is using the backup model until {day}{reset_time}" in said for day in ("", "tomorrow "))
 
 
 def test_every_provider_out_types_as_heard_and_says_cleanup_is_off(tmp_path, take_env, cloud):
