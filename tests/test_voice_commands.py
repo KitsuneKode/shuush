@@ -544,15 +544,42 @@ def test_a_hold_records_a_command_take_that_cannot_type(take_world):
     assert not (rt / "current_capture").exists()
 
 
-def test_a_command_take_is_seated_on_its_own_window_like_dictation(take_world):
+@pytest.mark.parametrize("superseded", [False, True])
+def test_a_command_take_is_seated_on_its_own_field_like_dictation(take_world, monkeypatch, superseded):
     rt, desk = take_world
     (rt / "target_window").write_text(json.dumps({"address": "0xc3", "class": "kitty"}))
+    shared_box = rt / "field_box.json"
+    shared_box.write_text('{"address":"0xa1","x":90}')
+    box = {"address": "0xa1", "x": 120, "y": 140, "w": 300, "h": 40}
+    next_box = dict(box, y=160)
     armed, started = [], []
+
+    def start(d):
+        started.append(d)
+        assert not shared_box.exists()
+        return True
+
+    def probe(argv, **kwargs):
+        assert "--sensitivity-only" in argv and argv[argv.index("--address") + 1] == "0xa1"
+        Path(argv[argv.index("--field-box") + 1]).write_text(json.dumps(box))
+        if superseded:
+            target = rt / "target_window"
+            new_target = rt / "another_take"
+            new_target.write_text(json.dumps({"address": "0xa1"}))
+            target.unlink()
+            target.symlink_to(new_target)
+            shared_box.write_text(json.dumps(next_box))
+        return do.subprocess.CompletedProcess(argv, 0, '{"private":false,"password":false}')
+
+    monkeypatch.setattr(do.subprocess, "run", probe)
     do.press(rt, desk, arm=armed.append)
-    do.arm(armed[0], rt, sleep=lambda s: None, start=lambda d: started.append(d) or True)
+    do.arm(armed[0], rt, sleep=lambda s: None, start=start, ask_field=do.field_known)
     [d] = started
-    assert (rt / "target_window").is_symlink() and (rt / "target_window").resolve() == (d / "target_window").resolve()
+    assert (rt / "target_window").is_symlink() and (rt / "target_window").resolve() == (
+        rt / "another_take" if superseded else d / "target_window"
+    )
     assert json.loads((rt / "target_window").read_text())["address"] == "0xa1"
+    assert json.loads(shared_box.read_text()) == (next_box if superseded else box)
     assert not (d / "window.link").exists()
 
 

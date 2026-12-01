@@ -605,8 +605,10 @@ def publish_target(rt: Path, take_dir: Path) -> None:
     with contextlib.suppress(OSError):
         link.unlink()
     try:
-        os.symlink(take_dir / "target_window", link)
-        os.replace(link, rt / "target_window")
+        with _lock(rt, "shuush-start.lock", fcntl.LOCK_EX | fcntl.LOCK_NB):
+            (rt / "field_box.json").unlink(missing_ok=True)
+            os.symlink(take_dir / "target_window", link)
+            os.replace(link, rt / "target_window")
     except OSError:
         with contextlib.suppress(OSError):
             link.unlink()
@@ -802,11 +804,11 @@ def tap(rt: Path | None = None, ad=None, card: str | None = None, at: int | None
 
 
 @contextlib.contextmanager
-def _lock(rt: Path):
+def _lock(rt: Path, name: str = "do.lock", flags: int = fcntl.LOCK_EX):
     rt.mkdir(parents=True, exist_ok=True)
-    fd = os.open(rt / "do.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    fd = os.open(rt / name, os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, flags)
         yield
     finally:
         os.close(fd)
@@ -872,18 +874,30 @@ def press(rt: Path | None = None, ad=None, arm=None) -> int:
 def field_known(d: Path, win: dict) -> None:
     """The heard words of a command take are kept (do.json, do-misses.jsonl) only
     over a field known not to be private: the take starts private, and this
-    lifts it when the probe (voxtype_screen_ctx.py) knows the field."""
+    lifts it when the probe knows the field, and publishes its geometry for
+    the pill while this take still owns the target."""
+    rt = d.parent.parent
+    address = str(win.get("address") or "")
+    box = d / "field_box.json"
+    args = ["--sensitivity-only"]
+    if address:
+        args += ["--field-box", str(box), "--address", address]
     try:
         p = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("voxtype_screen_ctx.py")),
                             str(win.get("pid") or 0), str(win.get("class") or ""), str(win.get("title") or ""),
-                            "--sensitivity-only"], capture_output=True, text=True, timeout=1.0)
+                            *args], capture_output=True, text=True, timeout=1.0)
         doc = json.loads(p.stdout or "null")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return
     if isinstance(doc, dict) and doc.get("private") is False and doc.get("password") is False \
-            and not (d.parent.parent / "sensitive_field").exists():
+            and not (rt / "sensitive_field").exists():
         with contextlib.suppress(OSError):
             (d / "command_private").unlink()
+        if box.is_file():
+            with contextlib.suppress(OSError):
+                with _lock(rt), _lock(rt, "shuush-start.lock", fcntl.LOCK_EX | fcntl.LOCK_NB):
+                    if (rt / "target_window").readlink() == d / "target_window":
+                        os.replace(box, rt / "field_box.json")
 
 
 def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None, ask_field=None,
