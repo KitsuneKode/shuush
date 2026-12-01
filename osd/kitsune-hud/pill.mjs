@@ -8,7 +8,7 @@
 // dictation's from the daemon's outcome.json.
 
 export const HOLD_MS = {
-    delivered: 420, raw: 1400, clipboard: 5000, closed: 4500, recovered: 12000, private: 2600,
+    delivered: 420, raw: 1400, clipboard: 5000, closed: 4500, recovered: 12000, kept: 9000, private: 2600,
     cancelled: 1400, nothing: 2200, silent: 6000, failed: 4500, untyped: 5000, stopped: 4500,
     sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200, 'send-prompt': 2600,
     'send-failed': 3000, commands: 1800,
@@ -28,7 +28,7 @@ export const TAP_MS = 300;
 
 const OUTCOMES = {
     ok: 'delivered', delivered: 'delivered', output_complete: 'delivered',
-    clipboard_only: 'clipboard', window_closed: 'closed', recovered: 'recovered', private_not_inserted: 'private',
+    clipboard_only: 'clipboard', window_closed: 'closed', recovered: 'recovered', audio_kept: 'kept', private_not_inserted: 'private',
     cancelled: 'cancelled', no_speech: 'nothing', too_short: 'nothing', empty: 'nothing',
     no_input: 'silent', silent: 'silent', error: 'failed', failed: 'failed', output_failed: 'untyped',
     daemon_died: 'stopped'
@@ -149,6 +149,7 @@ export function line(kind, c) {
     case 'clipboard': return 'Copied · paste it';
     case 'closed': return 'Window closed · copied';
     case 'recovered': return 'Kept · the window changed';
+    case 'kept': return 'Couldn’t write it · audio kept';
     case 'private': return 'Private · not typed';
     case 'cancelled': return 'Cancelled · nothing typed';
     case 'nothing': return 'Didn’t hear anything';
@@ -181,7 +182,7 @@ export function line(kind, c) {
 export function tone(kind) {
     switch (kind) {
     case 'delivered': case 'sent': case 'did': return 'done';
-    case 'raw': case 'clipboard': case 'closed': case 'recovered': case 'do-ask': case 'do-not':
+    case 'raw': case 'clipboard': case 'closed': case 'recovered': case 'kept': case 'do-ask': case 'do-not':
     case 'send-gone': case 'send-moved': case 'send-unsent': case 'send-prompt': return 'warn';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed': return 'bad';
     case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands': return 'writing';
@@ -195,7 +196,7 @@ export function mark(kind) {
     switch (kind) {
     case 'delivered': case 'raw': case 'clipboard': case 'closed': case 'did': return 'check';
     case 'sent': return 'send';
-    case 'recovered': return 'back';
+    case 'recovered': case 'kept': return 'back';
     case 'private': return 'lock';
     case 'do-ask': case 'do-miss': return 'question';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed':

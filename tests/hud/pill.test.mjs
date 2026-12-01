@@ -412,3 +412,13 @@ describe("a closed window", () => {
         expect(P.mark("closed")).toBe("check");
     });
 });
+
+describe("a take the daemon couldn't write out", () => {
+    test("its audio was kept, and the pill says so instead of 'couldn't write that out'", () => {
+        expect(P.outcome("audio_kept")).toBe("kept");
+        expect(P.line("kept", {})).toBe("Couldn’t write it · audio kept");
+        expect(P.tone("kept")).toBe("warn");
+        expect(P.mark("kept")).toBe("back");
+        expect(P.HOLD_MS.kept).toBeGreaterThan(P.HOLD_MS.failed);
+    });
+});
