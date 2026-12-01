@@ -42,7 +42,7 @@ Shuush is an MIT-licensed Linux/Wayland intelligence, context, safety, and UI la
 - `config/` — `postprocess.env.example` and starter config templates
 - `tests/eval/shuush_eval.py` — Formatting/context evaluation on the owner's own cases (`tests/eval/cases.local.jsonl`, gitignored; copy in `~/.local/state/shuush/eval/`): `run` (offline, or `--live` with the owner's providers, paced and budgeted via `results/calls.log`), `score [--judge]`, `compare BEFORE AFTER`, `bench` (pre-model latency). See `docs/evaluation.md`
 - `tests/test_sandbox.sh` — Isolated multi-environment sandbox test suite (never touches live `~/.config/voxtype`)
-- `tests/commands/` + `tests/e2e/command_bench.py` — The Do key's confusion set (`said.txt`, `unsaid.txt`, `misheard.tsv`, expected outcomes in `confusion.tsv` on the fake desk `desk.py`, kuwai's binds in `palette.json`) and the bench that speaks it through the fork's CPU build offline (`hear --vocab before|after`, `score`)
+- `tests/commands/` + `tests/e2e/command_bench.py` — The Do key's confusion set (`said.txt`, `unsaid.txt`, `misheard.tsv`, expected outcomes in `confusion.tsv` on the fake desk `desk.py`, kuwai's binds in `palette.json`) and the bench that speaks it through the fork's CPU build offline (`hear --vocab before|after`, `score [--owner]`: the owner's own takes in the gitignored `owner.local.tsv`, never committed; `model`: the local model on what the grammar leaves undone; `latency`: each stage from `do.jsonl`)
 - `packaging/aur/shuush-git/` — AUR `PKGBUILD`, `.SRCINFO`, install script
 - `web/` — Astro marketing & documentation site (`https://shuush.kitsunekode.in`, deployed on Cloudflare Pages)
 

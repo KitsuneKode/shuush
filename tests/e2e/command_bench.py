@@ -2,7 +2,9 @@
 """How often a spoken command is done right: the Do key's confusion bench.
 
     command_bench.py hear --vocab before|after [--jobs 2]   synthesise and recognise every line
-    command_bench.py score [--vocab before|after] [--grammar ROOT] [--show]
+    command_bench.py score [--vocab before|after] [--grammar ROOT] [--show] [--owner [FILE]]
+    command_bench.py latency [FILE]                          the owner's receipts: each stage, median and p95
+    command_bench.py model [--vocab after] [--owner] [--models a,b]   the local model on what the grammar missed
 
 `hear` speaks each line of tests/commands/said.txt and unsaid.txt in several
 espeak voices and rates, and has the real recogniser (the fork's CPU build,
@@ -18,6 +20,11 @@ fake desktop (tests/commands/desk.py: windows, apps, screens and kuwai's
 binds) and compares what would be done with tests/commands/confusion.tsv. In
 grammar: done right, missed (nothing done), or wrong. Out of grammar: anything
 done is wrong; a card that asks is not done.
+
+`--owner` adds the owner's own takes: tests/commands/owner.local.tsv (gitignored,
+heard<TAB>want, "a | b" for either, "nothing" for nothing done), what the live
+recogniser really wrote under the Do key, labelled by hand. Never committed.
+A wrong act that closes, quits or kills is counted apart as destructive.
 """
 from __future__ import annotations
 
@@ -31,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -183,6 +191,24 @@ def transcripts(which: str) -> list[dict]:
     return rows
 
 
+NOTHING = ("", "miss", "not", "nothing")
+DESTRUCTIVE = re.compile(r"^(close|cmd:.*(kill|quit))|close_app|bind:.*(Close|Quit|Kill|Log out|Power|Restart)")
+
+
+def owner_rows(path: Path) -> list[dict]:
+    rows = []
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        if ln.strip() and not ln.startswith("#") and "\t" in ln:
+            heard, want = ln.split("\t", 1)
+            rows.append({"said": "owner", "heard": heard.strip(), "want": [w.strip() for w in want.split("|")]})
+    return rows
+
+
+def pct(xs: list[float], q: float) -> float:
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(round(q * (len(xs) - 1))))] if xs else 0.0
+
+
 def cmd_score(args) -> int:
     root = Path(args.grammar).resolve()
     sys.path.insert(0, str(root / "libexec"))
@@ -199,43 +225,141 @@ def cmd_score(args) -> int:
         rows = transcripts(which)
         if rows:
             sources.append((which, rows))
+    if args.owner is not None:
+        path = Path(args.owner) if args.owner else LISTS / "owner.local.tsv"
+        if path.is_file():
+            sources.append(("owner", owner_rows(path)))
+        else:
+            print(f"no {path}", file=sys.stderr)
     report = {}
     for name, rows in sources:
-        tally = {"in": 0, "right": 0, "missed": 0, "wrong": 0, "out": 0, "out_done": 0, "out_asked": 0}
-        bad = []
+        tally = {"in": 0, "right": 0, "missed": 0, "wrong": 0, "destructive": 0, "out": 0, "out_done": 0,
+                 "out_asked": 0}
+        bad, took = [], []
         for r in rows:
             said, heard = r["said"], r["heard"]
+            t0 = time.perf_counter()
             got = fake.outcome(heard)
-            if said in unsaid:
+            took.append((time.perf_counter() - t0) * 1000)
+            want = r.get("want")
+            if want is None and said in unsaid:
+                want = ["nothing"]
+            elif want is None:
+                want = [expect[said]] if said in expect else None
+            if want is None:
+                continue
+            if want == ["nothing"]:
                 tally["out"] += 1
                 if got.startswith("ask"):
                     tally["out_asked"] += 1
-                elif got not in ("", "miss", "not", "nothing"):
+                elif got not in NOTHING:
                     tally["out_done"] += 1
+                    tally["destructive"] += bool(DESTRUCTIVE.search(got))
                     bad.append(("OUT", said, heard, got, ""))
                 continue
-            want = expect.get(said)
-            if want is None:
-                continue
             tally["in"] += 1
-            if got == want:
+            if got in want or ("nothing" in want and (got in NOTHING or got.startswith("ask:"))):
                 tally["right"] += 1
-            elif got in ("", "miss", "not", "nothing") or got.startswith("ask:"):
+            elif got in NOTHING or got.startswith("ask:"):
                 tally["missed"] += 1
-                bad.append(("MISS", said, heard, got, want))
+                bad.append(("MISS", said, heard, got, " | ".join(want)))
             else:
                 tally["wrong"] += 1
-                bad.append(("WRONG", said, heard, got, want))
+                tally["destructive"] += bool(DESTRUCTIVE.search(got))
+                bad.append(("WRONG", said, heard, got, " | ".join(want)))
+        tally["route_ms_p50"] = round(pct(took, 0.5), 2)
+        tally["route_ms_p95"] = round(pct(took, 0.95), 2)
         report[name] = tally
-        pct = 100.0 * tally["right"] / max(1, tally["in"])
-        print(f"{name:>7}: in grammar {tally['right']}/{tally['in']} right ({pct:.1f}%), {tally['missed']} missed, "
+        p = 100.0 * tally["right"] / max(1, tally["in"])
+        print(f"{name:>7}: in grammar {tally['right']}/{tally['in']} right ({p:.1f}%), {tally['missed']} missed, "
               f"{tally['wrong']} wrong · out of grammar {tally['out_done']}/{tally['out']} done "
-              f"({tally['out_asked']} asked)")
+              f"({tally['out_asked']} asked) · destructive {tally['destructive']} · route "
+              f"{tally['route_ms_p50']}/{tally['route_ms_p95']} ms")
         if args.show:
             for b in bad:
                 print("   ", " | ".join(b))
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+def cmd_latency(args) -> int:
+    """Each stage of the owner's command takes from their receipts (do.jsonl timing_ms, ms after the key
+    came up): the recogniser's words, the router, the act."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    path = Path(args.file) if args.file else state / "shuush" / "do.jsonl"
+    stages = {"words (key up → words)": [], "route (words → routed)": [], "act (routed → receipt)": [],
+              "total (key up → receipt)": []}
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        try:
+            t = json.loads(ln).get("timing_ms") or {}
+        except ValueError:
+            continue
+        if "words_ready" not in t or "receipt" not in t:
+            continue
+        stages["words (key up → words)"].append(t["words_ready"])
+        stages["route (words → routed)"].append(t.get("action_start", t["receipt"]) - t.get("route_start", t["words_ready"]))
+        if "action_start" in t:
+            stages["act (routed → receipt)"].append(t["receipt"] - t["action_start"])
+        stages["total (key up → receipt)"].append(t["receipt"])
+    for k, xs in stages.items():
+        print(f"{k:>26}: n={len(xs):3d}  median {pct(xs, 0.5):6.1f} ms  p95 {pct(xs, 0.95):6.1f} ms")
+    return 0
+
+
+def cmd_model(args) -> int:
+    """The optional CPU model (shuush_do_model, a "Did you mean" card, never an act) on every take the
+    router leaves undone: in grammar, is the card's command the one meant; out of grammar, a card at all."""
+    root = Path(args.grammar).resolve()
+    sys.path.insert(0, str(root / "libexec"))
+    sys.path.insert(1, str(LISTS))
+    import desk as fake
+    import shuush_do_model as model
+    expect = {}
+    for ln in (LISTS / "confusion.tsv").read_text(encoding="utf-8").splitlines():
+        if ln.strip() and not ln.startswith("#") and "\t" in ln:
+            said, want = ln.split("\t", 1)
+            expect[said.strip()] = [want.strip()]
+    unsaid = set(lines("unsaid.txt"))
+    rows = [dict(r, want=["nothing"] if r["said"] in unsaid else expect.get(r["said"])) for r in transcripts(args.vocab)]
+    if args.owner:
+        rows += owner_rows(LISTS / "owner.local.tsv")
+    rows = [r for r in rows if r.get("want")]
+    apps = [a["name"] for a in fake.Desk().apps()]
+    todo = []
+    for r in rows:
+        got = fake.outcome(r["heard"])
+        if got in NOTHING or got == "ask:teach":
+            todo.append(r)
+    print(f"{len(todo)} of {len(rows)} takes left undone (or only a teach card) by the grammar")
+    os.environ["SHUUSH_DO_MODEL"] = model.MODEL
+    for name in args.models.split(","):
+        model.MODEL = name
+        os.environ["SHUUSH_DO_MODEL"] = name
+        model.propose("warm up please", apps, timeout=60)
+        tally = {"in": 0, "rescued": 0, "wrong_card": 0, "no_card": 0, "out": 0, "false_card": 0}
+        took = []
+        for r in todo:
+            t0 = time.perf_counter()
+            near = model.propose(r["heard"], apps, timeout=30)
+            took.append((time.perf_counter() - t0) * 1000)
+            meant = fake.outcome(near) if near else ""
+            if r["want"] == ["nothing"]:
+                tally["out"] += 1
+                tally["false_card"] += bool(near)
+            else:
+                tally["in"] += 1
+                if not near:
+                    tally["no_card"] += 1
+                elif meant in r["want"]:
+                    tally["rescued"] += 1
+                else:
+                    tally["wrong_card"] += 1
+            if args.show and near:
+                print(f"    {r['heard']!r} -> {near!r} ({meant}; want {' | '.join(r['want'])})")
+        print(f"{name:>28}: in grammar {tally['rescued']}/{tally['in']} offered right, {tally['wrong_card']} offered "
+              f"wrong, {tally['no_card']} nothing · out of grammar {tally['false_card']}/{tally['out']} offered · "
+              f"{pct(took, 0.5):.0f}/{pct(took, 0.95):.0f} ms (median/p95, CPU)")
     return 0
 
 
@@ -251,8 +375,17 @@ def main() -> int:
     s.add_argument("--grammar", default=str(ROOT))
     s.add_argument("--show", action="store_true")
     s.add_argument("--json")
+    s.add_argument("--owner", nargs="?", const="")
+    mo = sub.add_parser("model")
+    mo.add_argument("--vocab", choices=("before", "after"), default="after")
+    mo.add_argument("--grammar", default=str(ROOT))
+    mo.add_argument("--owner", action="store_true")
+    mo.add_argument("--show", action="store_true")
+    mo.add_argument("--models", default="qwen3:1.7b")
+    lat = sub.add_parser("latency")
+    lat.add_argument("file", nargs="?")
     args = ap.parse_args()
-    return cmd_hear(args) if args.cmd == "hear" else cmd_score(args)
+    return {"hear": cmd_hear, "score": cmd_score, "latency": cmd_latency, "model": cmd_model}[args.cmd](args)
 
 
 if __name__ == "__main__":
