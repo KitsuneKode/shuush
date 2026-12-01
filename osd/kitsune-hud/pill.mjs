@@ -8,7 +8,7 @@
 // dictation's from the daemon's outcome.json.
 
 export const HOLD_MS = {
-    delivered: 420, raw: 1400, clipboard: 5000, recovered: 12000, private: 2600,
+    delivered: 420, raw: 1400, clipboard: 5000, closed: 4500, recovered: 12000, private: 2600,
     cancelled: 1400, nothing: 2200, silent: 6000, failed: 4500, untyped: 5000, stopped: 4500,
     sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200, 'send-prompt': 2600,
     'send-failed': 3000, commands: 1800,
@@ -28,7 +28,7 @@ export const TAP_MS = 300;
 
 const OUTCOMES = {
     ok: 'delivered', delivered: 'delivered', output_complete: 'delivered',
-    clipboard_only: 'clipboard', recovered: 'recovered', private_not_inserted: 'private',
+    clipboard_only: 'clipboard', window_closed: 'closed', recovered: 'recovered', private_not_inserted: 'private',
     cancelled: 'cancelled', no_speech: 'nothing', too_short: 'nothing', empty: 'nothing',
     no_input: 'silent', silent: 'silent', error: 'failed', failed: 'failed', output_failed: 'untyped',
     daemon_died: 'stopped'
@@ -147,6 +147,7 @@ export function line(kind, c) {
     }
     case 'raw': return s.note === 'off' ? 'Typed as heard · cleanup is off' : 'Cleanup failed · typed as heard';
     case 'clipboard': return 'Copied · paste it';
+    case 'closed': return 'Window closed · copied';
     case 'recovered': return 'Kept · the window changed';
     case 'private': return 'Private · not typed';
     case 'cancelled': return 'Cancelled · nothing typed';
@@ -180,7 +181,7 @@ export function line(kind, c) {
 export function tone(kind) {
     switch (kind) {
     case 'delivered': case 'sent': case 'did': return 'done';
-    case 'raw': case 'clipboard': case 'recovered': case 'do-ask': case 'do-not':
+    case 'raw': case 'clipboard': case 'closed': case 'recovered': case 'do-ask': case 'do-not':
     case 'send-gone': case 'send-moved': case 'send-unsent': case 'send-prompt': return 'warn';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed': return 'bad';
     case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands': return 'writing';
@@ -192,7 +193,7 @@ export function tone(kind) {
 // "" keeps the bars, lying flat (cancelled, nothing heard).
 export function mark(kind) {
     switch (kind) {
-    case 'delivered': case 'raw': case 'clipboard': case 'did': return 'check';
+    case 'delivered': case 'raw': case 'clipboard': case 'closed': case 'did': return 'check';
     case 'sent': return 'send';
     case 'recovered': return 'back';
     case 'private': return 'lock';
@@ -296,13 +297,12 @@ export function tick(prev, next, n) {
     return { old: last(t, max), fresh: '', arrive: false };
 }
 
-// What the pill says while a take runs: where it goes, and when that window
-// isn't in front any more, that it goes there only once it is again
-// (otherwise the take is kept, with Bring it back).
+// What the pill says while a take runs: where it goes. The text goes there
+// even when you are somewhere else by then ("→ App").
 export function takeLabel(state, app, away) {
     const base = state === 'transcribing' ? 'Polishing' : 'Listening';
     if (!app) return base;
-    return base + '  ·  ' + (away ? 'back to ' + app + ' to type' : app);
+    return base + '  ·  ' + (away ? '→ ' + app : app);
 }
 
 // Where the pill is, for the host's ring ($XDG_RUNTIME_DIR/kuwai/
@@ -360,4 +360,82 @@ export function holdForHost(o) {
     if (!s.seen || !s.seat) return false;
     if (s.wait) return true;
     return !(s.takeAt > 0 && Math.abs(s.takeAt - (Number(s.start) || 0)) < 1500);
+}
+
+// The daemon's live record of the running take ($XDG_RUNTIME_DIR/voxtype/
+// take_live.json: {take, seq, pid, target, words}). Its one writer numbers
+// every change; a record from the same daemon with a sequence not past the
+// one already held is old news and changes nothing. null: no record.
+export function liveRecord(held, raw) {
+    let r = null;
+    try { r = JSON.parse(String(raw || '')); } catch (e) { r = null; }
+    if (!r || typeof r !== 'object' || !Number.isFinite(r.seq) || !['field', 'pill', 'none'].includes(r.words)) return held || null;
+    if (held && held.pid === r.pid && r.seq <= held.seq) return held;
+    return { take: r.take == null ? '' : String(r.take), seq: r.seq, pid: r.pid, target: String(r.target || ''), words: r.words };
+}
+
+// Where the take's words are: in the field (the pill leaves them out), or
+// the pill's. The record decides when it is about this take; the older
+// live_in_field marker otherwise.
+export function wordsInField(record, take, marker) {
+    if (record && record.words !== 'none' && (!take || !record.take || record.take === String(take))) return record.words === 'field';
+    return !!marker;
+}
+
+// Where the pill sits: the one place every take's seat is decided, dictation
+// and commands alike (logical pixels of the monitor it is on).
+//   o.card {w, h}        the pill's size
+//   o.screen {w, h}      the monitor
+//   o.top                under the host's island (fullscreen, no target here)
+//   o.underY             the island's lower edge
+//   o.target             the take's window {x, y, w, h, seam, field}, when
+//                        the pill sits on it (else the corner rules below)
+//   o.field              sit above target.field
+//   o.spot {fx, fy}      where you dragged it in this app: its centre as a
+//                        fraction of the window
+//   o.gap / o.fieldGap / o.inset / o.reach
+//   o.fallback {x, y}    where a pill with no host goes
+// On the window: above its field with a line's gap; else centred on the
+// window's bottom edge, on the host's seam when there is room under it, just
+// inside the edge when there is none (maximised): never in a corner.
+export function seatSpot(o) {
+    const s = o || {};
+    const W = Number(s.screen && s.screen.w) || 0, H = Number(s.screen && s.screen.h) || 0;
+    const w = Math.max(0, Number(s.card && s.card.w) || 0), h = Math.max(0, Number(s.card && s.card.h) || 0);
+    const fit = (x, y) => ({ x: Math.max(0, Math.min(W - w, x)), y: Math.max(0, Math.min(H - h, y)) });
+    if (s.top) return fit((W - w) / 2, Number(s.underY) || 0);
+    const t = s.target;
+    if (!t) return fit(Number(s.fallback && s.fallback.x) || 0, Number(s.fallback && s.fallback.y) || 0);
+    const inset = Number(s.inset) || 0;
+    const spot = s.spot;
+    if (spot && Number.isFinite(spot.fx) && Number.isFinite(spot.fy)) {
+        const cx = t.x + Math.max(0, Math.min(1, spot.fx)) * t.w, cy = t.y + Math.max(0, Math.min(1, spot.fy)) * t.h;
+        return fit(cx - w / 2, cy - h / 2);
+    }
+    const above = s.field ? aboveField(t, w, h, Number(s.fieldGap) || 0, inset) : null;
+    if (above) return fit(above.x, above.y);
+    const bottom = t.y + t.h, seam = Number(t.seam), reach = Number(s.reach) || 0;
+    const onSeam = seam > 0 && seam - reach + h <= H;
+    const y = onSeam ? Math.max(seam - h / 2, bottom - reach) : Math.min(H, bottom) - inset - h;
+    return fit(t.x + (t.w - w) / 2, y);
+}
+
+// A drag's end as the spot to remember for the app: the card's centre as a
+// fraction of its window. null when it was dropped off the window.
+export function spotOf(card, t) {
+    if (!card || !t || !(t.w > 0) || !(t.h > 0)) return null;
+    const fx = (card.x + card.w / 2 - t.x) / t.w, fy = (card.y + card.h / 2 - t.y) / t.h;
+    if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return null;
+    return { fx: Math.round(fx * 1000) / 1000, fy: Math.round(fy * 1000) / 1000 };
+}
+
+// The remembered spots, by window class, at most `max` of them.
+export function spots(raw, max) {
+    let m = {};
+    try { m = JSON.parse(String(raw || '{}')) || {}; } catch (e) { m = {}; }
+    const out = {};
+    for (const [k, v] of Object.entries(m).slice(0, max || 64)) {
+        if (k && v && Number.isFinite(v.fx) && Number.isFinite(v.fy)) out[k] = { fx: v.fx, fy: v.fy };
+    }
+    return out;
 }

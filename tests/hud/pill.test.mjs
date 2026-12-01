@@ -223,10 +223,10 @@ describe("the ticker never says a word twice", () => {
 });
 
 describe("the take's label", () => {
-    test("names where the words go, and says so when that window isn't in front", () => {
+    test("names where the words go, and points there when that window isn't in front", () => {
         expect(P.takeLabel("streaming", "T3 Code", false)).toBe("Listening  ·  T3 Code");
-        expect(P.takeLabel("recording", "T3 Code", true)).toBe("Listening  ·  back to T3 Code to type");
-        expect(P.takeLabel("transcribing", "kitty", true)).toBe("Polishing  ·  back to kitty to type");
+        expect(P.takeLabel("recording", "T3 Code", true)).toBe("Listening  ·  → T3 Code");
+        expect(P.takeLabel("transcribing", "kitty", true)).toBe("Polishing  ·  → kitty");
         expect(P.takeLabel("streaming", "", true)).toBe("Listening");
     });
 });
@@ -338,5 +338,77 @@ describe("where the host seats the pill", () => {
         expect(P.holdForHost({ seen: true, seat: "island", takeAt: 0, start })).toBe(true);
         expect(P.holdForHost({ seen: true, seat: "", takeAt: 0, start })).toBe(false);
         expect(P.holdForHost({ seen: false, seat: "seam", wait: true, start })).toBe(false);
+    });
+});
+
+describe("the seat (one rule for dictation and commands)", () => {
+    const screen = { w: 1920, h: 1080 };
+    const card = { w: 300, h: 40 };
+    const base = { card, screen, gap: 8, fieldGap: 22, inset: 8, reach: 8 };
+    test("a maximised terminal: centred on its bottom edge, never a corner", () => {
+        const t = { x: 0, y: 40, w: 1920, h: 1040, seam: null };
+        const p = P.seatSpot({ ...base, target: t });
+        expect(p.x).toBe((1920 - 300) / 2);
+        expect(p.y).toBe(1080 - 8 - 40);
+    });
+    test("a window with room under it: centred on the host's seam", () => {
+        const t = { x: 200, y: 100, w: 1000, h: 700, seam: 803 };
+        const p = P.seatSpot({ ...base, target: t });
+        expect(p.x).toBe(200 + (1000 - 300) / 2);
+        expect(p.y).toBe(Math.max(803 - 20, 800 - 8));
+    });
+    test("a composer: a line's gap above the field, never on it", () => {
+        const t = { x: 0, y: 0, w: 1600, h: 1000, seam: null, field: { x: 340, y: 820, w: 920, h: 150 } };
+        const p = P.seatSpot({ ...base, target: t, field: true });
+        expect(p.y + card.h).toBeLessThanOrEqual(820 - 22);
+        expect(p.x).toBe(340 + (920 - 300) / 2);
+    });
+    test("fullscreen or a target off this screen: under the island", () => {
+        expect(P.seatSpot({ ...base, top: true, underY: 44 })).toEqual({ x: 810, y: 44 });
+    });
+    test("a spot you dragged it to wins in that app, kept on screen", () => {
+        const t = { x: 0, y: 0, w: 1600, h: 1000, field: { x: 340, y: 820, w: 920, h: 150 } };
+        const p = P.seatSpot({ ...base, target: t, field: true, spot: { fx: 0.5, fy: 0.25 } });
+        expect(p).toEqual({ x: 800 - 150, y: 250 - 20 });
+        expect(P.seatSpot({ ...base, target: t, spot: { fx: 1, fy: 1 } })).toEqual({ x: 1600 - 150, y: 1000 - 20 });
+    });
+    test("a drop becomes a spot; off the window it forgets the app's spot", () => {
+        const t = { x: 100, y: 100, w: 1000, h: 500 };
+        expect(P.spotOf({ x: 450, y: 330, w: 300, h: 40 }, t)).toEqual({ fx: 0.5, fy: 0.5 });
+        expect(P.spotOf({ x: 1500, y: 330, w: 300, h: 40 }, t)).toBeNull();
+        expect(P.spots('{"kitty":{"fx":0.5,"fy":0.9},"bad":{"fx":"x"}}', 64)).toEqual({ kitty: { fx: 0.5, fy: 0.9 } });
+        expect(P.spots("not json", 64)).toEqual({});
+    });
+});
+
+describe("where the words are (the daemon's live record)", () => {
+    const rec = (seq, words, take = "7", pid = 10) => JSON.stringify({ take, seq, pid, target: "0xa", words });
+    test("a newer record moves the words; an older one from the same daemon is ignored", () => {
+        let held = P.liveRecord(null, rec(3, "field"));
+        expect(P.wordsInField(held, "7", false)).toBe(true);
+        held = P.liveRecord(held, rec(4, "pill"));
+        expect(P.wordsInField(held, "7", true)).toBe(false);
+        held = P.liveRecord(held, rec(2, "field"));
+        expect(held.seq).toBe(4);
+        expect(P.wordsInField(held, "7", true)).toBe(false);
+    });
+    test("a restarted daemon starts its numbers again", () => {
+        const held = P.liveRecord(P.liveRecord(null, rec(40, "pill")), rec(1, "field", "7", 11));
+        expect(held.seq).toBe(1);
+    });
+    test("another take's record, or none, leaves it to the old marker", () => {
+        const held = P.liveRecord(null, rec(5, "field", "6"));
+        expect(P.wordsInField(held, "7", false)).toBe(false);
+        expect(P.wordsInField(null, "7", true)).toBe(true);
+        expect(P.liveRecord(held, "{broken")).toBe(held);
+    });
+});
+
+describe("a closed window", () => {
+    test("the text is copied, and the pill says so", () => {
+        expect(P.outcome("window_closed")).toBe("closed");
+        expect(P.line("closed", {})).toBe("Window closed · copied");
+        expect(P.tone("closed")).toBe("warn");
+        expect(P.mark("closed")).toBe("check");
     });
 });

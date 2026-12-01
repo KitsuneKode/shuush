@@ -38,18 +38,28 @@ def test_the_ticker_is_one_line_at_every_text_size():
     assert "readonly property real tickH: Math.ceil(Math.max(tickLine.height, statusLine.height, 16 * root.ts)) + 2 * Math.round(6 * root.ts)" in SRC
 
 
-def test_the_ticker_reaches_only_a_little_into_the_window():
-    y = SRC[SRC.index("function _cardY(h)"):]
-    y = y[: y.index("\n    }\n")]
-    assert "Math.max(Number(t.seam) - h / 2, bottom - seatReach)" in y
+def test_every_seat_comes_from_the_one_seat_rule():
+    # Dictation and commands alike: pill.mjs seatSpot decides (bun test tests/hud
+    # holds its geometry: centred on the bottom edge, never a corner).
+    seat = SRC[SRC.index("function _seatFor(w, h) {"):]
+    seat = seat[: seat.index("\n    }\n")]
+    assert "return P.seatSpot({" in seat
+    assert "target: onTarget ? targetBox : null, field: onField, spot: spot," in seat
+    assert "fieldGap: fieldGap, inset: targetInset, reach: seatReach," in seat
+    assert "function _cardX(w) { return dragging ? dragX : _seatFor(w, card.height).x; }" in SRC
+    assert "function _cardY(h) { return dragging ? dragY : _seatFor(card.width, h).y; }" in SRC
     assert "readonly property int seatReach: 8" in SRC
+    assert "insideSeat" not in SRC
 
 
-def test_inside_a_maximised_window_it_sits_in_the_bottom_right_corner():
-    assert 'property string insideSeat: "right"' in SRC
-    x = SRC[SRC.index("function _cardX(w)"):]
-    x = x[: x.index("\n    }\n")]
-    assert 'insideSeat === "left"' in x and 'insideSeat === "right"' in x
+def test_a_composer_keeps_a_line_between_it_and_the_pill():
+    assert "readonly property int fieldGap: Math.round(22 * ts)" in SRC
+
+
+def test_a_dragged_pill_is_remembered_by_app():
+    assert '"/shuush/pill-spots.json"' in SRC
+    assert "root._keepSpot(root.dragX, root.dragY);" in SRC
+    assert "readonly property var spot: onTarget && targetClass && spotMap[targetClass] ? spotMap[targetClass] : null" in SRC
 
 
 def test_it_glides_on_the_hosts_spring_and_stops_for_reduced_motion():
@@ -82,10 +92,7 @@ def test_no_host_no_wait_for_one():
 
 def test_under_the_island_the_pill_sits_top_centre_on_its_screen():
     assert "root.underMap = w.under && typeof w.under === \"object\" ? w.under : ({});" in SRC
-    x = SRC[SRC.index("function _cardX(w) {"):]
-    assert x.split("\n")[1].strip() == "if (seatTop) return _onScreen((root.width - w) / 2, root.width - w);"
-    y = SRC[SRC.index("function _cardY(h) {"):]
-    assert y.split("\n")[1].strip() == "if (seatTop) return _onScreen(underY, root.height - h);"
+    assert "top: seatTop, underY: underY," in SRC
     assert "const v = underMap ? underMap[screenName] : undefined;" in SRC
     # The window seat never applies under the island, and the ticker stays one line there.
     assert "readonly property bool onTarget: !seatTop && targetFits" in SRC

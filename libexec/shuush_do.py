@@ -582,6 +582,21 @@ def next_agent(ad=None) -> bool:
     return desktop.kuwai(ad if ad is not None else adapter()).ipc("agents", "go")
 
 
+def publish_target(rt: Path, take_dir: Path) -> None:
+    """The command take's window as the take's target, the way a dictation's is
+    ($XDG_RUNTIME_DIR/voxtype/target_window, a link swapped into place): the
+    host seats the pill and draws the ring by it, for commands as for words."""
+    link = rt / f".window.link.{os.getpid()}"
+    with contextlib.suppress(OSError):
+        link.unlink()
+    try:
+        os.symlink(take_dir / "target_window", link)
+        os.replace(link, rt / "target_window")
+    except OSError:
+        with contextlib.suppress(OSError):
+            link.unlink()
+
+
 def panel_has_keys() -> bool:
     """A kuwai panel that takes the keyboard (the launcher, …) is open: keys would go to it."""
     return _read(Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "kuwai" / "keys") == "panel"
@@ -885,6 +900,7 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
             d.mkdir(parents=True)
             (d / "command").write_text("1")
             (d / "target_window").write_text(json.dumps(win))
+            publish_target(rt, d)
             (d / "ask_seen").write_text(seen_at(rt, stamp))
             (d / "command_private").write_text("1")
             _write(rt / "do_take", json.dumps({"stamp": stamp, "take": take, "at_ms": now_ms()}))

@@ -83,6 +83,8 @@ CAPS: dict[str, tuple[str, str]] = {
     "take_identity": ("mark:VOXTYPE_TAKE_ID", "postprocessor and terminal outcome identified by take"),
     "sensitive_field": ("mark:sensitive_field", "runtime marker for password and sensitive fields"),
     "take_recovery": ("mark:recovered.txt", "target-loss recovery file in the identified take directory"),
+    "take_window": ("key:output.take_window", "the take's text goes to the window it started in, after a focus change too"),
+    "take_live": ("mark:take_live.json", "take_live.json: where the running take's words are, numbered by its one writer"),
     "delivered_marker": ("mark:output_done", "output_done marker (the fork's; outcome.json is the stock one)"),
 }
 

@@ -419,7 +419,11 @@ emit() {
     exit 0
   fi
   if current_take; then "$SCRIPT_DIR/voxtype-outline.sh" off >/dev/null 2>&1 || true; fi
-  if [ -n "$text" ] && ! target_still_focused; then
+  # The fork takes the text to the take's window itself (`[output]
+  # take_window`: it marked the take): a focus change is no reason to keep it.
+  if [ -n "$text" ] && [ "$VIA" != private ] && [ -n "$TAKE" ] && [ -e "$CAPTURE/take_window" ]; then
+    :
+  elif [ -n "$text" ] && ! target_still_focused; then
     disposition=recovered
     message="Target changed · open Shuush Studio to copy this take"
     if [ "$VIA" = private ]; then

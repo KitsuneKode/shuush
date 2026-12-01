@@ -146,6 +146,36 @@ def test_queued_cleanup_uses_original_target(tmp_path, box, window, private):
         assert recovered.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_a_take_the_fork_takes_to_its_window_is_passed_on_after_a_focus_change(tmp_path, box, private):
+    """[output] take_window: the fork marked the take; focus moved during the
+    cleanup. The text goes to the daemon (which visits the take's window),
+    nothing is kept as recovered and nothing is copied. A private take is
+    still never passed on."""
+    rt = tmp_path / "rt/voxtype"
+    win = tmp_path / "home/window"
+    if private:
+        (rt / "sensitive_field").touch()
+    run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
+    take = (rt / "take_id").read_text()
+    d = rt / "takes" / take
+    (d / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (d / "privacy").write_text("known:atspi")
+    (d / "claimed").touch()
+    (d / "take_window").write_text("1")
+    (rt / "sensitive_field").unlink(missing_ok=True)
+    win.write_text(json.dumps({"address": "0xb", "pid": 2, "class": "slack"}))
+    result = run(dict(box, VOXTYPE_TAKE_ID=take), LIBEXEC / "voxtype-postprocess.sh", text="Example")
+    assert not (tmp_path / "home/copied").exists()
+    assert not (d / "recovered.txt").exists()
+    if private:
+        assert result.stdout == ""
+        assert (d / "disposition").read_text().strip() == "private_not_inserted"
+    else:
+        assert result.stdout.strip() == "Example"
+        assert not (d / "disposition").exists()
+
+
 def test_bring_back_and_studio_see_late_recovery(tmp_path, box, monkeypatch):
     studio = _load_module("studio_recovery", LIBEXEC / "voxtype-studio.py")
     rt = tmp_path / "rt/voxtype"

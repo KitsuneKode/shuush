@@ -234,16 +234,39 @@ Item {
     readonly property bool onTarget: !seatTop && targetFits
     // Just above the focused field, when the host seats it there.
     readonly property bool onField: onTarget && hostSeat === "field" && !!targetBox.field
-    readonly property int fieldGap: Math.round(6 * ts)
+    // A line of the field's own text between it and the pill: the composer's
+    // last row and caret stay clear, and a field growing a line has room.
+    readonly property int fieldGap: Math.round(22 * ts)
     readonly property int targetInset: Math.round(8 * ts)
     // How far the pill may reach into the window from the line under it: a
     // pill at 2x text centred on the line covered a composer's last row.
     readonly property int seatReach: 8
-    // Where it sits inside a window with no room under it (maximised,
-    // fullscreen): "centre" of the bottom edge, or its "left" or "right"
-    // corner. A chat app's composer and a terminal's prompt both start at
-    // the bottom left or centre, so the right corner covers the least.
-    property string insideSeat: "right"
+    // Where you dragged the pill, by app (window class): its centre as a
+    // fraction of the window, kept in $XDG_STATE_HOME/shuush/pill-spots.json.
+    property var spotMap: ({})
+    property string targetClass: ""
+    readonly property var spot: onTarget && targetClass && spotMap[targetClass] ? spotMap[targetClass] : null
+    FileView {
+        id: spotsFile
+        path: root._stateDir.length > 0 ? root._stateDir + "/shuush/pill-spots.json" : ""
+        printErrors: false
+        onLoaded: root.spotMap = P.spots(text(), 64)
+    }
+    readonly property string _stateDir: {
+        const v = Quickshell.env("XDG_STATE_HOME");
+        if (v && String(v).length > 0) return String(v);
+        const h = Quickshell.env("HOME");
+        return h ? String(h) + "/.local/state" : "";
+    }
+    function _keepSpot(x, y) {
+        const at = P.spotOf({ x: x, y: y, w: card.width, h: card.height }, targetBox);
+        if (!targetClass) return;
+        const next = Object.assign({}, spotMap);
+        if (at) next[targetClass] = at; else delete next[targetClass];
+        spotMap = next;
+        Quickshell.execDetached(["mkdir", "-p", "--", root._stateDir + "/shuush"]);
+        spotsFile.setText(JSON.stringify(next) + "\n");
+    }
 
     // ------------------------------------------------------------------
     // Glide
@@ -609,7 +632,17 @@ Item {
     // get the marker and show words as before. The file can't be watched
     // before it exists, so every live_text update re-reads it, and the wait
     // ends with one more read: the words show only if it is still absent.
-    property bool liveInField: false
+    property bool liveMarker: false
+    property var liveRec: null
+    readonly property bool liveInField: P.wordsInField(liveRec, takeId, liveMarker)
+    FileView {
+        id: liveRecFile
+        path: root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/take_live.json" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root.liveRec = P.liveRecord(root.liveRec, text())
+    }
     property bool wordsOk: false
     property bool _askedField: false
     readonly property int wordsWaitMs: 400
@@ -619,9 +652,9 @@ Item {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoaded: { root._askedField = false; root.liveInField = true; }
+        onLoaded: { root._askedField = false; root.liveMarker = true; }
         onLoadFailed: {
-            root.liveInField = false;
+            root.liveMarker = false;
             if (root._askedField) { root._askedField = false; root.wordsOk = root.active; }
         }
     }
@@ -651,7 +684,7 @@ Item {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoadFailed: { root.destClass = ""; root.targetAddress = ""; }
+        onLoadFailed: { root.destClass = ""; root.targetAddress = ""; root.targetClass = ""; }
         onLoaded: {
             let cls = "";
             let w = {};
@@ -659,6 +692,7 @@ Item {
             cls = w.class || "";
             root.targetAddress = String(w.address || "");
             cls = String(cls).trim();
+            root.targetClass = cls;
             const name = root._appName(cls);
             root.destClass = name.length > 24 ? name.substring(0, 23) + "…" : name;
         }
@@ -1303,12 +1337,23 @@ Item {
         width: Math.ceil(buttonRow.childrenRect.width)
         height: Math.ceil(buttonRow.childrenRect.height)
     }
-    onWantsPointerChanged: _syncPointer()
+    // While a take sits on its window the card itself takes the pointer, so
+    // it can be dragged; nowhere else is clickable.
+    readonly property bool dragReady: onTarget && active && card.opacity > 0.5 && visible
+    Region {
+        id: cardHit
+        x: Math.round(card.x); y: Math.round(card.y)
+        width: Math.ceil(card.width); height: Math.ceil(card.height)
+    }
+    readonly property var pointerRegion: wantsPointer ? buttonsHit : dragReady || dragging ? cardHit : null
+    onPointerRegionChanged: _syncPointer()
     function _syncPointer() {
         const w = root.QsWindow.window;
         if (!w || !("mask" in w)) return;
-        if (wantsPointer && _maskWas === null) { _maskWas = w.mask; w.mask = buttonsHit; }
-        else if (!wantsPointer && _maskWas !== null) { w.mask = _maskWas; _maskWas = null; }
+        const want = pointerRegion;
+        if (want && _maskWas === null) { _maskWas = w.mask; w.mask = want; }
+        else if (want) w.mask = want;
+        else if (_maskWas !== null) { w.mask = _maskWas; _maskWas = null; }
     }
     Component.onDestruction: {
         const w = root.QsWindow.window;
@@ -1567,43 +1612,24 @@ Item {
 
     function _offset(key) { return Number(_cfg(key, 0)) || 0; }
     function _onScreen(v, room) { return Math.max(0, Math.min(room, v)); }
-    function _seated(h) {
-        const t = targetBox, seam = Number(t.seam);
-        return seam > 0 && seam - seatReach + h <= root.height;
+    // Every seat comes from pill.mjs's seatSpot, for dictation and commands
+    // alike; the screen spot for a pill no host seats.
+    function _seatFor(w, h) {
+        const fx = pos.indexOf("left") >= 0 ? _margin() : pos.indexOf("right") >= 0 ? root.width - w - _margin() : (root.width - w) / 2;
+        const fy = atTop ? _margin() : root.height - h - _margin();
+        return P.seatSpot({
+            card: { w: w, h: h }, screen: { w: root.width, h: root.height },
+            top: seatTop, underY: underY,
+            target: onTarget ? targetBox : null, field: onField, spot: spot,
+            fieldGap: fieldGap, inset: targetInset, reach: seatReach,
+            fallback: { x: fx + _offset("offset_x"), y: fy + _offset("offset_y") }
+        });
     }
-    function _cardX(w) {
-        if (seatTop) return _onScreen((root.width - w) / 2, root.width - w);
-        const above = onField ? P.aboveField(targetBox, w, card.height, fieldGap, targetInset) : null;
-        if (above) return _onScreen(above.x, root.width - w);
-        if (onTarget) {
-            const t = targetBox, inside = !_seated(card.height);
-            const x = inside && insideSeat === "left" ? Math.max(0, t.x) + targetInset
-                    : inside && insideSeat === "right" ? Math.min(root.width, t.x + t.w) - targetInset - w
-                    : t.x + (t.w - w) / 2;
-            return _onScreen(x, root.width - w);
-        }
-        const x = pos.indexOf("left") >= 0 ? _margin()
-                : pos.indexOf("right") >= 0 ? root.width - w - _margin()
-                : (root.width - w) / 2;
-        return _onScreen(x + _offset("offset_x"), root.width - w);
-    }
-    // On the target: seated on the host's line under the window, reaching
-    // at most seatReach into it, so it covers the window's last few pixels
-    // only. With no room outside the window (maximised, fullscreen): just
-    // inside its bottom edge, at insideSeat.
-    function _cardY(h) {
-        if (seatTop) return _onScreen(underY, root.height - h);
-        const above = onField ? P.aboveField(targetBox, card.width, h, fieldGap, targetInset) : null;
-        if (above) return _onScreen(above.y, root.height - h);
-        if (onTarget) {
-            const t = targetBox, bottom = t.y + t.h;
-            const y = _seated(h) ? Math.max(Number(t.seam) - h / 2, bottom - seatReach)
-                                 : Math.min(root.height, bottom) - targetInset - h;
-            return _onScreen(y, root.height - h);
-        }
-        const y = atTop ? _margin() : root.height - h - _margin();
-        return _onScreen(y + _offset("offset_y"), root.height - h);
-    }
+    function _cardX(w) { return dragging ? dragX : _seatFor(w, card.height).x; }
+    function _cardY(h) { return dragging ? dragY : _seatFor(card.width, h).y; }
+    property bool dragging: false
+    property real dragX: 0
+    property real dragY: 0
 
     // ------------------------------------------------------------------
     // Card
@@ -1641,6 +1667,31 @@ Item {
     Rectangle {
         id: card
 
+        // Drag the pill mid-take: it stays where you drop it, and every
+        // later take in the same app sits there (dropped off the window:
+        // the app's own seat again).
+        DragHandler {
+            id: dragger
+            target: null
+            enabled: root.dragReady
+            property real fromX: 0
+            property real fromY: 0
+            onActiveChanged: {
+                if (active) {
+                    fromX = card.x - root.slideX;
+                    fromY = card.y - card.dropOffset - root.slideY;
+                    root.dragX = fromX; root.dragY = fromY;
+                    root.dragging = true;
+                } else {
+                    root._keepSpot(root.dragX, root.dragY);
+                    root.dragging = false;
+                }
+            }
+            onTranslationChanged: if (active) {
+                root.dragX = Math.max(0, Math.min(root.width - card.width, fromX + translation.x));
+                root.dragY = Math.max(0, Math.min(root.height - card.height, fromY + translation.y));
+            }
+        }
         readonly property real meterW: meter.width
         // Fixed slot for the clock, sized from the widest possible string.
         // Using clock.implicitWidth made the pill 1px wider/narrower as the

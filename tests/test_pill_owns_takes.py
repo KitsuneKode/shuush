@@ -74,7 +74,9 @@ def test_buttons_take_the_pointer_only_while_they_show():
     assert "readonly property bool wantsPointer: bodyOn && buttons.length > 0" in HUD
     sync = HUD[HUD.index("function _syncPointer()"):]
     sync = sync[: sync.index("\n    }\n")]
-    assert "w.mask = buttonsHit" in sync and "w.mask = _maskWas" in sync
+    assert "w.mask = want" in sync and "w.mask = _maskWas" in sync
+    # Buttons first; while a take sits on its window the card takes the pointer to be dragged.
+    assert "readonly property var pointerRegion: wantsPointer ? buttonsHit : dragReady || dragging ? cardHit : null" in HUD
 
 
 def test_hidden_cards_are_redacted_and_text_is_plain():

@@ -1,5 +1,6 @@
 """The Do key keeps no heard words over a field it does not know (audit 2026-11-29, B3)."""
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -61,3 +62,31 @@ def test_a_hold_over_an_unknown_field_logs_no_heard_words(tmp_path, monkeypatch)
     assert not (tmp_path / "state/shuush/do-misses.jsonl").exists()
     assert "hunter" not in (rt / "do.json").read_text()
     assert rel is not None
+
+
+def test_a_command_take_names_its_window_as_the_takes_target(tmp_path, monkeypatch):
+    """The host seats the pill and draws the ring from target_window: a
+    command take must publish its own window there, not leave the last
+    dictation's (commands use the same seats as dictation)."""
+    import shuush_do as do
+    rt = tmp_path / "rt/voxtype"
+    rt.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setattr(do, "cap", lambda *n: True)
+    monkeypatch.setattr(do, "muted", lambda: False)
+    old = rt / "takes/1"
+    old.mkdir(parents=True)
+    (old / "target_window").write_text(json.dumps({"address": "0xold", "class": "kitty"}))
+    os.symlink(old / "target_window", rt / "target_window")
+    (rt / "state").write_text("idle")
+    stamp = str(do.now_ms())
+    (rt / "do_down").write_text(stamp)
+    (rt / "do_target.json").write_text(json.dumps({"stamp": stamp, "window": {"address": "0xa", "class": "com.t3tools.T3Code", "pid": 1}}))
+    started = []
+    do.arm(stamp, rt, sleep=lambda s: None, start=lambda d: started.append(d) or True,
+           snap=lambda d: [], ask_field=lambda d, w: None)
+    [d] = started
+    assert (rt / "target_window").is_symlink()
+    assert json.loads((rt / "target_window").read_text())["address"] == "0xa"
+    assert os.path.realpath(rt / "target_window") == str(d / "target_window")
