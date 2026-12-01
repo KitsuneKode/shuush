@@ -162,3 +162,22 @@ emoji	bind:Emoji
 software update	ipc:island open updates
 run the drop down terminal	bind:Drop-down terminal
 copy the text in a region	bind:Copy the text in a region (OCR)
+monitor two workspace two	op:workspace_monitor:DP-3:2
+workspace two monitor two	op:workspace_monitor:DP-3:2
+workspace three on monitor one	op:workspace_monitor:eDP-1:3
+second monitor workspace three	op:workspace_monitor:DP-3:3
+go to monitor one workspace four	op:workspace_monitor:eDP-1:4
+workspace two on the laptop screen	op:workspace_monitor:eDP-1:2
+show me monitor two	op:focus_monitor:DP-3
+take me to the laptop screen	op:focus_monitor:eDP-1
+workspace five on the second screen	op:workspace_monitor:DP-3:5
+laptop screen	op:focus_monitor:eDP-1
+main screen	op:focus_monitor:DP-3
+the other monitor	op:focus_monitor:eDP-1
+switch to the first monitor	op:focus_monitor:eDP-1
+focus monitor number two	op:focus_monitor:DP-3
+the acer screen	op:focus_monitor:DP-3
+move this to workspace four on the laptop screen	op:move_workspace_monitor:eDP-1:4
+send this to monitor one workspace five	op:move_workspace_monitor:eDP-1:5
+move this to workspace three on monitor two	bind:Move window to workspace 3
+move it over to the other monitor	op:move_monitor:eDP-1

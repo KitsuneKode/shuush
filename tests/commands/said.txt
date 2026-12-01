@@ -161,3 +161,22 @@ emoji
 software update
 run the drop down terminal
 copy the text in a region
+monitor two workspace two
+workspace two monitor two
+workspace three on monitor one
+second monitor workspace three
+go to monitor one workspace four
+workspace two on the laptop screen
+show me monitor two
+take me to the laptop screen
+workspace five on the second screen
+laptop screen
+main screen
+the other monitor
+switch to the first monitor
+focus monitor number two
+the acer screen
+move this to workspace four on the laptop screen
+send this to monitor one workspace five
+move this to workspace three on monitor two
+move it over to the other monitor

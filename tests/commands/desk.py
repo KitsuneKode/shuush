@@ -17,8 +17,10 @@ WINDOWS = [
     {"address": "0xc3", "class": "kitty", "title": "~/Projects", "pid": 13, "workspace": "2", "x": 0, "y": 0},
     {"address": "0xd5", "class": "obsidian", "title": "Notes - Obsidian", "pid": 15, "workspace": "3", "x": 0, "y": 0},
 ]
-MONITORS = [{"name": "eDP-1", "x": 0, "focused": False, "workspace": 6},
-            {"name": "DP-3", "x": 1920, "focused": True, "workspace": 1}]
+MONITORS = [{"name": "eDP-1", "x": 0, "y": 360, "focused": False, "workspace": 6,
+             "make": "California Institute of Technology", "model": "0x1509"},
+            {"name": "DP-3", "x": 1920, "y": 0, "focused": True, "workspace": 1, "make": "Acer Technologies",
+             "model": "XV272U X1"}]
 APPS = [
     {"id": "firefox.desktop", "name": "Firefox", "generic": "Web Browser", "keywords": ["internet", "web"]},
     {"id": "spotify.desktop", "name": "Spotify", "generic": "Music Player", "keywords": ["music"]},
@@ -33,6 +35,10 @@ APPS = [
     {"id": "org.pulseaudio.pavucontrol.desktop", "name": "Volume Control", "generic": "", "keywords": ["sound"]},
     {"id": "code.desktop", "name": "Visual Studio Code", "generic": "Text Editor", "keywords": ["vscode"]},
     {"id": "steam.desktop", "name": "Steam", "generic": "", "keywords": ["games"]},
+    {"id": "cursor.desktop", "name": "Cursor", "generic": "Text Editor", "keywords": ["vscode", "editor"]},
+    {"id": "com.mitchellh.ghostty.desktop", "name": "Ghostty", "generic": "Terminal Emulator", "keywords": ["shell"],
+     "categories": "System;TerminalEmulator;"},
+    {"id": "cider.desktop", "name": "Cider", "generic": "Apple Music client", "keywords": ["music"]},
 ]
 
 
@@ -126,6 +132,8 @@ class Desk:
 
     def op(self, op, plan):
         extra = plan.get("name") or plan.get("n") or plan.get("dir") or plan.get("step") or ""
+        if plan.get("name") and plan.get("n"):
+            extra = f"{plan['name']}:{plan['n']}"
         self.done.append(f"op:{op}" + (f":{extra}" if extra != "" else ""))
         return True
 

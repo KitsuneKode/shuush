@@ -615,3 +615,90 @@ def test_workspace_goes_through_kuwai_and_falls_back_when_it_has_no_desktops(mon
     calls.clear()
     assert h.workspace(3) and calls == ["kuwai.desktop(3)", "hl.dsp.focus({ workspace = 3 })"]
     assert not h.workspace(11)
+
+
+SCREENS = [
+    {"name": "DP-3", "x": 1920, "y": 0, "focused": True, "make": "Acer Technologies", "model": "XV272U X1", "area": 9},
+    {"name": "eDP-1", "x": 0, "y": 360, "focused": False, "make": "California Institute of Technology", "area": 4},
+]
+
+
+@pytest.mark.parametrize("said,want", [
+    ("monitor 2 workspace 2", (2, 2)), ("workspace 2 monitor 2", (2, 2)), ("monitor two workspace two", (2, 2)),
+    ("second monitor workspace three", (3, 2)), ("workspace 3 on the laptop screen", (3, "laptop")),
+    ("the second monitor's workspace 3", (3, 2)), ("workspace three of the second screen", (3, 2)),
+    ("go to monitor one workspace 2", (2, 1)), ("workspace 4 on the acer monitor", (4, "named:acer")),
+    ("pointer one workspace two", (2, 1)),
+])
+def test_a_screen_and_its_workspace_are_heard_in_either_order(said, want):
+    p = dd.words.parse(g.normalise(said))
+    assert p == {"verb": "workspace_monitor", "n": want[0], "to": want[1]}
+
+
+@pytest.mark.parametrize("said,want", [
+    ("laptop screen", "laptop"), ("the laptop", "laptop"), ("main screen", "main"), ("the other monitor", "other"),
+    ("next monitor", "next"), ("the acer screen", "named:acer"), ("pointer one", 1), ("monitor number two", 2),
+    ("show me monitor two", 2), ("take me to the laptop screen", "laptop"),
+])
+def test_a_screen_is_heard_by_number_side_kind_or_maker(said, want):
+    assert dd.words.parse(g.normalise(said)) == {"verb": "monitor", "to": want}
+
+
+@pytest.mark.parametrize("said", ["monday workspace one", "monitor workspace two", "this screen", "the monitor is new",
+                                  "my laptop screen is cracked", "pointer", "the other one"])
+def test_a_screen_without_its_number_or_name_is_not_guessed(said):
+    p = dd.words.parse(g.normalise(said))
+    assert p is None or p["verb"] not in ("monitor", "workspace_monitor", "move_workspace", "move_monitor")
+
+
+def test_move_to_a_screens_workspace_keeps_send_and_move_apart():
+    assert dd.words.parse("move this to workspace 4 on the laptop screen") == {
+        "verb": "move_workspace", "n": 4, "stay": False, "to": "laptop"}
+    assert dd.words.parse("send this to monitor one workspace five") == {
+        "verb": "move_workspace", "n": 5, "stay": True, "to": 1}
+
+
+def test_screens_are_numbered_left_to_right_as_the_island_shows_them():
+    assert dd.screen_for(1, SCREENS)["name"] == "eDP-1" and dd.screen_for(2, SCREENS)["name"] == "DP-3"
+    assert dd.screen_for(3, SCREENS) is None
+    assert dd.screen_for("left", SCREENS)["name"] == "eDP-1" and dd.screen_for("right", SCREENS)["name"] == "DP-3"
+    assert dd.screen_for("other", SCREENS)["name"] == "eDP-1" and dd.screen_for("laptop", SCREENS)["name"] == "eDP-1"
+    assert dd.screen_for("main", SCREENS)["name"] == "DP-3" and dd.screen_for("named:acer", SCREENS)["name"] == "DP-3"
+    assert dd.screen_for("named:dell", SCREENS) is None and dd.screen_for("left", SCREENS[:1]) is None
+    stacked = [dict(SCREENS[0], x=0, y=1440), dict(SCREENS[1], x=0, y=0)]
+    assert dd.screen_for(1, stacked)["name"] == "eDP-1"
+    assert [dd.screen_label(m) for m in SCREENS] == ["Acer", "Laptop"]
+
+
+def test_a_window_goes_to_another_screens_workspace_by_kuwai(world):
+    rt, ad = world
+    r = do.route("move this to workspace 4 on the laptop screen", ad.active(), rt, ad)
+    assert r["result"] == "did" and ad.done == ["op:move_workspace_monitor:eDP-1:4"]
+    assert r["say"] == "Moved to workspace 4 · Laptop"
+    ad.done.clear()
+    assert do.route("move this to workspace 4 on monitor two", ad.active(), rt, ad)["result"] == "did"
+    assert ad.kuwai.done == ["bind:Move window to workspace 4"] and not ad.done
+    assert do.route("workspace 3 on monitor 7", ad.active(), rt, ad)["say"] == "Which screen?"
+
+
+def test_moving_a_window_to_a_screens_workspace_is_one_checked_lua_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(do, "_run", lambda argv: (calls.append(argv) or (0, "true")))
+    h = do.Hyprland()
+    assert h.op("move_workspace_monitor", {"name": "eDP-1", "n": 4, "address": "0xabc", "follow": True})
+    [argv] = calls
+    assert argv[:2] == ["hyprctl", "repl"] and 'm.name == "eDP-1"' in argv[2]
+    assert "kuwai.workspaces.base(m) + 4" in argv[2] and 'window = "address:0xabc"' in argv[2]
+    assert "if true then kuwai.go_ws(m.name, id) end" in argv[2]
+    assert not h.op("move_workspace_monitor", {"name": 'x")', "n": 4, "address": "0xabc"})
+    assert not h.op("move_workspace_monitor", {"name": "eDP-1", "n": 0, "address": "0xabc"})
+    assert not h.op("move_workspace_monitor", {"name": "eDP-1", "n": 4, "address": "nope"})
+    assert len(calls) == 1
+
+
+def test_the_vocabulary_names_the_screens_by_their_makers(world):
+    rt, ad = world
+    ctx = dd.vocabulary_context(ad)
+    assert ctx["screens"] == ["Laptop", "Acer"]
+    terms = dd.terms(ctx)
+    assert "Acer screen" in terms and "monitor two" in terms and "laptop screen" in terms

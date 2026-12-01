@@ -8,9 +8,13 @@ feed the near-miss matcher; `TERMS` bias recognition; `GROUPS` is the "what can 
 say" list. Nothing here touches the desktop.
 
 Verbs (a slot in <>):
-  monitor <to>              focus a screen: next, previous, left, right, other, or 1..9 (left to right)
+  monitor <to>              focus a screen: next, previous, left(most), right(most), other, laptop, main,
+                            external, big, 1..9 (left to right, as the island shows them), or
+                            "named:<word>" (its maker or model: "the Acer screen")
+  workspace_monitor <n> <to> that screen's own workspace n (kuwai numbers each screen's 1..10)
   move_monitor <to>         the target window to that screen
-  move_workspace <n> <stay> the target window to workspace n (stay: focus stays here)
+  move_workspace <n> <stay> [<to>]  the target window to workspace n (stay: focus stays here), on
+                            that screen when <to> is said
   workspace_step <step>     next (+1) / previous (-1) workspace
   workspace_empty           the first empty workspace on this screen
   workspace_back            the workspace visited before
@@ -237,16 +241,37 @@ CLOSE_APP = ("close all", "close the", "close", "quit the", "quit", "exit")
 NOT_APP = ("this", "it", "that", "window", "this window", "the window", "that window", "app", "this app", "tab",
            "the tab", "this tab", "everything", "all")
 DIRS = {"left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down"}
-SCREEN_TO = {"next": "next", "previous": "previous", "prior": "previous", "other": "other", "another": "other", "left": "left",
-             "right": "right", "laptop": "laptop", "built in": "laptop", "internal": "laptop", "main": "main",
-             "external": "external", "primary": "main", "big": "big", "largest": "big", "biggest": "big"}
+SCREEN_TO = {"next": "next", "previous": "previous", "prior": "previous", "other": "other", "another": "other",
+             "left": "left", "right": "right", "left hand": "left", "right hand": "right", "leftmost": "left",
+             "rightmost": "right", "laptop": "laptop", "laptop's": "laptop", "built in": "laptop",
+             "internal": "laptop", "main": "main", "external": "external", "primary": "main", "big": "big",
+             "large": "big", "larger": "big", "bigger": "big", "largest": "big", "biggest": "big"}
+# What the recogniser writes for "monitor" before a number ("Monday workspace", "Pointer one").
+SCREEN_SLIPS = ("monday", "pointer", "monitored", "moniter", "monitor's", "manitor", "minitor", "mentor",
+                "monet", "monitors")
+NUMBER_WORD = (r"(?:[0-9]{1,2}|one|won|two|to|too|three|tree|free|four|for|five|six|seven|eight|ate|nine|ten|"
+               r"first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)")
+# Words that are never a screen's maker name ("the next screen", "this screen", "a screen").
+NOT_NAMED = {"this", "that", "the", "a", "my", "your", "whole", "full", "lock", "home", "new", "same", "each",
+             "every", "all", "both", "one", "current", "active", "focused", "split", "touch", "screen", "monitor",
+             "display", "workspace", "window", "blank", "off", "on", "share", "sharing", "secondary", "second",
+             "it", "to", "of", "in", "at", "and"}
+
+
+def screen_words(t: str) -> str:
+    """'pointer one' -> 'monitor one': a slip for "monitor" only right before a number."""
+    return re.sub(r"\b(?:%s)(?= (?:number )?%s\b)" % ("|".join(SCREEN_SLIPS), NUMBER_WORD), "monitor", t)
 
 
 def _screen_target(words: str):
-    """'the left screen' -> 'left'; 'monitor two' -> 2; 'the second screen' -> 2; None."""
-    w = re.sub(r"^(?:the|my) ", "", words.strip())
-    m = re.fullmatch(r"(?P<a>[a-z ]+?) %s" % SCREEN, w)
-    if m and m.group("a") in SCREEN_TO:
+    """'the left screen' -> 'left'; 'monitor two' -> 2; 'the second screen' -> 2; 'the laptop' ->
+    'laptop'; 'the acer monitor' -> 'named:acer'; None."""
+    w = re.sub(r"^(?:on |to |onto )?(?:the |my |a )?", "", words.strip())
+    w = re.sub(r"^(?P<a>[a-z]+)'s (?=%s)" % SCREEN, r"\g<a> ", w)
+    if w in ("laptop", "laptop screen", "laptop display", "laptop monitor", "built in screen", "built in display"):
+        return "laptop"
+    m = re.fullmatch(r"(?P<a>[a-z' ]+?) (?:one|%s)" % SCREEN, w)
+    if m and m.group("a") in SCREEN_TO and (w.endswith(("monitor", "screen", "display")) or m.group("a") == "other"):
         return SCREEN_TO[m.group("a")]
     m = re.fullmatch(r"%s (?:number )?%s" % (SCREEN, N), w)
     if m:
@@ -254,17 +279,47 @@ def _screen_target(words: str):
     m = re.fullmatch(r"(?P<o>[a-z0-9]+) %s" % SCREEN, w)
     if m and m.group("o") in ORDINALS:
         return _num(m.group("o"), 1, 9)
+    m = re.fullmatch(r"(?P<a>[a-z][a-z0-9]{1,15}) %s" % SCREEN, w)
+    if m and m.group("a") not in NOT_NAMED and m.group("a") not in SCREEN_TO and not _num(m.group("a"), 0, 99):
+        return "named:" + m.group("a")
     return None
 
 
 def _workspace_target(words: str):
-    w = re.sub(r"^(?:the|my) ", "", words.strip())
+    w = re.sub(r"^(?:on |to |onto )?(?:the |my )?", "", words.strip())
     m = re.fullmatch(r"(?:workspace|desktop|space) (?:number )?%s" % N, w)
     if m:
         return _num(m.group("n"), 1, 10)
     m = re.fullmatch(r"(?P<o>[a-z0-9]+) (?:workspace|desktop)", w)
     if m and m.group("o") in ORDINALS:
         return _num(m.group("o"), 1, 10)
+    return None
+
+
+JOIN = ("on", "of", "in", "at", "and", "then", "for")
+
+
+def _screen_and_workspace(words: str):
+    """(n, screen) for a workspace and a screen said in either order, joined or not:
+    "monitor 2 workspace 3", "workspace 3 on the laptop screen", "second monitor's workspace 3"."""
+    toks = words.split()
+    if not 3 <= len(toks) <= 9:
+        return None
+    for i in range(1, len(toks)):
+        left, right = toks[:i], toks[i:]
+        while right and right[0] in JOIN:
+            right = right[1:]
+        while left and left[-1] in JOIN:
+            left = left[:-1]
+        if not left or not right:
+            continue
+        a, b = " ".join(left), " ".join(right)
+        n, screen = _workspace_target(a), _screen_target(b)
+        if n and screen is not None:
+            return n, screen
+        n, screen = _workspace_target(b), _screen_target(re.sub(r"'s$", "", a))
+        if n and screen is not None:
+            return n, screen
     return None
 
 
@@ -287,12 +342,23 @@ def _strip_the(s: str) -> str:
     return s
 
 
+GO_SCREEN = r"(?:go to|switch to|jump to|take me to|show me|show|focus(?: on)?|open|go)"
+MOVE = r"(?:move|send|put|throw|take)(?! me)"
+THIS_WIN = r"(?: this| it| this window| the window| window| that| that window)?"
+
+
 def parse(t: str) -> dict | None:
-    m = re.fullmatch(r"(?:(?:go to|switch to|show|focus) )?(.+?) on (.+)", t)
+    t = screen_words(t)
+    m = re.fullmatch(r"(?:%s )?(?P<s>.+)" % GO_SCREEN, t)
+    if m and not re.match(MOVE + " ", t):
+        both = _screen_and_workspace(m.group("s"))
+        if both:
+            return {"verb": "workspace_monitor", "n": both[0], "to": both[1]}
+    m = re.fullmatch(r"%s%s (?:to|onto|on|over to) (?P<s>.+)" % (MOVE, THIS_WIN), t)
     if m:
-        n, screen = _workspace_target(m[1]), _screen_target(m[2])
-        if n and screen is not None:
-            return {"verb": "workspace_monitor", "n": n, "to": screen}
+        both = _screen_and_workspace(m.group("s"))
+        if both:
+            return {"verb": "move_workspace", "n": both[0], "stay": t.startswith(("send", "throw")), "to": both[1]}
     cider = t.endswith(" on cider")
     music = t.removesuffix(" on cider")
     if cider and music.startswith("place on "):
@@ -327,18 +393,18 @@ def parse(t: str) -> dict | None:
         if m and _num(m.group("n"), 1, 10):
             return {"verb": "volume", "op": m.group("op"), "times": _num(m.group("n"), 1, 10)}
 
-    m = re.fullmatch(r"(?:focus|go to|switch to|jump to|move to)?(?: the)? ?(?P<to>next|previous|prior|other) %s" % SCREEN, t)
-    if m:
+    m = re.fullmatch(r"(?:focus|go to|switch to|jump to|move to)?(?: the)? ?(?P<to>next|previous|prior|other) (?:%s|one)" % SCREEN, t)
+    if m and (m.group("to") != "other" or not t.endswith(" one") or t.startswith(("focus", "go", "switch", "jump"))):
         return {"verb": "monitor", "to": SCREEN_TO[m.group("to")]}
-    m = re.fullmatch(r"(?:(?:focus|go to|switch to|jump to)(?: on)? )?(?P<s>.+)", t)
-    if m and re.search(SCREEN, m.group("s")) and not t.startswith(("move ", "send ", "put ", "throw ")):
+    m = re.fullmatch(r"(?:%s )?(?P<s>.+)" % GO_SCREEN, t)
+    if m and re.search(SCREEN + "|laptop", m.group("s")) and not re.match(MOVE + " ", t):
         to = _screen_target(m.group("s"))
         if to is not None:
             return {"verb": "monitor", "to": to}
-    m = re.fullmatch(r"(?:move|send|put|throw|take)(?: this| it| this window| the window| window)? (?:to|onto|on) (?P<s>.+)", t)
+    m = re.fullmatch(r"%s%s (?:to|onto|on|over to) (?P<s>.+)" % (MOVE, THIS_WIN), t)
     if m:
         s = m.group("s")
-        if re.search(SCREEN, s):
+        if re.search(SCREEN + "|laptop", s):
             to = _screen_target(s)
             if to is not None:
                 return {"verb": "move_monitor", "to": to}
@@ -434,21 +500,23 @@ WORDS = (
 )
 
 TERMS = (
-    "monitor", "fullscreen", "maximise", "float this", "tile this", "pin this", "centre this", "minimise",
+    "monitor", "monitor one", "monitor two", "laptop screen", "other monitor", "fullscreen", "maximise", "float this", "tile this", "pin this", "centre this", "minimise",
     "scratchpad", "launcher", "notifications", "clipboard", "screenshot", "Wi-Fi", "Bluetooth", "brightness",
     "volume", "mute", "microphone", "settings", "terminal", "track", "agents", "usage", "calendar",
 )
 
 GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     ("Screens", [
-        ("next monitor · previous monitor", "Focus the next or previous screen"),
-        ("focus the left screen · monitor 2", "Focus a screen by side, or by number from the left"),
+        ("next monitor · the other monitor · previous monitor", "Focus the next or previous screen"),
+        ("monitor 2 · second screen · laptop screen · main screen · Acer screen",
+         "Focus a screen: by number from the left (as the island shows them), the laptop, the external one, or its maker"),
         ("move this to monitor 2 · to the other screen", "Move the window to another screen"),
     ]),
     ("Workspaces", [
-        ("workspace 4", "Go to a workspace"),
-        ("workspace 3 on the left screen", "Go to that screen’s third workspace"),
+        ("workspace 4", "This screen’s workspace 4 (each screen has its own 1 to 10)"),
+        ("monitor 2 workspace 3 · workspace 3 on the laptop screen", "That screen’s workspace 3, in either order"),
         ("move this to workspace 4", "Move the window there, and follow it"),
+        ("move this to workspace 4 on the laptop screen", "Move the window to that screen’s workspace 4"),
         ("send this to workspace 4", "Move the window there, and stay here"),
         ("next workspace · previous workspace", "The workspace beside this one"),
         ("empty workspace", "The first empty workspace on this screen"),

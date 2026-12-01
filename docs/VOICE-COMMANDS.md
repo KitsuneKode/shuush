@@ -16,8 +16,8 @@ Settings → Dictation → Voice commands. `shuush do list` prints it.
 |---|---|
 | Writing | send · new line · new paragraph · scratch that · undo · redo · copy that · paste · cut that · select all · delete last word · delete three words · delete the last sentence · delete line · press escape · press control c · press up three times · scroll down / up / to the top |
 | Going places | go to Zen · switch to T3 Code · next window · previous window · next agent · go back |
-| Screens | next monitor · previous monitor · focus the left screen · focus the big screen · monitor 2 · move this to monitor 2 · move this to the other screen · move this to the big screen |
-| Workspaces | workspace 4 · workspace 3 on the left screen · show desktop 2 on monitor 2 (with kuwai's own workspaces per screen) · move this to workspace 4 (you follow) · send this to workspace 4 (you stay) · next / previous workspace · empty workspace · last workspace |
+| Screens | next monitor · the other monitor · previous monitor · monitor 2 · the second screen · laptop screen · main screen · the Acer screen · focus the left screen · the big screen · move this to monitor 2 · move this to the other screen · move this to the big screen |
+| Workspaces | workspace 4 (this screen's) · monitor 2 workspace 3 · workspace 3 monitor 2 · workspace 3 on the laptop screen · second monitor workspace three · move this to workspace 4 (you follow) · send this to workspace 4 (you stay) · move this to workspace 4 on the laptop screen · send this to monitor 1 workspace 5 · next / previous workspace · empty workspace · last workspace |
 | Windows | fullscreen · maximise · float this · tile this · pin this · unpin this · centre this · bigger · smaller · wider · narrower · taller · shorter · focus left / right / up / down · swap left / right · minimise this · restore · scratchpad · move this to the scratchpad · close this window (asks) |
 | Apps | open Firefox · launch Spotify · start Discord (goes to its window when it is open; with kuwai, its launcher opens it, so an app hidden in the tray comes back) · new terminal · new Zen window · close Spotify (asks) |
 | Shell (kuwai) | open the launcher · search for *words* · notifications · clipboard · open settings · keyboard settings · open Wi-Fi · open Bluetooth · open sound · open displays · open agents / usage / system / cleanup / meetings / media / calendar / themes / shortcuts · close the panel · screenshot · screenshot this window · screenshot the screen · screenshot everything · lock the screen |
@@ -30,6 +30,22 @@ Settings → Dictation → Voice commands. `shuush do list` prints it.
 
 Numbers can be said as words or digits ("workspace four", "workspace 4",
 "the fourth workspace"). "Please", "um" and "now" around a command are ignored.
+
+### Screens and their workspaces
+
+Screens are numbered the way the island shows them: from the left (then from
+the top), so with the laptop on the left and a monitor on its right, "monitor
+1" is the laptop and "monitor 2" the monitor. "Left" and "right" are the
+leftmost and rightmost screens. "Laptop" is the built-in panel, "main" and
+"external" the first other screen, "big" the largest, and a screen can be
+named by its maker, as the island labels it ("the Acer screen").
+
+With kuwai, each screen has its own workspaces 1 to 10 (its pills). "Workspace
+3" is this screen's third; "monitor 2 workspace 3", in either order and with
+or without "on", is the second screen's third, focused there. A screen said
+without its number or name ("monitor workspace 2") is not guessed. What the
+recogniser writes for "monitor" right before a number ("Monday two", "pointer
+one") is heard as monitor.
 
 ## Editing the highlighted text
 
@@ -121,7 +137,18 @@ already uses (`PP_LOCAL_URL`, or `SHUUSH_DO_MODEL_URL`; loopback only), unloads
 `cargo` builds, and never sees a take that isn't a command. Measured
 2026-11-30 on this laptop it takes 1.2–4.2 s on the CPU and 2.6–15 s on the
 Intel GPU (Vulkan), and chose wrong for 1 in 6 phrasings, so it is off by
-default.
+default. `tests/e2e/command_bench.py model` measures it again on what the
+grammar leaves undone.
+
+## Measuring it
+
+`tests/e2e/command_bench.py` (`hear`, `score`, `model`, `latency`) speaks the
+confusion set through the fork's CPU build offline and scores what the router
+would do on the fake desk. `score --owner` adds your own takes: put what the
+recogniser wrote under the Do key, and what you meant, in
+`tests/commands/owner.local.tsv` (gitignored; a copy in
+`~/.local/state/shuush/eval/commands.local.tsv`). `latency` reads each stage
+from your receipts (`do.jsonl`).
 
 ## Where it goes
 

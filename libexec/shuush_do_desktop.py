@@ -478,30 +478,56 @@ def match_bind(said: str, entries: list[dict], loose: bool) -> tuple[list[dict],
 # ── the router ───────────────────────────────────────────────────────────────────
 
 
+INTERNAL = ("edp", "lvds", "dsi")
+
+
+def screen_label(m: dict) -> str:
+    """What the island calls a screen: "Laptop", else its maker's first word ("Acer"), else its name."""
+    if str(m.get("name") or "").lower().startswith(INTERNAL):
+        return "Laptop"
+    make = str(m.get("make") or "").split(" ")[0]
+    return make if re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{1,30}", make) else str(m.get("name") or "")
+
+
 def screen_for(to, screens: list[dict]) -> dict | None:
+    """The screen a spoken target means. Screens are numbered left to right (then top to bottom),
+    the order the island shows them in; "left" and "right" are the leftmost and rightmost."""
     if not screens:
         return None
-    here = next((i for i, m in enumerate(screens) if m["focused"]), 0)
+    screens = sorted(screens, key=lambda m: (m.get("x", 0), m.get("y", 0), m["name"]))
+    here = next((i for i, m in enumerate(screens) if m.get("focused")), 0)
     if isinstance(to, int):
         return screens[to - 1] if 1 <= to <= len(screens) else None
     if to in ("next", "other"):
         return screens[(here + 1) % len(screens)] if len(screens) > 1 else None
     if to == "previous":
         return screens[(here - 1) % len(screens)] if len(screens) > 1 else None
-    if to == "left":
-        return screens[here - 1] if here > 0 else None
-    if to == "right":
-        return screens[here + 1] if here + 1 < len(screens) else None
+    if to in ("left", "right"):
+        return (screens[0] if to == "left" else screens[-1]) if len(screens) > 1 else None
     if to == "big":
         sized = sorted(screens, key=lambda m: m.get("area", 0), reverse=True)
         if all(m.get("area") for m in sized) and (len(sized) == 1 or sized[0]["area"] > sized[1]["area"]):
             return sized[0]
         return None
     if to == "laptop":
-        return next((m for m in screens if m["name"].lower().startswith(("edp", "lvds", "dsi"))), None)
+        return next((m for m in screens if m["name"].lower().startswith(INTERNAL)), None)
     if to in ("main", "external"):
-        return next((m for m in screens if not m["name"].lower().startswith(("edp", "lvds", "dsi"))), None)
+        return next((m for m in screens if not m["name"].lower().startswith(INTERNAL)), None)
+    if isinstance(to, str) and to.startswith("named:"):
+        word = to[len("named:"):]
+        hits = [m for m in screens if word in re.split(r"[^a-z0-9]+", " ".join(
+            str(m.get(k) or "") for k in ("make", "model", "description", "name")).lower())
+            or grammar._close(word, screen_label(m).lower()) >= 0.85]
+        return hits[0] if len(hits) == 1 else None
     return None
+
+
+def screen_say(to, s: dict) -> str:
+    """"Screen 2 · Acer", "Laptop screen", "Acer screen"."""
+    label = screen_label(s)
+    if isinstance(to, int):
+        return f"Screen {to} · {label}"
+    return f"{label} screen" if label != s["name"] else f"Screen {s['name']}"
 
 
 def _state(ad, addr: str) -> dict:
@@ -713,6 +739,7 @@ def terms(ctx: dict | None = None) -> list[str]:
     out = ["Cider", "on Cider", "like this song", "what’s playing", "left screen", "right screen", "big screen", *words.TERMS]
     if not ctx:
         return out
+    out.extend(f"{label} screen" for label in ctx.get("screens") or [] if label != "Laptop")
     for w in sorted(ctx.get("windows") or [], key=lambda w: w.get("rank", 99)):
         cls = str(w.get("class") or "")
         # A class is a word only when it can be said ("kitty", not "com.t3tools.T3Code").
@@ -753,30 +780,19 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
         return None
 
     if v == "workspace_monitor":
-        screens = _screens(ad)
-        side = p["to"]
-        if side in ("left", "right"):
-            xs = [m.get("x", 0) for m in screens]
-            x = (min(xs) if side == "left" else max(xs)) if xs else None
-            hits = [m for m in screens if m.get("x", 0) == x]
-            screen = hits[0] if len(hits) == 1 else None
-        else:
-            screen = screen_for(side, screens)
+        screen = screen_for(p["to"], _screens(ad))
         if not screen:
             return do.emit("not", take, cls, rt=rt, verb=v, say="Which screen?")
-        return run(op_plan(v, f"Workspace {p['n']} · {screen['name']}", v, cls, name=screen["name"], n=p["n"]))
+        return run(op_plan(v, f"Workspace {p['n']} · {screen_label(screen)}", v, cls, name=screen["name"], n=p["n"]))
     if v == "monitor":
         to = p["to"]
-        word = f"Screen {to}" if isinstance(to, int) else {"next": "Next screen", "previous": "Previous screen",
-                                                           "other": "Other screen", "left": "Left screen",
-                                                           "right": "Right screen", "laptop": "Laptop screen",
-                                                           "main": "Main screen", "external": "External screen", "big": "Big screen"}[to]
         if has_k and (v, to) in BINDS:
+            word = {"next": "Next screen", "previous": "Previous screen"}[to]
             return run(bind_plan((v, to), word, v, cls))
         s = screen_for(to, _screens(ad))
         if not s:
             return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there")
-        return run(op_plan("focus_monitor", f"{word} · {s['name']}", v, cls, name=s["name"]))
+        return run(op_plan("focus_monitor", screen_say(to, s), v, cls, name=s["name"]))
     if v == "move_monitor":
         miss_ = need_window()
         if miss_:
@@ -786,14 +802,20 @@ def run_verb(p: dict, win: dict, rt: Path, ad, take: str, heard: str, private: b
             return run(bind_plan((v, to), f"Moved to the {to} screen", v, cls, addr))
         s = screen_for(to, _screens(ad))
         if not s or s.get("focused"):
-            return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there")
-        return run(op_plan("move_monitor", f"Moved to {s['name']}", v, cls, address=addr, name=s["name"]))
+            return do.emit("not", take, cls, rt=rt, verb=v, say="No screen there" if not s else "Already on that screen")
+        return run(op_plan("move_monitor", f"Moved to {screen_label(s)}", v, cls, address=addr, name=s["name"]))
     if v == "move_workspace":
         miss_ = need_window()
         if miss_:
             return miss_
         n, stay = int(p["n"]), bool(p.get("stay"))
+        s = screen_for(p["to"], _screens(ad)) if p.get("to") is not None else None
+        if p.get("to") is not None and not s:
+            return do.emit("not", take, cls, rt=rt, verb=v, say="Which screen?")
         say = f"Sent to workspace {n}" if stay else f"Moved to workspace {n}"
+        if s and not s.get("focused"):
+            return run(op_plan("move_workspace_monitor", f"{say} · {screen_label(s)}", v, cls, address=addr,
+                               name=s["name"], n=n, follow=not stay))
         if has_k:
             return run(bind_plan((v, n, stay), say, v, cls, addr))
         return run(op_plan("move_workspace", say, v, cls, address=addr, n=n, follow=not stay))
@@ -1067,7 +1089,12 @@ def vocabulary_context(ad) -> dict:
     except OSError:
         entries = []
     entries = by_use(entries, launch_counts(ad), time.time() * 1000)
-    return {"windows": wins, "titles": titles, "apps": app_names(entries), "binds": bind_phrases(k.palette(), short=True)}
+    try:
+        screens = [screen_label(m) for m in _screens(ad)] if len(_screens(ad)) > 1 else []
+    except (OSError, KeyError, TypeError):
+        screens = []
+    return {"windows": wins, "titles": titles, "apps": app_names(entries), "binds": bind_phrases(k.palette(), short=True),
+            "screens": screens}
 
 
 def vocab_path() -> Path:
