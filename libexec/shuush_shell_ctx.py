@@ -171,7 +171,7 @@ def describe(cwd: str, history: str | None = None, shell_pid: int | None = None)
     return "\n".join(lines)
 
 
-MAX_TERMS = 80
+MAX_TERMS = 48
 
 
 def terms(cwd: str, history: str | None = None, shell_pid: int | None = None) -> list[str]:

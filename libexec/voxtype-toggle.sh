@@ -352,7 +352,7 @@ start() {  # [profile]
     # daemon reloads it at a take's start when it changed; [] when no shell is found.
     if [ "$profile" = terminal ]; then
         tpid=$(jq -r '.pid // 0' <<< "$win" 2>/dev/null)
-        timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" --terms "${tpid:-0}" > "$rt/terminal-vocabulary.json.tmp" 2>/dev/null
+        timeout 0.2 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" --terms "${tpid:-0}" > "$rt/terminal-vocabulary.json.tmp" 2>/dev/null
         [ -s "$rt/terminal-vocabulary.json.tmp" ] || printf '[]' > "$rt/terminal-vocabulary.json.tmp"
         mv -f "$rt/terminal-vocabulary.json.tmp" "$rt/terminal-vocabulary.json"
     fi

@@ -353,7 +353,7 @@ def learn_from(
         act = learn.record_undo(rh, rm)
         revert_actions.append((rh, rm, act))
         reverted_heard.add(learn.norm(rh))
-        log(f"reverted {rh} -> {rm}  action={act}")
+        log(f"reverted a fix  action={act}")
 
     # Do not re-learn a hunk that was just reverted back to the heard word.
     filtered_hunks = [(h, m) for h, m in hunks if learn.norm(h) not in reverted_heard]
@@ -365,7 +365,7 @@ def learn_from(
     promoted = learn.tally(swaps, screen_terms=terms, source="edit-watch", via=via_label) if swaps else []
     hints = learn.note_hints(swaps, screen_terms=terms, via=via_label) if swaps else []
     if swaps or spellings:
-        log(f"saw {'; '.join(swaps + [f'spelling {w}' for w in spellings or []])}"
+        log(f"saw {len(swaps)} fix(es), {len(spellings or [])} spelling(s)"
             + (f"  learned {len(promoted)}" if promoted else "") + (f"  hints {len(hints)}" if hints else ""))
     # A fix seen once used to wait silently in Studio's inbox: ask now, once.
     ask = learn.unasked(swaps, screen_terms=terms) if swaps else []
@@ -396,7 +396,7 @@ def learn_from(
                     refused.append(f"{h}: {why}")
                 else:
                     accepted_prompt.append((h, m))
-            log(f"learned from the prompt: {pairs.replace(chr(10), '; ')}" + (f"  refused {refused}" if refused else ""))
+            log(f"learned {len(accepted_prompt)} from the prompt" + (f"  refused {len(refused)}" if refused else ""))
             notifier("Learned" if one else f"Learned {len(lines) - len(refused)} fixes", pairs,
                      hints={"x-kuwai-calm": "1", "x-kuwai-group": "shuush-learn", "x-kuwai-tone": "positive"},
                      transient=True)
@@ -404,7 +404,7 @@ def learn_from(
             for h, m in ask:
                 learn.reject_pair(h, m)
                 dismissed_prompt.append((h, m))
-            log(f"dismissed from the prompt: {pairs.replace(chr(10), '; ')}")
+            log(f"dismissed {len(dismissed_prompt)} from the prompt")
     return {
         "promoted": promoted,
         "hints": hints,
