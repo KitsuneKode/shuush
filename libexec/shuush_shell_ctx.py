@@ -3,8 +3,8 @@
 the names in that folder, the project's script names and the names of recently run commands.
 
 Any terminal (Ghostty has no way to read its screen): the shell is found under the window's process
-in /proc. One terminal process can hold many shells (Ghostty, kitty --single-instance); the one whose
-terminal was used last is the one being dictated into. Never the commands' arguments (they can hold
+in /proc. Kitty supplies the captured pane's process and PTY. For terminals without a pane
+identity, the most recently active shell remains the fallback. Never the commands' arguments (they can hold
 secrets), never file contents.
 
     shuush_shell_ctx.py WINDOW_PID           prints a few short lines, or nothing
@@ -15,6 +15,8 @@ import json
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 SHELLS = {"zsh", "bash", "fish", "sh", "nu", "dash", "ksh", "xonsh", "elvish"}
 MAX_FILES = 40
@@ -77,6 +79,27 @@ def last_used(shells: list[int]) -> int | None:
     return best
 
 
+def shell_in_pane(root: int, tty: str) -> int | None:
+    """Resolve a shell only inside the snapshotted pane and on its exact PTY."""
+    from voxtype_screen_ctx import tty_state
+
+    if not re.fullmatch(r"/dev/pts/[0-9]+", tty) or tty_state(root, captured_tty=tty)[0] != "text":
+        return None
+    try:
+        if os.readlink(f"/proc/{root}/fd/0") != tty:
+            return None
+    except OSError:
+        return None
+    candidates = [root] if _read(f"/proc/{root}/comm").strip() in SHELLS else shells_under(root)
+    for candidate in candidates:
+        try:
+            if os.readlink(f"/proc/{candidate}/fd/0") == tty:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
 def git_branch(cwd: str) -> str:
     d = cwd
     while d and d != "/":
@@ -126,6 +149,13 @@ def scripts(cwd: str) -> list[str]:
     return seen[:MAX_SCRIPTS]
 
 
+def pane_history(pid: int) -> str:
+    """Use only the captured shell's exported history path, if any."""
+    env = _read(f"/proc/{pid}/environ").split("\0")
+    path = next((item.partition("=")[2] for item in env if item.startswith("HISTFILE=")), "")
+    return path if os.path.isabs(path) else ""
+
+
 def history_file(shell_pid: int | None = None) -> str | None:
     """The shell's history: $HISTFILE when exported, else the usual places (zsh under the shell's own
     ZDOTDIR first), the most recently written one."""
@@ -135,6 +165,9 @@ def history_file(shell_pid: int | None = None) -> str | None:
     zdot = []
     if shell_pid:
         env = _read(f"/proc/{shell_pid}/environ").split("\0")
+        histfile = next((v.partition("=")[2] for v in env if v.startswith("HISTFILE=")), "")
+        if histfile and os.path.isabs(histfile):
+            return histfile
         zdot = [v.split("=", 1)[1] for v in env if v.startswith("ZDOTDIR=")]
     zdot.append(os.environ.get("ZDOTDIR") or os.path.join(home, ".config/zsh"))
     candidates = [os.path.join(z, ".zsh_history") for z in zdot] + [
@@ -144,7 +177,7 @@ def history_file(shell_pid: int | None = None) -> str | None:
 
 
 def recent_commands(history: str | None = None, shell_pid: int | None = None) -> list[str]:
-    path = history or history_file(shell_pid)
+    path = history_file(shell_pid) if history is None else history
     lines = _read(path).splitlines()[-HISTORY_LINES:] if path else []
     out: list[str] = []
     for line in reversed(lines):
@@ -198,17 +231,22 @@ def main(argv: list[str]) -> int:
         if as_terms:
             print("[]")
         return 1
-    shell = last_used(shells_under(pid))
+    pinned = len(argv) == 5 and argv[2] == "--pane"
+    if pinned:
+        shell = shell_in_pane(int(argv[3]), argv[4]) if argv[3].isdigit() else None
+    else:
+        shell = last_used(shells_under(pid))
     try:
         cwd = os.readlink(f"/proc/{shell}/cwd") if shell is not None else ""
     except OSError:
         cwd = ""
+    history = pane_history(shell) if pinned and shell is not None else None
     if as_terms:
-        print(json.dumps(terms(cwd, shell_pid=shell) if cwd else []))
+        print(json.dumps(terms(cwd, history=history, shell_pid=shell) if cwd else []))
         return 0 if cwd else 1
     if not cwd:
         return 1
-    print(describe(cwd, shell_pid=shell))
+    print(describe(cwd, history=history, shell_pid=shell))
     return 0
 
 

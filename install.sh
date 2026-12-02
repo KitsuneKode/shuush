@@ -18,11 +18,15 @@ for arg in "$@"; do
     --wire-config) WIRE_CONFIG=1 ;;
     --uninstall)   UNINSTALL=1 ;;
     --check)       CHECK_ONLY=1 ;;
+    --require-idle) REQUIRE_IDLE=1 ;;
+    --no-doctor)    RUN_DOCTOR=0 ;;
     -h|--help)
-      echo "Usage: ./install.sh [--wire-config] [--uninstall] [--check]"
+      echo "Usage: ./install.sh [--wire-config] [--uninstall] [--check] [--require-idle] [--no-doctor]"
       echo "  --wire-config  Wire [output.post_process], profiles & OSD into ~/.config/voxtype/config.toml with `voxtype config set` (backed up; `shuush unwire` restores)"
       echo "  --uninstall    Remove installed shuush binaries, units, and desktop entry (keeps user data)"
       echo "  --check        Only run the tests an install runs first (pytest, bun test tests/hud, shellcheck); install nothing"
+      echo "  --require-idle  Install only when the running voxtype recorder reports idle"
+      echo "  --no-doctor     Skip live diagnostics after installation"
       echo "  SHUUSH_INSTALL_SKIP_TESTS=1 installs without running them"
       exit 0 ;;
   esac
@@ -30,9 +34,15 @@ done
 
 # The tests run before anything is copied: a failing one leaves the installed
 # shuush as it is. pytest gets a short --basetemp (socket paths have a length limit).
-verify() {
+verify() (
   local t0=$SECONDS tmp rc=0
-  tmp="$(mktemp -d /tmp/shuush-it.XXXXXX)"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/shuush-it.XXXXXX")" || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
+  export XDG_RUNTIME_DIR="$tmp/rt" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/no-session"
+  unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET
+  mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
   echo "Checking shuush before installing (SHUUSH_INSTALL_SKIP_TESTS=1 skips this)"
   if command -v bun >/dev/null 2>&1; then
     (cd "$SRC" && bun test tests/hud) || { echo "FAILED: bun test tests/hud (above)"; rc=1; }
@@ -42,15 +52,23 @@ verify() {
   command -v shellcheck >/dev/null 2>&1 || echo "note: shellcheck isn't installed; tests/test_shellcheck.py skips"
   (cd "$SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rfE --basetemp="$tmp/pt" tests) \
     || { echo "FAILED: pytest (the failing tests are listed above)"; rc=1; }
-  rm -rf "$tmp"
   [ "$rc" = 0 ] && echo "Checks passed ($((SECONDS - t0)) s)"
   return "$rc"
+)
+
+require_idle() {
+  [ "${REQUIRE_IDLE:-0}" != 1 ] && return 0
+  if [ "$(cat "${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype/state" 2>/dev/null)" != idle ]; then
+    echo "Installation requires voxtype to be idle." >&2
+    return 1
+  fi
 }
 
 if [ "$CHECK_ONLY" = 1 ]; then
   verify
   exit $?
 fi
+require_idle || exit 1
 if [ "$UNINSTALL" != 1 ] && [ "${SHUUSH_INSTALL_SKIP_TESTS:-0}" != 1 ] && ! verify; then
   echo "Not installed: a check failed (above); the installed shuush is unchanged. SHUUSH_INSTALL_SKIP_TESTS=1 installs anyway." >&2
   exit 1
@@ -67,6 +85,12 @@ if [ "$UNINSTALL" = 1 ]; then
   echo "Uninstalled shuush from $PREFIX (user config & history in $CONF_DIR preserved)."
   exit 0
 fi
+
+if [ "${REQUIRE_IDLE:-0}" = 1 ]; then
+  exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype/shuush-start.lock"
+  flock -n 9 || { echo "A voxtype take is starting. Installation deferred." >&2; exit 1; }
+fi
+require_idle || exit 1
 
 echo "Installing shuush -> $PREFIX"
 mkdir -p "$PREFIX/bin" "$PREFIX/libexec" "$BIN_DIR" "$CONF_DIR/osd/kitsune-hud" "$APP_DIR" "$UNIT_DIR"
@@ -133,4 +157,4 @@ else
   echo "  Binds:   $SRC/config/hyprland-binds.conf"
 fi
 echo ""
-"$BIN_DIR/shuush" doctor || true
+if [ "${RUN_DOCTOR:-1}" = 1 ]; then "$BIN_DIR/shuush" doctor || true; fi

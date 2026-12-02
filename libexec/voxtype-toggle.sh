@@ -197,14 +197,25 @@ start() {  # [profile]
         : > "$dir/pp_private"
         set_privacy "$dir" private
     fi
-    # The kitty pane the take goes into, by its window id: a tap of Do sends Enter only there.
-    (
-        k_pid=$(jq -r 'select((.class // "") | test("(^|[-._])kitty($|[-._])"; "i")) | .pid // 0' <<< "$win" 2>/dev/null)
+    # Snapshot the pane and its PTY before the recorder starts. Every
+    # later reader uses this identity even if another split gains focus.
+    local k_pid k_sock="" k_pane="" k_child="" k_pty="" k_info is_kitty=0
+    if k_pid=$(jq -er 'select((.class // "") | test("(^|[-._])kitty($|[-._])"; "i")) | .pid // 0' <<< "$win" 2>/dev/null); then
+        is_kitty=1
         k_sock="${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$k_pid"
-        [[ "$k_pid" =~ ^[0-9]+$ ]] && [ "$k_pid" != 0 ] && [ -S "$k_sock" ] || exit 0
-        pane=$(timeout 0.35 kitten @ --to "unix:$k_sock" ls --match state:focused 2>/dev/null | jq -r '[.[].tabs[].windows[].id] | first // empty')
-        [[ "$pane" =~ ^[0-9]{1,10}$ ]] && printf '%s' "$pane" > "$dir/kitty_pane"
-    ) 9>&- >/dev/null 2>&1 &
+        if [[ "$k_pid" =~ ^[1-9][0-9]*$ ]] && [ -S "$k_sock" ]; then
+            k_info=$(timeout 0.2 kitten @ --to "unix:$k_sock" ls --match state:focused 2>/dev/null \
+                | jq -er '[.[].tabs[].windows[]] | if length == 1 then .[0] | [.id, .pid] | @tsv else empty end') || k_info=""
+            IFS=$'\t' read -r k_pane k_child <<< "$k_info"
+            if [[ "$k_pane" =~ ^[0-9]{1,10}$ ]] && [[ "$k_child" =~ ^[1-9][0-9]*$ ]]; then
+                printf '%s' "$k_pane" > "$dir/kitty_pane"
+                k_pty=$(readlink "/proc/$k_child/fd/0" 2>/dev/null) || k_pty=""
+                [[ "$k_pty" =~ ^/dev/pts/[0-9]+$ ]] || k_pty=""
+            else
+                k_pane=""
+            fi
+        fi
+    fi
     # Readers of the original flat files include the outline and older HUDs.
     ln -s "$dir/target_window" "$dir/window.link" && mv -Tf "$dir/window.link" "$rt/target_window" || exit 1
     # A thicker border on that window until the text lands. Color is left alone.
@@ -225,7 +236,8 @@ start() {  # [profile]
         # The field first: a password field, a terminal at a no-echo prompt,
         # or a field nobody can tell is private (voxtype_screen_ctx.py).
         args=()
-        [ "${sc_on:-1}" = 1 ] || args+=(--sensitivity-only)
+        if [ "${sc_on:-1}" != 1 ] || [ "$is_kitty" = 1 ]; then args+=(--sensitivity-only); fi
+        if [ "$is_kitty" = 1 ]; then args+=(--tty "$k_pty"); fi
         w_addr=$(jq -r '.address // empty' <<< "$win")
         [ -n "$w_addr" ] && args+=(--field-box "$rt/field_box.json" --address "$w_addr")
         ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "$w_pid" "$w_cls" "$w_title" "${args[@]}") || ctx=""
@@ -291,16 +303,18 @@ start() {  # [profile]
         else
             rm -f "$dir/take_clip" "$dir/take_clip_start"
         fi
-        if [ "${sc_on:-1}" = 1 ] && [ "$w_cls" = kitty ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" ]; then
-            ktxt=$(timeout 0.35 kitten @ --to "unix:${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" get-text --match state:focused --extent screen)
+        if [ "${sc_on:-1}" = 1 ] && [ "$is_kitty" = 1 ] && [ -n "$k_pane" ] && [ -n "$k_pty" ]; then
+            ktxt=$(timeout 0.35 kitten @ --to "unix:$k_sock" get-text --match "id:$k_pane" --extent screen)
             ctx=$(jq -c --arg s "$ktxt" '.screen=$s' <<< "$ctx")
         fi
         # Any terminal (Ghostty can't be read at all): the shell's folder, branch, file and script
         # names and recent command names, added to an answer the privacy check already gave.
+        shell_args=("$w_pid")
+        if [ "$is_kitty" = 1 ]; then shell_args+=(--pane "$k_child" "$k_pty"); fi
         case "$(tr '[:upper:]' '[:lower:]' <<< "$w_cls")" in
-            ghostty|*.ghostty|kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx)
+            ghostty|*.ghostty|kitty|*.kitty|probe-kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx)
                 if [ "${sc_on:-1}" = 1 ] && [ -n "$ctx" ] && jq -e '(.private == false) and (.password == false)' <<< "$ctx" >/dev/null 2>&1 \
-                   && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "$w_pid" 2>/dev/null) && [ -n "$shtxt" ]; then
+                   && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "${shell_args[@]}" 2>/dev/null) && [ -n "$shtxt" ]; then
                     ctx=$(jq -c --arg s "$shtxt" '.screen = (if (.screen // "") == "" then $s else .screen + "\n" + $s end)' <<< "$ctx")
                 fi ;;
         esac
@@ -311,7 +325,7 @@ start() {  # [profile]
         class=$(printf '%s' "$win" | jq -r '.class // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
         case "$class" in
             # Flatpak-style ids too: com.mitchellh.ghostty, org.wezfurlong.wezterm; kuwai's float-term/drop-term.
-            ghostty|*.ghostty|kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx|neovide)
+            ghostty|*.ghostty|kitty|*.kitty|probe-kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx|neovide)
                 profile=terminal ;;
             # Editors and agent apps: a composer that re-renders on every key, so one paste.
             cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian)
@@ -352,9 +366,14 @@ start() {  # [profile]
     # daemon reloads it at a take's start when it changed; [] when no shell is found.
     if [ "$profile" = terminal ]; then
         tpid=$(jq -r '.pid // 0' <<< "$win" 2>/dev/null)
-        timeout 0.2 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" --terms "${tpid:-0}" > "$rt/terminal-vocabulary.json.tmp" 2>/dev/null
-        [ -s "$rt/terminal-vocabulary.json.tmp" ] || printf '[]' > "$rt/terminal-vocabulary.json.tmp"
-        mv -f "$rt/terminal-vocabulary.json.tmp" "$rt/terminal-vocabulary.json"
+        term_args=("${tpid:-0}")
+        if [ "$is_kitty" = 1 ]; then term_args+=(--pane "$k_child" "$k_pty"); fi
+        if [ ! -e "$dir/pp_private" ]; then
+            timeout 0.2 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" --terms "${term_args[@]}" > "$dir/terminal-vocabulary.json" 2>/dev/null
+        fi
+        [ -s "$dir/terminal-vocabulary.json" ] || printf '[]' > "$dir/terminal-vocabulary.json"
+        cp "$dir/terminal-vocabulary.json" "$rt/terminal-vocabulary.json.tmp" \
+            && mv -f "$rt/terminal-vocabulary.json.tmp" "$rt/terminal-vocabulary.json"
     fi
     # Keep stopped/cancelled captures out of the runtime directory long term.
     find "$rt/takes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf -- {} + 9>&- </dev/null >/dev/null 2>&1 &

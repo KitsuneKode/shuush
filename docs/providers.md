@@ -107,8 +107,7 @@ for private dictation.
    ```
 
    A user service with the same environment keeps it running after login.
-   The recording watcher warms the model when `local` comes first. For a
-   CPU-only reserve, `PP_LOCAL_PREWARM=1` warms it while you speak even when
+   The idle primer warms the CPU model's shared cleanup prompt even when
    cloud comes first.
 2. **Groq** free key as `GROQ_API_KEY` ([keys](https://console.groq.com/keys)).
    Optionally turn on Zero Data Retention under Settings → Data Controls.
@@ -182,3 +181,19 @@ python3 tests/eval/provider_bench.py cloudflare --n 10 --save
 It logs each call in `tests/eval/results/calls.log`. It never runs Groq
 unless `BENCH_ALLOW_GROQ=1`: its daily quota is the one dictation uses. Any
 hosted run belongs on a key of its own, never the dictation key.
+
+
+Set `PP_GROQ_MODEL="openai/gpt-oss-20b"` to select GPT-OSS 20B. Shuush
+requests low reasoning effort for GPT-OSS and keeps Qwen 3.8 27B as the
+default.
+
+The local cleanup request sets Ollama's `num_gpu` to zero. The prompt
+primer runs after a take has finished and cancels as soon as a new start
+takes the recording lock. It uses a synthetic final message and the same
+fixed prefix as cleanup. The default enables priming for `qwen3:1.7b`.
+Use `PP_LOCAL_PREWARM=1` to enable it for a different local model, or `0`
+to disable it.
+
+`pp.log` records attempts by provider and route, including numeric transport
+timings and a gate verdict. The context line counts field and draft
+availability and whether the selected cleanup included any captured context.

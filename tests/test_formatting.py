@@ -500,7 +500,7 @@ def test_the_judge_asks_once_and_reads_a_grade(monkeypatch):
 
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    monkeypatch.setenv("PP_JUDGE_URL", f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions")
+    monkeypatch.setenv("PP_JUDGE_URL", f"http://127.0.0.1:{srv.server_address[1]}/api/chat")
     case = {"raw": "it costs twenty five dollars", "expect": "It costs $25.", "mode": "default", "app": {}}
     assert ev.judge_one(case, "It costs $25") == 4
     srv.shutdown()
@@ -661,3 +661,57 @@ def test_a_clause_that_opens_with_when_is_not_a_question():
 def test_a_reply_that_only_joins_two_words_keeps_the_heard_spacing():
     raw = 'Write "very very very" in the example.'
     assert gate.constrain(raw, 'Write "very very very"in the example.') == raw
+
+
+@pytest.mark.parametrize("heard,proposal,want", [
+    ("Keep the cap", "Keep the cat.", "Keep the cap."),
+    ("Use cash today", "Use cache today.", "Use cash today."),
+    ("Keep the cap and use cash", "Keep the cat and use cache.", "Keep the cap and use cash."),
+    ("Use cash today. Keep the cap, no wait, the cat.",
+     "Use cache today. Keep the cat.", "Use cash today. Keep the cat."),
+])
+def test_gate_restores_unsupported_word_swaps(monkeypatch, tmp_path, heard, proposal, want):
+    monkeypatch.setattr(gate, "VOCAB_FILE", str(tmp_path / "vocabulary.txt"))
+    monkeypatch.delenv("PP_SCREEN_TERMS", raising=False)
+    monkeypatch.delenv("PP_TITLE_PAIR", raising=False)
+    assert gate.constrain(heard, proposal, pairs=[]) == want
+
+
+def test_gate_accepts_a_spoken_correction():
+    heard = "Keep the cap, no wait, the cat."
+    assert gate.constrain(heard, "Keep the cat.", pairs=[]) == "Keep the cat."
+
+
+def test_gate_accepts_take_context_and_a_scoped_pair(monkeypatch, tmp_path):
+    table = tmp_path / "corrections.tsv"
+    table.write_text("cap\tcat\thint\t3\tapp:diagram\n")
+    monkeypatch.setattr(gate, "TSV", table)
+    monkeypatch.setattr(gate, "VOCAB_FILE", str(tmp_path / "vocabulary.txt"))
+    monkeypatch.delenv("PP_SCREEN_TERMS", raising=False)
+    monkeypatch.delenv("PP_TITLE_PAIR", raising=False)
+    monkeypatch.setenv("PP_APP_CLASS", "diagram")
+    assert gate.constrain("Keep the cap", "Keep the cat.") == "Keep the cat."
+    monkeypatch.setenv("PP_APP_CLASS", "editor")
+    assert gate.constrain("Keep the cap", "Keep the cat.") == "Keep the cap."
+    monkeypatch.setenv("PP_SCREEN_TERMS", "cache Claude")
+    assert gate.constrain("Use cash today", "Use cache today.") == "Use cache today."
+    assert gate.constrain("Ask clawed to check", "Ask Claude to check.") == "Ask Claude to check."
+
+
+def test_prepared_take_terms_ground_vocabulary_memory_and_terminal(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "CONF", tmp_path)
+    monkeypatch.setattr(gate, "TSV", tmp_path / "corrections.tsv")
+    monkeypatch.setattr(gate, "VOCAB_FILE", str(tmp_path / "vocabulary.txt"))
+    (tmp_path / "vocabulary.txt").write_text("Cache\n")
+    (tmp_path / "memory.md").write_text("## Vocabulary\n- WattRelay\n")
+    terminal = tmp_path / "terminal-vocabulary.json"
+    terminal.write_text(json.dumps(["TidalForge"]))
+    req = {"raw": "Use cash, watrelay and tidallforge", "mode": "terminal", "replay": True,
+           "include_vocab": True, "terminal_path": str(terminal), "format": False, "styles": False}
+    want = "Use cache, WattRelay and TidalForge."
+    prepared = gate.prepare_payload(req)
+    monkeypatch.setenv("PP_SCREEN_TERMS", prepared["screen_terms"])
+    assert gate.constrain(req["raw"], want, pairs=[]) == want
+    prepared = gate.prepare_payload(dict(req, terminal_path=""))
+    monkeypatch.setenv("PP_SCREEN_TERMS", prepared["screen_terms"])
+    assert gate.constrain(req["raw"], want, pairs=[]) == "Use cache, WattRelay and tidallforge."

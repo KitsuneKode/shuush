@@ -2,7 +2,7 @@
 # voxtype-live-osd — session bookkeeping for the OSD pill and Waybar widget.
 #
 # Owns four things, driven by the daemon's one-word state file:
-#   - prewarm         loads the local cleanup LLM when recording starts
+#   - cloud warm      keeps an upstream TLS connection ready during a take
 #   - session_start   epoch ms of recording start (OSD clock + Waybar tooltip);
 #                     the fallback for voxtype's own recording.json
 #   - live_text       cleared at session start and at idle; the text itself is
@@ -29,12 +29,9 @@ INHIBIT_PID=""
 INOTIFY_PID=""
 ACTIVE=""
 
-# Load the local cleanup model while the user is still talking, so a cold
-# start (seconds) never lands on the stop→text path. Reloads postprocess.env
-# per take so toggling offline mode or provider order in Studio applies at once.
-prewarm() {
-  PP_ORDER="local groq"; PP_LOCAL_URL="http://127.0.0.1:11434"
-  PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"
+# Reload the provider order per take so changes in Studio apply at once.
+warm_cloud() {
+  PP_ORDER="local groq"
   # shellcheck source=/dev/null
   [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
   # Groq: open/refresh the proxy's keep-alive TLS connection while the user talks.
@@ -46,15 +43,7 @@ prewarm() {
     { curl -fsS --max-time 5 "http://127.0.0.1:11435/warm?hold=900$also" \
         || curl -fsS --max-time 5 http://127.0.0.1:11435/warm; } >/dev/null 2>&1 & ;;
   esac
-  # A CPU-only reserve can be kept ready without competing for ASR VRAM.
-  case "$PP_ORDER" in
-    local|local\ *) ;;
-    *) [ "${PP_LOCAL_PREWARM:-0}" = 1 ] || return ;;
-  esac
-  [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return
-  [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]] || return
-  curl -fsS --noproxy '*' --connect-timeout 0.3 --max-time 30 "$PP_LOCAL_URL/api/generate" \
-    -d "{\"model\":\"$PP_LOCAL_MODEL\",\"keep_alive\":\"30m\"}" >/dev/null 2>&1 &
+
 }
 
 inhibit_on() {
@@ -88,7 +77,7 @@ handle_state() {
         ACTIVE=1
         : > "$LIVE"                       # never show the last session's text
         date +%s%3N > "$SESSION_START"
-        prewarm
+        warm_cloud
       fi
       inhibit_on
       ;;

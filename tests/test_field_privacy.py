@@ -36,9 +36,10 @@ class _States:
 
 
 class _Node:
-    def __init__(self, d, pid=0):
+    def __init__(self, d, pid=0, parent=None):
+        self.parent = parent
         self.d, self.pid = d, d.get("pid", pid)
-        self.kids = [_Node(c, self.pid) for c in d.get("children", [])]
+        self.kids = [_Node(c, self.pid, self) for c in d.get("children", [])]
 
     def get_role(self):
         return self.d["role"]
@@ -61,11 +62,17 @@ class _Node:
     def get_child_at_index(self, i):
         return self.kids[i]
 
+    def get_parent(self):
+        return self.parent
+
+    def get_index_in_parent(self):
+        return self.parent.kids.index(self) if self.parent else -1
+
     def get_process_id(self):
         return self.pid
 
     def get_text_iface(self):
-        return None
+        return self if "text" in self.d else None
 
     def get_collection_iface(self):
         return None
@@ -82,7 +89,11 @@ class FakeAtspi:
     StateType = SimpleNamespace(FOCUSED="focused", EDITABLE="editable", SHOWING="showing", VISIBLE="visible",
                                 DEFUNCT="defunct", ACTIVE="active")
     CoordType = SimpleNamespace(WINDOW="window")
-    Text = None
+    Text = SimpleNamespace(
+        get_character_count=lambda node: len(node.d["text"]),
+        get_caret_offset=lambda node: len(node.d["text"]),
+        get_text=lambda node, start, end: node.d["text"][start:end],
+    )
 
     def __init__(self, *names):
         apps = [a for n in names for a in json.loads((FIXTURES / f"{n}.json").read_text())["apps"]]
@@ -535,3 +546,105 @@ def test_the_toggle_clears_the_last_box_and_asks_for_this_one():
     assert 'rm -f "$rt/field_box.json"' in t
     assert 'args+=(--field-box "$rt/field_box.json" --address "$w_addr")' in t
     assert t.index('rm -f "$rt/field_box.json"') < t.index('ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py"')
+
+
+@pytest.mark.parametrize("app,role", [
+    ("com.t3tools.T3Code", "section"), ("firefox", "entry"), ("chromium", "paragraph"),
+])
+def test_context_ranks_siblings_of_the_focused_composer(app, role):
+    def visible(role, **values):
+        return {"role": role, "states": ["showing"], **values}
+
+    composer = {"role": role, "states": ["focused", "editable", "showing"], "text": "Current draft"}
+    main = visible("landmark", attrs={"xml-roles": "main"}, children=[
+        visible("landmark", attrs={"xml-roles": "navigation"},
+                children=[visible("paragraph", text="Navigation decoy")]),
+        visible("log", children=[visible("article", children=[visible("paragraph", text="Recent TidalForge reply")])]),
+        visible("section", children=[composer]),
+        visible("tool bar", children=[visible("paragraph", text="Toolbar decoy")]),
+        visible("document web", children=[visible("paragraph", text="Other document decoy")]),
+        {"role": "paragraph", "text": "Hidden decoy", "states": ["visible"]},
+    ])
+    doc = visible("document web", children=[main])
+    atspi = FakeAtspi()
+    atspi.desktop = _Node({"role": "desktop frame", "children": [
+        {"role": "application", "name": app, "pid": 10,
+         "children": [visible("frame", name="Fixture", children=[doc])]},
+    ]})
+    got = sc.collect(10, app, "Fixture", atspi=atspi)
+    assert got["draft"] == got["before_caret"] == "Current draft"
+    assert got["screen"] == "Recent TidalForge reply"
+
+
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_native_entry_keeps_its_draft_without_other_controls(toolkit):
+    atspi = FakeAtspi()
+    atspi.desktop = _Node({"role": "desktop frame", "children": [
+        {"role": "application", "name": toolkit, "pid": 10, "children": [
+            {"role": "frame", "name": "Fixture", "children": [
+                {"role": "entry", "states": ["focused", "editable", "showing"], "text": "Native draft"},
+                {"role": "label", "states": ["showing"], "text": "Neighbor control"},
+            ]},
+        ]},
+    ]})
+    got = sc.collect(10, toolkit, "Fixture", atspi=atspi)
+    assert got["draft"] == got["before_caret"] == "Native draft"
+    assert got["screen"] == ""
+
+
+def test_kitty_context_uses_record_start_pane_after_focus_moves(tmp_path, box, monkeypatch):
+    import socket
+
+    scripts = pp_copy(tmp_path)
+    rt = tmp_path / "rt"
+    monkeypatch.chdir(rt)
+    target = tmp_path / "target"
+    decoy = tmp_path / "decoy"
+    target.mkdir()
+    decoy.mkdir()
+    (target / "focused-kit.txt").touch()
+    (decoy / "other-split.txt").touch()
+    hist = tmp_path / "fixture-history"
+    hist.write_text("testcommand\n")
+    other_history = tmp_path / "fixture-other-history"
+    other_history.write_text("othercommand\n")
+
+    sockets = [os.openpty(), os.openpty()]
+    children = [
+        subprocess.Popen(["bash", "-c", "read -r -t 15 line"], stdin=slave, cwd=cwd,
+                         env=dict(box, HISTFILE=str(history)))
+        for (_, slave), cwd, history in zip(sockets, (target, decoy), (hist, other_history))
+    ]
+    try:
+        pane_query = tmp_path / "home/pane-query"
+        (tmp_path / "home/window").write_text(json.dumps({"address": "0xa", "pid": 4444, "class": "kitty"}))
+        (tmp_path / "config/voxtype/postprocess.env").write_text("PP_SCREEN_CONTEXT=1\n")
+        fake = tmp_path / "bin/kitten"
+        fake.write_text(
+            '#!/bin/bash\n'
+            'case " $* " in\n'
+            f'  *" ls --match state:focused "*) printf "ls\\n" >> "{pane_query}"; '
+            f'''printf '%s' '[{{"tabs":[{{"windows":[{{"id":17,"pid":{children[0].pid}}}]}}]}}]' ;;\n'''
+            f'  *" get-text --match id:17 "*) printf "id:17\\n" >> "{pane_query}"; printf "Focused fixture history" ;;\n'
+            '  *) printf "Other split history" ;;\nesac\n')
+        fake.chmod(0o755)
+        with socket.socket(socket.AF_UNIX) as kitty:
+            kitty.bind("mykitty-4444")
+            run(box, scripts / "voxtype-toggle.sh", "hold")
+            runtime = rt / "voxtype"
+            take = runtime / "takes" / (runtime / "current_capture").read_text()
+            assert _settled(take, "take_screen_ctx.json") == "known:terminal"
+            assert (take / "kitty_pane").read_text() == "17"
+            assert pane_query.read_text().splitlines() == ["ls", "id:17"]
+            terms = json.loads((take / "terminal-vocabulary.json").read_text())
+            assert {"focused-kit", "testcommand"} <= set(terms)
+            assert {"other-split", "othercommand"}.isdisjoint(terms)
+            screen = json.loads((take / "take_screen_ctx.json").read_text())["screen"]
+            assert "Focused fixture history" in screen and "Other split history" not in screen
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+        for pair in sockets:
+            for fd in pair:
+                os.close(fd)

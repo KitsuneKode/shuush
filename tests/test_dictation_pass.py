@@ -849,4 +849,6 @@ def test_cloud_request_carries_hints_previous_take_and_vocabulary(tmp_path: Path
         assert "<hints>" in user and "Claude" in user
         assert "<previous>we moved the build to friday</previous>" in user
     assert "Spell these exactly: Hyprland, Waybar, Next.js." in cloud[0]["content"]
-    assert "Vocabulary: Hyprland, Waybar, Next.js" in local[0]["content"]
+    assert "<vocabulary>Hyprland, Waybar, Next.js</vocabulary>" in local[-1]["content"]
+    prefix = json.loads((LIBEXEC / "shuush_local_prefix.json").read_text())
+    assert local[:len(prefix)] == prefix

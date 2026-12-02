@@ -8,13 +8,14 @@ one of:
 
   - the same words, with the model's casing and punctuation
   - a filler, a stutter, or the abandoned half of a self-correction
-  - a sound-alike, including a letter-join ("light house" -> lighthouse)
+  - a spelling supported by the take context or vocabulary
+  - a letter-join ("light house" -> lighthouse) or a spoken identifier digit
   - a spoken number written as digits, or "number one" written as "1."
   - a missing article (a, an, the)
   - a pair from corrections.tsv, or the one title pair for this take
 
-A pair is not forced. "swimming" stays "swimming" when the model keeps it,
-and may become "streaming" when the model makes that change.
+A suggested correction such as "swimming" → "streaming" needs a matching
+learned pair or term. Otherwise the heard word stays.
 
 Sure names are a different step. hard_apply() rewrites a heard phrase that
 is not an ordinary English word ("hyperlane" -> Hyprland) before the model
@@ -33,6 +34,7 @@ swimming, piers, codecs, clawed, and the phrase "next year's".
 PP_TITLE_PAIR="heard<TAB>meant" adds one pair for this take only.
 """
 import difflib
+import json
 import os
 import re
 import sys
@@ -147,7 +149,6 @@ MARKERS = (
 # A leading affix that flips the meaning. "in" + "visible" is not a mishearing
 # the way "de" + "bounce" is. "de" is intentionally not in this list.
 FLIP_PREFIX = ("un", "in", "im", "non", "dis", "ir", "il")
-INFLECTION = frozenset({"s", "es", "ed", "d", "ing", "er", "ly", "n"})
 
 TOKEN = re.compile(r"(?<![\w-])-?\d+(?:[.:]\d+)+|(?<![\w-])-\d+|[A-Za-z0-9]+(?:['’.-][A-Za-z0-9]+)*")
 # A whole sentence that is a whisper sign-off. "Thank you." and "Bye." are
@@ -500,25 +501,6 @@ def _meaning_flip(a: str, b: str) -> bool:
     return any(long_ == p + short and len(p) < len(long_) for p in FLIP_PREFIX)
 
 
-def _same_stem_rewrite(a: str, b: str) -> bool:
-    """play+ing vs play+back. An inflection of the same stem is not this."""
-    n = 0
-    for x, y in zip(a, b):
-        if x != y:
-            break
-        n += 1
-    if n < 4:
-        return False
-    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-    if long_.startswith(short) and long_[len(short):] in INFLECTION:
-        return False
-    # "you're" loses the apostrophe and becomes "youre". That extra e is the
-    # contraction, not a second word the way "playback" is.
-    if b == a + "e":
-        return False
-    return True
-
-
 def _ratio(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
@@ -652,25 +634,16 @@ def _shape_changed(raw_keys: list[str], model_keys: list[str]) -> bool:
     return any(c in ".:-" for c in a + b) and a != b
 
 
-def _sound_ok(raw_keys: list[str], model_keys: list[str]) -> bool:
-    a, b = "".join(raw_keys), "".join(model_keys)
-    if not a or not b or _meaning_flip(a, b) or _shape_changed(raw_keys, model_keys):
+def _identifier_digits_ok(raw_keys: list[str], model_keys: list[str]) -> bool:
+    if len(model_keys) != 1 or len(raw_keys) < 2:
         return False
-    # Never let fuzzy sound similarity change digits ("15" -> "16"); spoken
-    # digits count on the raw side ("e c two" -> "EC2", "gpt four" -> "GPT-4").
-    da = "".join(k if k.isdigit() else str(_ONES_VAL[k]) if k in _ONES_VAL and k != "o" else _digits_in(k)
-                 for k in raw_keys)
-    db = _digits_in(b)
-    if (da or db) and da != db:
+    identifier = model_keys[0]
+    if not re.fullmatch(r"[a-z][a-z0-9]*\d[a-z0-9]*", identifier.replace("-", "")):
         return False
-    if len(raw_keys) == 1 and len(model_keys) == 1 and _same_stem_rewrite(a, b):
-        return False
-    r = _ratio(a, b)
-    if r >= 0.8:
-        return True
-    # film/form and pool/pull sit at 0.5. Same onset keeps those and rejects
-    # "ensure" vs "make sure" (0.71, different onset).
-    return r >= 0.5 and a[0] == b[0]
+    # "e c two" -> "EC2" is the same letters and digit, with no word
+    # inferred from similarity. Other number conversions have their own rules.
+    return "".join(str(_ONES_VAL[k]) if k in _ONES_VAL and k != "o" else k
+                   for k in raw_keys) == identifier.replace("-", "")
 
 
 def _number_ok(raw_keys: list[str], model_keys: list[str]) -> bool:
@@ -947,14 +920,15 @@ def replace_ok(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str
     # The model is not allowed to put a sure name back to the mishearing.
     if _undoes_pair(raw_keys, model_keys, pairs):
         return False
-    if "".join(raw_keys) == "".join(model_keys):
-        return True
     if _contraction_expansion(raw_keys, model_keys):
         return False
     if _dict_ok(raw_keys, model_keys, pairs):
         return True
     if _number_ok(raw_keys, model_keys) or _list_ok(raw_keys, model_keys):
         return True
+    if len(raw_keys) == len(model_keys) == 1 and re.fullmatch(r"\d{1,2}\.[0-5]\d", raw_keys[0]):
+        if model_keys[0] == raw_keys[0].replace(".", ":"):
+            return True
     # The heard text was formatted before the model saw it ("1." for
     # "first"): the model writing the spoken word back is the speaker's word.
     if len(raw_keys) == 1 and len(model_keys) == 1 and raw_keys[0].isdigit() and \
@@ -962,7 +936,7 @@ def replace_ok(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str
         return True
     if _screen_or_vocab_ok(raw_keys, model_keys):
         return True
-    return _sound_ok(raw_keys, model_keys)
+    return _identifier_digits_ok(raw_keys, model_keys)
 
 
 def neutralize_tags(text: str) -> str:
@@ -1737,6 +1711,20 @@ def field_hint(heard: str, field: str) -> str:
     return f'"{wrong}" -> {spelling}'
 
 
+def read_terminal_terms(path: str | None) -> list[str]:
+    if not path:
+        return []
+    try:
+        with Path(path).open(encoding="utf-8") as source:
+            terms = json.loads(source.read(16384))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(terms, list):
+        return []
+    return [term for term in terms[:128] if isinstance(term, str) and 2 <= len(term) <= 64
+            and redact(term) == term and not looks_like_password(term)]
+
+
 def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     """Run all pre-LLM deterministic steps in a single Python invocation.
 
@@ -1847,6 +1835,11 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     if mode != "command" and req.get("include_vocab"):
         from shuush_memory import context
         memory = context(CONF / "memory.md", stripped, mode, cls, style)
+        spellings = next((line.removeprefix("Spellings: ") for line in memory.splitlines()
+                          if line.startswith("Spellings: ")), "")
+        terminal_terms = read_terminal_terms(req.get("terminal_path")) if mode == "terminal" else []
+        glossary = [norm_phrase(term).replace(" ", "") for term in [*spellings.split("; "), *terminal_terms]]
+        screen_terms = " ".join(filter(None, [screen_terms, *glossary]))
     return {
         "private_why": "",
         "stripped": stripped,
@@ -1905,7 +1898,6 @@ def last_touch(text: str, heard: str, fallback: bool = False) -> str:
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "prepare":
-        import json
         req = json.loads(_read_stdin() or "{}")
         sys.stdout.write(json.dumps(prepare_payload(req), ensure_ascii=False))
     elif cmd == "strip":
@@ -2047,14 +2039,15 @@ def _selftest() -> int:
                     "We need to fix tasks in the branches."),
           lambda s: "things" in s and "worktrees" in s and "tasks" not in s and "branches" not in s)
     check("erase raise",
-          constrain("Erase a PR right now", "Raise a PR right now."),
+          constrain("Erase a PR right now", "Raise a PR right now.", pairs=[("erase", "raise")]),
           lambda s: "raise a pr" in s.lower() and "erase" not in s.lower())
     check("love wider span",
           constrain("that part also is love wider client",
-                    "That part also is loved by the client."),
+                    "That part also is loved by the client.", pairs=[("love wider", "loved by the")]),
           lambda s: "loved by" in s.lower() and "wider" not in s.lower())
     check("film form",
-          constrain("the agency that I try to film", "The agency that I'm trying to form."),
+          constrain("the agency that I try to film", "The agency that I'm trying to form.",
+                    pairs=[("i try", "I'm trying"), ("film", "form")]),
           lambda s: "form" in s.lower() and "trying" in s.lower() and "film" not in s.lower())
     check("contraction kept",
           constrain("I think it's fine but we're gonna need to check",
@@ -2081,7 +2074,8 @@ def _selftest() -> int:
           lambda s: "um" not in s.lower() and "uh" not in s.lower() and "tell me" in s.lower())
     check("homophones",
           constrain("their going to push there changes and its going to break",
-                    "They're going to push their changes and it's going to break."),
+                    "They're going to push their changes and it's going to break.",
+                    pairs=[("their", "they're"), ("there", "their")]),
           lambda s: "they're" in s.lower() and "their changes" in s.lower() and "it's" in s.lower())
     check("joins",
           constrain("we use type script and next js and the end point",
@@ -2089,7 +2083,7 @@ def _selftest() -> int:
           lambda s: "typescript" in s.lower() and "next.js" in s.lower() and "endpoint" in s.lower())
     check("bolt bold",
           constrain("the heading font to be more bolt and the light house score",
-                    "The heading font to be more bold and the Lighthouse score."),
+                    "The heading font to be more bold and the Lighthouse score.", pairs=[("bolt", "bold")]),
           lambda s: "bold" in s.lower() and "lighthouse" in s.lower() and "bolt" not in s.lower())
     check("swimming allowed when the model does it",
           constrain("the swimming pipeline drops frames", "The streaming pipeline drops frames."),
@@ -2168,17 +2162,17 @@ def _selftest() -> int:
           and "hyperlan" not in s.lower() and "toogle" not in s.lower())
     check("your becomes you're",
           constrain("make sure your on the latest branch before you rebase",
-                    "Make sure you're on the latest branch before you rebase."),
+                    "Make sure you're on the latest branch before you rebase.", pairs=[("your", "you're")]),
           lambda s: "you're" in s.lower() and "your on" not in s.lower())
     check("list marker and a name are both kept",
           constrain("Number one, group port API number two Grog users number three cursor",
-                    "1. Group port API\n2. Groq users\n3. Cursor"),
+                    "1. Group port API\n2. Groq users\n3. Cursor", pairs=[("grog", "Groq")]),
           lambda s: "groq" in s.lower() and "grog" not in s.lower() and "\n2." in s and "\n3." in s)
     check("a bad word does not ride along with a list marker",
           constrain("number two things to fix", "2. tasks to fix."),
           lambda s: "things" in s.lower() and "tasks" not in s.lower())
     check("playback still blocked beside an allowed name",
-          constrain("check grog playback", "Check Groq playback is working."),
+          constrain("check grog playback", "Check Groq playback is working.", pairs=[("grog", "Groq")]),
           lambda s: "groq" in s.lower() and "playback is working" not in s.lower())
 
     for cls, title, screen, want in [

@@ -28,23 +28,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voxtype_pp_gate as gate  # noqa: E402
 
-TEXT_ROLES = {
-    "heading",
-    "paragraph",
-    "static",
-    "text",
-    "entry",
-    "label",
-    "list-item",
-    "document-web",
-    "document-frame",
-    "document-text",
-    "terminal",
-    "link",
-    "table-cell",
-    "status-bar",
-    "notification",
-}
 EDITABLE_ROLES = {"entry", "text", "document-web", "document-frame", "document-text", "paragraph"}
 # Roles a focused, editable field may have and still be an ordinary place for
 # words: Chromium's contenteditable is a "section", VTE's widget a "terminal".
@@ -254,7 +237,8 @@ def _children(pid: int, proc: str) -> dict[int, list[int]]:
     return kids
 
 
-def tty_state(pid: int, proc: str = "/proc", depth: int = 3) -> tuple[str, str]:
+def tty_state(pid: int, proc: str = "/proc", depth: int = 3,
+              captured_tty: str | None = None) -> tuple[str, str]:
     """("password" | "text" | "unknown", why) for the terminals a terminal emulator runs.
 
     A program asking for a password turns echo off and keeps line editing on
@@ -265,19 +249,22 @@ def tty_state(pid: int, proc: str = "/proc", depth: int = 3) -> tuple[str, str]:
     password."""
     if pid <= 0:
         return "unknown", "no-pid"
-    tree = _children(pid, proc)
-    ttys: set[str] = set()
-    level = [pid]
-    for _ in range(depth):
-        nxt = [k for p in level for k in tree.get(p, [])]
-        for k in nxt:
-            try:
-                link = os.readlink(f"{proc}/{k}/fd/0")
-            except OSError:
-                continue
-            if link.startswith("/dev/pts/") or link.startswith("/dev/tty"):
-                ttys.add(link)
-        level = nxt
+    if captured_tty is not None:
+        ttys = {captured_tty} if re.fullmatch(r"/dev/pts/[0-9]+", captured_tty) else set()
+    else:
+        tree = _children(pid, proc)
+        ttys: set[str] = set()
+        level = [pid]
+        for _ in range(depth):
+            nxt = [k for p in level for k in tree.get(p, [])]
+            for k in nxt:
+                try:
+                    link = os.readlink(f"{proc}/{k}/fd/0")
+                except OSError:
+                    continue
+                if link.startswith("/dev/pts/") or link.startswith("/dev/tty"):
+                    ttys.add(link)
+            level = nxt
     if not ttys:
         return "unknown", "no-tty"
     for tty in sorted(ttys)[:64]:
@@ -422,15 +409,126 @@ def _decide(focus: str, app_found: bool, cls: str, tty: tuple[str, str] | None,
     return True, "", "unknown: " + focus, False
 
 
+DOCUMENT_ROLES = {"document-web", "document-frame", "document-text"}
+CONVERSATION_TEXT = {"article", "paragraph", "heading", "text", "static", "label", "list-item", "block-quote"}
+CONVERSATION_GROUPS = {"article", "log", "feed", "list", "list-item", "paragraph", "block-quote"}
+CONTEXT_EXCLUDED = SKIP_SUBTREE_ROLES | {
+    "navigation", "menu-item", "push-button", "link", "banner", "status-bar",
+    "notification", "entry", "password-text",
+}
+
+
+def _context_excluded(node, role: str) -> bool:
+    if role in CONTEXT_EXCLUDED:
+        return True
+    if role != "landmark":
+        return False
+    attrs = _attrs(node)
+    roles = set(str(attrs.get("xml-roles", "")).split())
+    return bool(roles & {"navigation", "banner", "search", "complementary", "contentinfo"})
+
+
+def _context_visible(node, Atspi) -> bool:
+    states = node.get_state_set()
+    return bool(states and states.contains(Atspi.StateType.SHOWING)
+                and not states.contains(Atspi.StateType.DEFUNCT)
+                and not states.contains(Atspi.StateType.EDITABLE))
+
+
+def _conversation_lines(node, Atspi, deadline: float, remaining: list[int]) -> list[str]:
+    """Read the nearby branch from newest child to oldest, without chrome."""
+    stack = [node]
+    lines = []
+    while stack and remaining[0] and time.monotonic() < deadline and len(lines) < 8:
+        child = stack.pop()
+        remaining[0] -= 1
+        try:
+            role = _role(child, Atspi)
+            if _context_excluded(child, role) or role in DOCUMENT_ROLES or not _context_visible(child, Atspi):
+                continue
+            count = child.get_child_count()
+            if count and role not in ("paragraph", "text"):
+                for ix in range(max(0, count - 16), count):
+                    branch = child.get_child_at_index(ix)
+                    if branch is not None:
+                        stack.append(branch)
+            elif role in CONVERSATION_TEXT:
+                text = _safe_text(child, Atspi.Text, 240) or child.get_name() or ""
+                text = " ".join(text.split())
+                if len(text) >= 3:
+                    lines.append(text[:240])
+        except Exception:
+            continue
+    return lines
+
+
+def nearby_conversation(focused, Atspi, deadline: float) -> str:
+    """Find visible siblings of the editor and its ancestors inside one document."""
+    branches = []
+    node = focused
+    for level in range(12):
+        if time.monotonic() >= deadline:
+            return ""
+        try:
+            parent = node.get_parent()
+            if parent is None:
+                return ""
+            role = _role(parent, Atspi)
+            index = node.get_index_in_parent()
+            if index >= 0:
+                branches.append((level, parent, index))
+            if role in DOCUMENT_ROLES:
+                break
+            if role in {"application", "frame", "window"} or _context_excluded(parent, role):
+                return ""
+            node = parent
+        except Exception:
+            return ""
+    else:
+        return ""
+
+    candidates = []
+    for level, parent, index in branches:
+        try:
+            count = parent.get_child_count()
+            for i in range(max(0, index - 4), min(count, index + 3)):
+                if i == index or time.monotonic() >= deadline:
+                    continue
+                sibling = parent.get_child_at_index(i)
+                role = _role(sibling, Atspi)
+                if not _context_excluded(sibling, role) and role not in DOCUMENT_ROLES:
+                    # Conversation containers outrank generic neighboring
+                    # panels. Prior messages win ties over text below the field.
+                    rank = (role not in CONVERSATION_GROUPS, i > index, level + abs(i - index))
+                    candidates.append((rank, sibling))
+        except Exception:
+            continue
+
+    remaining = [96]
+    lines = {}
+    for _, candidate in sorted(candidates, key=lambda item: item[0]):
+        for line in _conversation_lines(candidate, Atspi, deadline, remaining):
+            lines.setdefault(line, None)
+        if len(lines) >= 8 or not remaining[0]:
+            break
+    return gate.screen_block("\n".join(reversed(list(lines)[:8])), lines=8, limit=1200)
+
+
 def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: int = 500,
             sensitivity_only: bool = False, atspi=None, proc: str = "/proc",
-            box_out: tuple[str, str] | None = None) -> dict | None:
+            box_out: tuple[str, str] | None = None,
+            captured_tty: str | None = None) -> dict | None:
     """What the field the take goes into is, and (unless sensitivity_only) the
     text around it. None when there is no accessibility bus and nothing else
     tells the field's kind; callers treat that as private. box_out (path,
     window address): the focused text field's box is written there the moment
     the field is found (write_field_box), before the rest of the walk."""
-    tty = tty_state(pid, proc) if TERMINAL_CLASS.match(cls or "") else None
+    terminal = captured_tty is not None or TERMINAL_CLASS.match(cls or "")
+    tty = tty_state(pid, proc, captured_tty=captured_tty) if terminal else None
+    if captured_tty is not None and tty[0] != "text":
+        private, known, why, password = _decide("", False, cls, tty, False)
+        return {"password": password, "private": private, "known": known, "why": why,
+                "draft": "", "screen": "", "source": "none"}
     Atspi = atspi if atspi is not None else _load_atspi()
     focus = ""
     if Atspi is None:
@@ -448,12 +546,14 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
                 "draft": "", "screen": "", "source": "none"}
 
     boxed = False
+    focused = None
 
     def note(node, role, ss):
-        nonlocal focus, boxed
+        nonlocal focus, boxed, focused
         kind = _focus_kind(node, role, ss, Atspi)
         if kind == "password" or focus in ("", "none") or (kind == "text" and focus.startswith("role:")):
             focus = kind
+            focused = node if kind == "text" else None
         if box_out and not boxed and kind == "text":
             b = field_box(node, roots, Atspi)
             if b:
@@ -470,14 +570,8 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         if focus == "password":
             break
 
-    password = False
-    draft = ""
-    before_caret = ""
-    lines: list[str] = []
-    seen: set[str] = set()
     visited = 0
-    stack = [] if focus == "password" or (sensitivity_only and focus == "text") else list(reversed(roots))
-
+    stack = list(reversed(roots)) if focus not in ("password", "text") else []
     while stack and visited < max_nodes and time.monotonic() < deadline:
         node = stack.pop()
         visited += 1
@@ -485,49 +579,17 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
             role = _role(node, Atspi)
             if role in SKIP_SUBTREE_ROLES:
                 continue
-            ss = node.get_state_set()
-            if ss:
-                if ss.contains(Atspi.StateType.DEFUNCT):
-                    continue
-                if role not in ("application", "frame", "window", "panel", "filler", "scroll-pane", "document-web", "document-frame"):
-                    if not ss.contains(Atspi.StateType.SHOWING) and not ss.contains(Atspi.StateType.VISIBLE):
-                        continue
-                focused = ss.contains(Atspi.StateType.FOCUSED)
-                editable = ss.contains(Atspi.StateType.EDITABLE)
-            else:
-                focused = False
-                editable = False
-
-            if focused:
-                note(node, role, ss)
-                if focus == "password":
-                    password = True
+            states = node.get_state_set()
+            if states and states.contains(Atspi.StateType.DEFUNCT):
+                continue
+            if states and states.contains(Atspi.StateType.FOCUSED):
+                note(node, role, states)
+                if focus in ("password", "text"):
                     break
-                if sensitivity_only and focus == "text":
-                    break
-
-            if not sensitivity_only and focused and (editable or role in EDITABLE_ROLES):
-                raw_draft = _safe_text(node, Atspi.Text, 450)
-                if raw_draft.strip():
-                    draft = gate.screen_block(raw_draft, lines=6, limit=400)
-                split = _caret_split(node, Atspi.Text, 80, 0)
-                if split is not None:
-                    before_caret = split[0]
-
-            if not sensitivity_only and role in TEXT_ROLES:
-                txt = _safe_text(node, Atspi.Text, 400) if role in ("paragraph", "document-text", "terminal", "text", "entry") else ""
-                if not txt:
-                    txt = (node.get_name() or "").strip()
-                txt = re.sub(r"\s+", " ", txt).strip()
-                if len(txt) >= 3 and txt not in seen:
-                    seen.add(txt)
-                    lines.append(txt[:240])
-
-            cnt = min(node.get_child_count(), 60)
-            for c in range(cnt - 1, -1, -1):
-                ch = node.get_child_at_index(c)
-                if ch:
-                    stack.append(ch)
+            for i in range(min(node.get_child_count(), 60) - 1, -1, -1):
+                child = node.get_child_at_index(i)
+                if child is not None:
+                    stack.append(child)
         except Exception:
             continue
 
@@ -536,7 +598,15 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         return {"password": password, "private": True, "known": "", "why": why,
                 "draft": "", "screen": "", "source": "atspi" if password else "none"}
 
-    screen = gate.screen_block("\n".join(lines[-30:]), lines=16, limit=1200) if lines else ""
+    draft = screen = before_caret = ""
+    if focused is not None and not sensitivity_only:
+        raw_draft = _safe_text(focused, Atspi.Text, 450)
+        if raw_draft.strip():
+            draft = gate.screen_block(raw_draft, lines=6, limit=400)
+        split = _caret_split(focused, Atspi.Text, 80, 0)
+        if split is not None:
+            before_caret = split[0]
+        screen = nearby_conversation(focused, Atspi, deadline)
     return {
         "password": False,
         "private": False,
@@ -612,7 +682,9 @@ def main(argv: list[str]) -> int:
         i, j = rest.index("--field-box"), rest.index("--address")
         if i + 1 < len(rest) and j + 1 < len(rest) and rest[i + 1] and rest[j + 1]:
             box_out = (rest[i + 1], rest[j + 1])
-    res = collect(pid, cls, title, budget_s=budget, sensitivity_only="--sensitivity-only" in rest, box_out=box_out)
+    tty = rest[rest.index("--tty") + 1] if "--tty" in rest and rest[-1] != "--tty" else None
+    res = collect(pid, cls, title, budget_s=budget, sensitivity_only="--sensitivity-only" in rest,
+                  box_out=box_out, captured_tty=tty)
     if res is None:
         return 3          # no accessibility bus: no answer, which the privacy guard reads as "unknown"
     sys.stdout.write(json.dumps(res, ensure_ascii=False))

@@ -362,7 +362,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
             return _timing.mono_ms()
         return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
 
-    def _flush_timing() -> None:
+    def _flush_timing(transport: str = "ok") -> None:
         if last_byte_mono is not None and timing_dir and _timing is not None:
             try:
                 _timing.record_events(timing_dir, ["cleanup_last_byte"], ts_ms=last_byte_mono)
@@ -370,7 +370,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                 pass
         if timing_out:
             try:
-                payload = {"model": reported_model}
+                payload = {"model": reported_model, "transport": transport}
                 if first_byte_mono is not None:
                     payload["cleanup_first_byte"] = first_byte_mono
                 if last_byte_mono is not None:
@@ -440,8 +440,9 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                 if prev is not None and not release(prev):
                     held, lag = prev + lag, None
     except Exception as e:  # noqa: BLE001 - any failure: fall back, never crash mid-text
-        print(f"voxtype_pp_stream: {type(e).__name__}: {e}", file=sys.stderr)
-        _flush_timing()
+        # Error messages can contain an HTTP response body.
+        transport = "timeout" if isinstance(e, TimeoutError) else "error"
+        _flush_timing(transport)
         if not out.started:
             return EXIT_TRANSPORT, ""
         return fall_back()
