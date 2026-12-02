@@ -380,8 +380,10 @@ emit() {
     # the model's stray spaces go here and smart_join's leading one survives.
     # (A gate that joined the text into the field already trimmed it.)
     [ "$JOINED" = 1 ] || { text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"; }
-    # (A snippet, a private take and an edit are typed exactly as they are.)
-    if { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && [ "$MODE" != command ]; then
+    # (A snippet, a private take, an edit and a shell command are typed exactly as they are.)
+    if [ "$CLEANUP_REASON" = terminal_command ]; then
+      :
+    elif { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && [ "$MODE" != command ]; then
       text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
       [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
     elif [ "$VIA" != snippet ] && [ "$MODE" != command ] && [ "$FINISHED" != 1 ]; then
@@ -586,7 +588,7 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
     fi
     if [ "$MODE" = default ] && [ -n "$cls" ]; then
       case "$(printf '%s' "$cls" | tr '[:upper:]' '[:lower:]')" in
-        ghostty|kitty|alacritty|foot|wezterm|konsole|xterm|*terminal*|neovide|cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian)
+        ghostty|*.ghostty|kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx|neovide|cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian)
           MODE=terminal ;;
         zapzap|slack|discord|vesktop|webcord|telegram*|whatsapp*|signal*|beeper*|ferdium*|franz*)
           MODE=chat ;;
@@ -820,6 +822,12 @@ speed_context
 # pill marks the cleanup's changes against.
 ! current_take || [ "${PP_NO_HISTORY:-0}" = 1 ] || [ -s "$RT/live_text" ] || printf '%s\n' "$raw" 2>/dev/null >"$RT/live_text"
 
+# At a terminal's shell, a short take that sounds like an installed command is that command
+# ("New fetch" -> "neofetch"): matched against PATH and the shell's history, never sent anywhere.
+if [ "$MODE" = terminal ] && [ "${PP_TERMINAL_COMMANDS:-1}" = 1 ] && [ "$(wc -w <<< "$raw")" -le 4 ] \
+   && cmd=$(printf '%s' "$raw" | python3 -I "$SCRIPT_DIR/shuush_cmdfix.py" "${cls:-}" "${title:-}" 2>>"$PP_LOG"); then
+  VIA=rules; CLEANUP_REASON=terminal_command; emit "$cmd"
+fi
 # A single word or a numbers-only take has nothing for an LLM to improve (and raw digits sent to one only risk corruption).
 words=$(wc -w <<< "$raw")
 [ "$MODE" != command ] && { [ "$words" -lt 2 ] || [ "${NUMBERS_ONLY:-0}" = 1 ]; } && { VIA=short; emit "$raw"; }

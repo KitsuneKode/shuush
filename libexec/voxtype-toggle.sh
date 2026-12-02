@@ -301,7 +301,8 @@ start() {  # [profile]
     if [ -z "$profile" ]; then
         class=$(printf '%s' "$win" | jq -r '.class // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
         case "$class" in
-            ghostty|kitty|alacritty|foot|wezterm|konsole|xterm|*terminal*|neovide)
+            # Flatpak-style ids too: com.mitchellh.ghostty, org.wezfurlong.wezterm; kuwai's float-term/drop-term.
+            ghostty|*.ghostty|kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx|neovide)
                 profile=terminal ;;
             # Editors and agent apps: a composer that re-renders on every key, so one paste.
             cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian)
