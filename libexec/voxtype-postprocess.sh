@@ -499,6 +499,10 @@ emit() {
   if [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
     wl-copy -- "$text" </dev/null >/dev/null 2>&1 &
   fi
+  # Whether this take's cleanup saw the field and the screen: sizes only, never their text.
+  local ctx_field="${FIELD:-}" ctx_screen="${SCREEN_RAW:-}"
+  printf '%s  context  via=%s  field=%s  field_chars=%d  screen_chars=%d  app=%s\n' "$(date +%T)" "$VIA" \
+    "${CONTEXT_USED:-false}" "${#ctx_field}" "${#ctx_screen}" "${cls:-?}" >> "$PP_LOG" 2>/dev/null
   # History line (+ swaps/review flag, desktop notification when a dictation
   # needs a second look). Timings make "polishing felt slow" diagnosable:
   # pp_ms is this whole script, llm_ms just the model call. Backgrounded
