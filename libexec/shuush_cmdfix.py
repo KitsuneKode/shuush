@@ -41,8 +41,11 @@ def executables(path: str | None = None) -> set[str]:
 
 
 def history_commands(path: str | None = None) -> set[str]:
-    """First words of the shell's recent commands (zsh extended history or plain lines)."""
-    path = path or os.environ.get("HISTFILE") or os.path.expanduser("~/.zsh_history")
+    """First words of the shell's recent commands (zsh extended history, fish, or plain lines)."""
+    import shuush_shell_ctx
+    path = path or shuush_shell_ctx.history_file()
+    if not path:
+        return set()
     try:
         with open(path, "rb") as f:
             lines = f.read().decode("utf-8", "replace").splitlines()[-HISTORY_LINES:]
@@ -50,7 +53,7 @@ def history_commands(path: str | None = None) -> set[str]:
         return set()
     out = set()
     for line in lines:
-        line = re.sub(r"^: \d+:\d+;", "", line).strip()
+        line = re.sub(r"^(: \d+:\d+;|- cmd: )", "", line).strip()
         word = line.split(maxsplit=1)[0] if line else ""
         if re.fullmatch(r"[a-z0-9][a-z0-9._+-]{1,40}", word):
             out.add(word)

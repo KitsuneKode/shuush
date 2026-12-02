@@ -295,6 +295,15 @@ start() {  # [profile]
             ktxt=$(timeout 0.35 kitten @ --to "unix:${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid" get-text --match state:focused --extent screen)
             ctx=$(jq -c --arg s "$ktxt" '.screen=$s' <<< "$ctx")
         fi
+        # Any terminal (Ghostty can't be read at all): the shell's folder, branch, file and script
+        # names and recent command names, added to an answer the privacy check already gave.
+        case "$(tr '[:upper:]' '[:lower:]' <<< "$w_cls")" in
+            ghostty|*.ghostty|kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx)
+                if [ "${sc_on:-1}" = 1 ] && [ -n "$ctx" ] && jq -e '(.private == false) and (.password == false)' <<< "$ctx" >/dev/null 2>&1 \
+                   && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "$w_pid" 2>/dev/null) && [ -n "$shtxt" ]; then
+                    ctx=$(jq -c --arg s "$shtxt" '.screen = (if (.screen // "") == "" then $s else .screen + "\n" + $s end)' <<< "$ctx")
+                fi ;;
+        esac
         printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
     ) 9>&- >/dev/null 2>&1 &
     profile="${1:-}"
