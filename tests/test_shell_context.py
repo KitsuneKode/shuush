@@ -75,3 +75,20 @@ def test_home_is_shown_as_tilde(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "code").mkdir()
     assert S.describe(str(tmp_path / "code"), history=os.devnull).startswith("shell folder: ~/code")
+
+
+def test_vocabulary_terms_are_names_without_extensions_and_no_arguments(tmp_path):
+    p = project(tmp_path)
+    hist = tmp_path / "hist"
+    hist.write_text(": 1796000000:0;lazygit --path /secret/place\n")
+    t = S.terms(str(p), history=str(hist))
+    assert t[0] == "lazygit"
+    for want in ("dev", "test:unit", "voice", "commands", "README", "package", "src"):
+        assert want in t, want
+    assert "/secret/place" not in t and "--path" not in t
+    assert all(3 <= len(w) <= 30 for w in t)
+
+
+def test_terms_mode_prints_an_empty_list_without_a_shell(capsys):
+    assert S.main(["x", "--terms", str(2 ** 22 + 7)]) == 1
+    assert capsys.readouterr().out.strip() == "[]"

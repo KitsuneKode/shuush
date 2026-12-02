@@ -7,7 +7,9 @@ in /proc. One terminal process can hold many shells (Ghostty, kitty --single-ins
 terminal was used last is the one being dictated into. Never the commands' arguments (they can hold
 secrets), never file contents.
 
-    shuush_shell_ctx.py WINDOW_PID     prints a few short lines, or nothing
+    shuush_shell_ctx.py WINDOW_PID           prints a few short lines, or nothing
+    shuush_shell_ctx.py --terms WINDOW_PID   prints the same names as a JSON list, for the speech
+                                             model's vocabulary ([] when no shell is found)
 """
 import json
 import os
@@ -169,17 +171,42 @@ def describe(cwd: str, history: str | None = None, shell_pid: int | None = None)
     return "\n".join(lines)
 
 
+MAX_TERMS = 80
+
+
+def terms(cwd: str, history: str | None = None, shell_pid: int | None = None) -> list[str]:
+    """Words worth hearing right at this prompt: command and script names, the branch's words, and
+    file and folder names without their extensions."""
+    out: list[str] = []
+    branch = git_branch(cwd)
+    words = recent_commands(history, shell_pid) + scripts(cwd) + re.split(r"[/_-]", branch)
+    words += [re.sub(r"\.[A-Za-z0-9]{1,5}$", "", n.rstrip("/")) for n in names(cwd)]
+    for w in words:
+        w = w.strip()
+        if 3 <= len(w) <= 30 and not w.isdigit() and w not in out:
+            out.append(w)
+    return out[:MAX_TERMS]
+
+
 def main(argv: list[str]) -> int:
+    as_terms = len(argv) > 1 and argv[1] == "--terms"
+    if as_terms:
+        argv = argv[1:]
     try:
         pid = int(argv[1])
     except (IndexError, ValueError):
+        if as_terms:
+            print("[]")
         return 1
     shell = last_used(shells_under(pid))
-    if shell is None:
-        return 1
     try:
-        cwd = os.readlink(f"/proc/{shell}/cwd")
+        cwd = os.readlink(f"/proc/{shell}/cwd") if shell is not None else ""
     except OSError:
+        cwd = ""
+    if as_terms:
+        print(json.dumps(terms(cwd, shell_pid=shell) if cwd else []))
+        return 0 if cwd else 1
+    if not cwd:
         return 1
     print(describe(cwd, shell_pid=shell))
     return 0
