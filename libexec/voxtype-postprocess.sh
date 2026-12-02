@@ -9,7 +9,7 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
 MODE="${1:-default}"     # invoked as: voxtype-postprocess.sh [default|terminal|chat|command]
 PROFILE_ARG=""           # set when voxtype ran a [profiles.*] command (see deliver)
 case "${1:-default}" in default) ;; *) PROFILE_ARG="$1" ;; esac
-T0=$(date +%s%3N)
+T0=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
 raw=$(cat)
 RT="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
 mkdir -p "$RT" 2>/dev/null || true
@@ -40,7 +40,7 @@ CLEANUP_MODEL=""
 CLEANUP_REASON=""
 FINISHED=0   # the gate already ran finish on the text being typed
 JOINED=0     # ... and fitted it into the field's text (leading space included)
-printf '%s  invoked  mode=%s  in=%dB\n' "$(date +%T)" "$MODE" "${#raw}" >> "$PP_LOG"
+printf '%(%T)T  invoked  mode=%s  in=%dB\n' -1 "$MODE" "${#raw}" >> "$PP_LOG"
 RAW_ORIG="$raw"
 # Streaming (voxtype reads our stdout as it arrives and types each piece:
 # [output.post_process] streaming = true sets VOXTYPE_STREAM_OUTPUT=1). The
@@ -136,18 +136,19 @@ if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ]; then
       [ "$BAD_ID" = 1 ] && _hargs+=(--bad-id)
       [ -n "${VOXTYPE_TAKE_ID:-}" ] && _hargs+=(--tagged)
       if printf '%s' "$raw" | python3 -I "$SCRIPT_DIR/shuush_deliver.py" "${_hargs[@]}" 2>>"$PP_LOG"; then
-        printf '%s  handoff  take=%s  mode=%s\n' "$(date +%T)" "${TAKE:-none}" "$MODE" >> "$PP_LOG"
+        printf '%(%T)T  handoff  take=%s  mode=%s\n' -1 "${TAKE:-none}" "$MODE" >> "$PP_LOG"
         exit 0
       fi
-      printf '%s  handoff  failed -> inline daemon fallback\n' "$(date +%T)" >> "$PP_LOG"
+      printf '%(%T)T  handoff  failed -> inline daemon fallback\n' -1 >> "$PP_LOG"
     else
-      printf '%s  handoff  daemon lacks fallback_on_empty -> inline daemon fallback\n' "$(date +%T)" >> "$PP_LOG"
+      printf '%(%T)T  handoff  daemon lacks fallback_on_empty -> inline daemon fallback\n' -1 >> "$PP_LOG"
     fi
   fi
 fi
 
 current_take() {
-  [ -z "$TAKE" ] || [ "$TAKE" = "$(cat "$RT/current_capture" 2>/dev/null)" ]
+  local current
+  [ -z "$TAKE" ] || { current=$(<"$RT/current_capture") 2>/dev/null && [ "$TAKE" = "$current" ]; }
 }
 
 # Shuush's own input method (PP_IME=shuush, off by default; the toggle starts
@@ -181,7 +182,7 @@ deliver() {
        && grep -qE '^[[:space:]]*fallback_on_empty[[:space:]]*=[[:space:]]*false' "$CONF/config.toml" 2>/dev/null \
        && cap handoff \
        && printf '%s' "$1" | "$IME" commit --take "$IME_TAKE" >/dev/null 2>&1; then
-      printf '%s  ime commit  %dB\n' "$(date +%T)" "${#1}" >> "$PP_LOG"
+      printf '%(%T)T  ime commit  %dB\n' -1 "${#1}" >> "$PP_LOG"
       if [ -d "$RT/takes/$IME_TAKE" ]; then
         printf '%s' "${#1}" > "$RT/takes/$IME_TAKE/ime_committed.tmp" \
           && mv -f "$RT/takes/$IME_TAKE/ime_committed.tmp" "$RT/takes/$IME_TAKE/ime_committed"
@@ -371,7 +372,7 @@ emit() {
      && [ "${verdict%%$'\n'*}" = send ]; then
     text="${verdict#*$'\n'}"
     SPOKEN_SEND=1
-    printf '%s  spoken send  take=%s\n' "$(date +%T)" "$TAKE" >> "$PP_LOG"
+    printf '%(%T)T  spoken send  take=%s\n' -1 "$TAKE" >> "$PP_LOG"
   fi
   # Vocabulary spelled exactly (gate finish); and when no model answered, the
   # raw words without the sounds that are never words (gate fallback).
@@ -420,7 +421,7 @@ emit() {
   # and leave focus checking, smart_join, clipboard, and history to the worker.
   if [ "${PP_WORKER_CLEANUP:-0}" = 1 ]; then
     if [ -n "${PP_META_OUT:-}" ]; then
-      _pp_ms=$(( $(date +%s%3N) - T0 ))
+      _pp_ms=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - T0 ))
       jq -nc \
         --arg via "$VIA" \
         --arg mode "$MODE" \
@@ -474,11 +475,11 @@ emit() {
   fi
   if current_take; then
     if [ "$VIA" != private ] && [ "$MODE" != command ] && [ -n "$text" ]; then
-      printf '%s\n%s' "$(date +%s%3N)" "${text# }" > "$RT/pp_final.$$" && mv "$RT/pp_final.$$" "$RT/pp_final"
+      printf '%s\n%s' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "${text# }" > "$RT/pp_final.$$" && mv "$RT/pp_final.$$" "$RT/pp_final"
     else
       rm -f "$RT/pp_final"
     fi
-    printf '%s %s %s %s\n' "$(date +%s%3N)" "$VIA" "$TAKE" "${POOL_NOTE:--}" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
+    printf '%s %s %s %s\n' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "$VIA" "$TAKE" "${POOL_NOTE:--}" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
   fi
   if [ "$VIA" = private ]; then
     rm -f "$CAPTURE"/take_{selection,screen_ctx.json,clip_start,clip} "$CAPTURE/command_selection"
@@ -501,7 +502,7 @@ emit() {
   fi
   # Whether this take's cleanup saw the field and the screen: sizes only, never their text.
   local ctx_field="${FIELD:-}" ctx_screen="${SCREEN_RAW:-}"
-  printf '%s  context  via=%s  field=%s  field_chars=%d  screen_chars=%d  app=%s\n' "$(date +%T)" "$VIA" \
+  printf '%(%T)T  context  via=%s  field=%s  field_chars=%d  screen_chars=%d  app=%s\n' -1 "$VIA" \
     "${CONTEXT_USED:-false}" "${#ctx_field}" "${#ctx_screen}" "${cls:-?}" >> "$PP_LOG" 2>/dev/null
   # History line (+ swaps/review flag, desktop notification when a dictation
   # needs a second look). Timings make "polishing felt slow" diagnosable:
@@ -510,7 +511,7 @@ emit() {
   # Python start-up was ~40ms on every insert.
   RV_TAKE_ID="$TAKE" RV_TAGGED="${VOXTYPE_TAKE_ID:+1}" RV_DISPOSITION="$disposition" RV_TARGET="$TARGET" RV_SESSION_ID="$SESSION_ID" \
   RV_TS="$(date -Is)" RV_MODE="$MODE" RV_VIA="$VIA" RV_RAW="$RAW_ORIG" RV_CLEAN="$text" \
-  RV_PP="$(( $(date +%s%3N) - T0 ))" RV_LLM="$LLM_MS" RV_T0="$T0" RV_SCREEN_TERMS="${PP_SCREEN_TERMS:-}" \
+  RV_PP="$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - T0 ))" RV_LLM="$LLM_MS" RV_T0="$T0" RV_SCREEN_TERMS="${PP_SCREEN_TERMS:-}" \
   RV_CONTEXT_USED="${CONTEXT_USED:-false}" RV_MODEL="$CLEANUP_MODEL" RV_CLEANUP_NOTE="$POOL_NOTE" RV_CLEANUP_REASON="$CLEANUP_REASON" \
   RV_APP_CLASS="${cls:-}" RV_DELIVERY_MODE="daemon" RV_DELIVERY_METHOD="${disposition:-daemon}" \
     python3 "$SCRIPT_DIR/voxtype-review.py" </dev/null >/dev/null 2>&1 &
@@ -558,10 +559,22 @@ DRAFT_RAW=""
 AT_SPI_PASSWORD=0
 SEL_RAW=""
 CLIP_RAW=""
-PP_SCREEN_CONTEXT=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-PP_APP_CONTEXT=$(sed -n 's/^PP_APP_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-PP_CLIPBOARD_CONTEXT=$(sed -n 's/^PP_CLIPBOARD_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-PP_PRIVATE_GUARD=$(sed -n 's/^PP_PRIVATE_GUARD=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
+# Read these literal flags together without sourcing the provider settings
+# here. Match the first 0 or 1 and keep the last matching line for each key.
+PP_SCREEN_CONTEXT="" PP_APP_CONTEXT="" PP_CLIPBOARD_CONTEXT="" PP_PRIVATE_GUARD=""
+read_context_flags() {
+  local line setting
+  while IFS= read -r line || [ -n "$line" ]; do
+    setting="${line#*=}"
+    case "$line" in
+      PP_SCREEN_CONTEXT=[01]*) PP_SCREEN_CONTEXT="${setting:0:1}" ;;
+      PP_APP_CONTEXT=[01]*) PP_APP_CONTEXT="${setting:0:1}" ;;
+      PP_CLIPBOARD_CONTEXT=[01]*) PP_CLIPBOARD_CONTEXT="${setting:0:1}" ;;
+      PP_PRIVATE_GUARD=[01]*) PP_PRIVATE_GUARD="${setting:0:1}" ;;
+    esac
+  done 2>/dev/null < "$CONF/postprocess.env" || true
+}
+read_context_flags
 
 if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   age=99999
@@ -643,9 +656,9 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   if [ "$CTX_PRIVATE" != 0 ] || [ "$PRIVACY" = unknown ]; then
     if [ -n "$IME_FIELD" ] && [ "$(stat -Lc %s "$IME_FIELD" 2>/dev/null || echo 262145)" -le 262144 ] \
        && jq -e '(.before | type == "string") and (.after | type == "string")' "$IME_FIELD" >/dev/null 2>&1; then
-      printf '%s  known  input method (%s)\n' "$(date +%T)" "${CTX_WHY:-$PRIVACY}" >> "$PP_LOG"
+      printf '%(%T)T  known  input method (%s)\n' -1 "${CTX_WHY:-$PRIVACY}" >> "$PP_LOG"
     else
-      printf '%s  private  %s\n' "$(date +%T)" "${CTX_WHY:-unknown field}" >> "$PP_LOG"
+      printf '%(%T)T  private  %s\n' -1 "${CTX_WHY:-unknown field}" >> "$PP_LOG"
       emit_private unknown
     fi
   fi
@@ -767,7 +780,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   has_snip="${has_snip#x}"
   printf -v snip_hit '%b' "${snip_hit#x}"
   if [ -n "$why" ]; then
-    printf '%s  private  %s\n' "$(date +%T)" "$why" >> "$PP_LOG"
+    printf '%(%T)T  private  %s\n' -1 "$why" >> "$PP_LOG"
     emit_private
   fi
   if [ "$prep_empty" = 1 ]; then
@@ -1063,7 +1076,7 @@ $REQ"
     {role:"user", content:$r}
   ]')
   MESSAGES_LOCAL="$MESSAGES"
-  printf '%s  command  selection=%dB\n' "$(date +%T)" "${#SEL}" >> "$PP_LOG"
+  printf '%(%T)T  command  selection=%dB\n' -1 "${#SEL}" >> "$PP_LOG"
 fi
 
 # Reject outputs that are replies, not cleanups: assistant preambles, or a
@@ -1152,7 +1165,7 @@ pool_order() {
     for p in $keep; do [[ " $sorted " == *" $p "* ]] || sorted+=" $p"; done
     keep=$sorted
   fi
-  [ -n "$POOL_SKIPPED" ] && printf '%s  pool  skip%s (out until reset)\n' "$(date +%T)" "$POOL_SKIPPED" >> "$PP_LOG"
+  [ -n "$POOL_SKIPPED" ] && printf '%(%T)T  pool  skip%s (out until reset)\n' -1 "$POOL_SKIPPED" >> "$PP_LOG"
   PP_ORDER=${keep# }
 }
 # Read again at each use: the proxy may have just found the key out.
@@ -1227,7 +1240,7 @@ if [[ "$PP_ORDER" == *" local" ]] && [[ "$PP_LOCAL_RESERVE_MS" =~ ^[0-9]{1,5}$ ]
 fi
 DEADLINE_MS=$TOTAL_DEADLINE_MS
 remain_sec() {
-  awk -v d="$DEADLINE_MS" -v n="$(date +%s%3N)" 'BEGIN {
+  awk -v d="$DEADLINE_MS" -v n="$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" 'BEGIN {
     left = (d - n) / 1000
     if (left < 0) left = 0
     printf "%.2f", left
@@ -1236,7 +1249,7 @@ remain_sec() {
 # Preferred cap in seconds, never past the budget, "0.00" when starting
 # another call would only add a wait.
 cap_sec() {
-  awk -v pref="$1" -v d="$DEADLINE_MS" -v n="$(date +%s%3N)" 'BEGIN {
+  awk -v pref="$1" -v d="$DEADLINE_MS" -v n="$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" 'BEGIN {
     left = (d - n) / 1000
     if (left < 0.4) { print "0.00"; exit }
     if (left < pref + 0) pref = left
@@ -1273,12 +1286,12 @@ stream_call() {  # url key body
     fi
     local t0
     [ "$2" = "" ] || [ "$2" = proxy ] || pool_hdr
-    t0=$(date +%s%3N)
+    t0=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
     PP_KEY="$2" PP_TIMING_DIR="$tdir" PP_STREAM_TIMING_OUT="$SDIR/stream_timing.json" PP_HEADERS_OUT="${POOL_HDR:-}" \
         python3 -I "$SCRIPT_DIR/voxtype_pp_stream.py" "$1" "$SDIR/body" "$SDIR/raw" "$SDIR/final" \
         2>>"$PP_LOG"
     STREAM_RC=$?
-    pool_note "$(( $(date +%s%3N) - t0 ))"
+    pool_note "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t0 ))"
     if [ -f "$SDIR/stream_timing.json" ]; then
         CLEANUP_MODEL=$(jq -r '.model // empty' "$SDIR/stream_timing.json" 2>/dev/null || true)
         CLEANUP_FIRST_MS=$(jq -r '.cleanup_first_byte // empty' "$SDIR/stream_timing.json" 2>/dev/null || true)
@@ -1363,13 +1376,13 @@ try_groq() {
     fi
     POOL_KEY=GROQ_API_KEY POOL_PROV=groq
     pool_hdr
-    t0=$(date +%s%3N)
+    t0=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
     answer=$(curl -fsS --connect-timeout 2 --max-time "$t" https://api.groq.com/openai/v1/chat/completions \
         ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$key") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$body" 2>/dev/null)
     parse_answer "$answer" '.choices[0].message.content // empty'
-    pool_note "$(( $(date +%s%3N) - t0 ))"
+    pool_note "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t0 ))"
 }
 
 # A reasoning model's <think> block, over any number of lines, and one left
@@ -1409,13 +1422,13 @@ try_compat() {  # url key body [max_seconds]
     fi
     local t0 answer error=""
     [ "$2" = proxy ] || pool_hdr
-    t0=$(date +%s%3N)
+    t0=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
     answer=$(curl -sS --fail-with-body --connect-timeout 2 --max-time "$t" "$1" \
         ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$2") -H "Content-Type: application/json" \
         -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$3" 2>/dev/null) || { error="$answer"; answer=""; }
     parse_answer "$answer" '.choices[0].message.content // empty'
-    pool_note "$(( $(date +%s%3N) - t0 ))" "$error"
+    pool_note "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t0 ))" "$error"
 }
 body_for() {  # model [extra-json]
     jq -nc --argjson msgs "$MESSAGES" --arg m "$1" --argjson x "${2:-{\}}" \
@@ -1471,18 +1484,18 @@ for provider in $PP_ORDER; do
         local) DEADLINE_MS=$TOTAL_DEADLINE_MS ;;
         groq|groq2)
             if [ "$GROQ_DEADLINE_MS" = 0 ]; then
-                GROQ_DEADLINE_MS=$(( $(date +%s%3N) + PP_GROQ_TIMEOUT_MS ))
+                GROQ_DEADLINE_MS=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 + PP_GROQ_TIMEOUT_MS ))
             fi
             (( GROQ_DEADLINE_MS >= DEADLINE_MS )) || DEADLINE_MS=$GROQ_DEADLINE_MS
             ;;
     esac
     left=$(remain_sec)
     if [ "$left" = 0.00 ]; then
-        printf '%s  budget  left=%ss  skip %s\n' "$(date +%T)" "$left" "$provider" >> "$PP_LOG"
+        printf '%(%T)T  budget  left=%ss  skip %s\n' -1 "$left" "$provider" >> "$PP_LOG"
         CLEANUP_REASON=budget
         continue
     fi
-    t_llm=$(date +%s%3N)
+    t_llm=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
     out=""
     POOL_KEY="" POOL_PROV="" CLEANUP_MODEL=""
     case "$provider" in
@@ -1496,7 +1509,7 @@ for provider in $PP_ORDER; do
         openrouter) try_openrouter ;;
         *) continue ;;
     esac
-    LLM_MS=$(( $(date +%s%3N) - t_llm ))
+    LLM_MS=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
     if [ -n "$out" ] && [ -z "$CLEANUP_MODEL" ]; then
         case "$provider" in
             groq|groq2) CLEANUP_MODEL="${PP_GROQ_MODEL:-qwen/qwen3.8-27b}" ;;
@@ -1528,12 +1541,12 @@ for provider in $PP_ORDER; do
     if [ "$STREAMED" != 1 ] && [ -n "$out" ]; then
         if gated=$(printf '%s' "$out" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG"); then
             if [ -n "$gated" ]; then
-                [ "$gated" != "$out" ] && printf '%s  gate  restored heard words or spelling\n' "$(date +%T)" >> "$PP_LOG"
+                [ "$gated" != "$out" ] && printf '%(%T)T  gate  restored heard words or spelling\n' -1 >> "$PP_LOG"
                 out=$gated
                 FINISHED=1
             fi
         else
-            printf '%s  %s  rejected(invariants)  llm=%dms\n' "$(date +%T)" "$provider" "$LLM_MS" >> "$PP_LOG"
+            printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$provider" "$LLM_MS" >> "$PP_LOG"
             out=""
             CLEANUP_REASON=rejected
             continue
@@ -1546,7 +1559,7 @@ for provider in $PP_ORDER; do
     fi
     if [ -n "$out" ]; then
         CLEANUP_REASON=rejected
-        printf '%s  %s  rejected  llm=%dms\n' "$(date +%T)" "$provider" "$LLM_MS" >> "$PP_LOG"
+        printf '%(%T)T  %s  rejected  llm=%dms\n' -1 "$provider" "$LLM_MS" >> "$PP_LOG"
     fi
 done
 CLEANUP_MODEL=""

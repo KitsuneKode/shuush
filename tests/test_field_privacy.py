@@ -328,6 +328,22 @@ def test_a_known_field_is_cleaned(tmp_path, box, cloud):
     assert len(calls) == 1 and not (d / "pp_private").exists()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_last_literal_screen_flag_wins(tmp_path, box, cloud, enabled):
+    url, calls = cloud
+    config = tmp_path / "config/voxtype/postprocess.env"
+    config.write_text(
+        f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n"
+        f"PP_SCREEN_CONTEXT={int(not enabled)}\nPP_SCREEN_CONTEXT={int(enabled)} # final setting"
+    )
+    _, _, take = _take(tmp_path, "known:atspi", dict(KNOWN, screen="Synthetic fixture reference"))
+    run(dict(box, VOXTYPE_TAKE_ID=take), LIBEXEC / "voxtype-postprocess.sh",
+        text="Please test the cleanup provider now.")
+    assert len(calls) == 1
+    prompt = json.loads(calls[0])["messages"][-1]["content"]
+    assert ("Synthetic fixture reference" in prompt) == enabled
+
+
 @pytest.mark.parametrize("privacy,ctx", [
     ("unknown:no focused field", UNKNOWN),
     ("unknown:no answer", None),               # the probe never answered at the start; nor now (no bus here)
