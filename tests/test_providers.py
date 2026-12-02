@@ -415,3 +415,44 @@ def test_a_leading_line_of_only_punctuation_is_not_typed(tmp_path, take_env, rep
         server.server_close()
         thread.join()
     assert out == "Send the report on Monday."
+
+
+def test_a_long_take_waits_for_a_slow_groq_and_never_tries_the_cpu_model(tmp_path, take_env):
+    """A 70-word take used to give Groq 1.4 s and then a CPU model that could not read the prompt
+    in time, so a Groq answer at 2 s was lost and the take typed raw (2026-12-02)."""
+    paths = []
+    words = ("we should send the report on monday after the review " * 7).split()[:70]
+    cleaned = " ".join(words).capitalize() + "."
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            paths.append(self.path)
+            if self.path == "/openai/v1/chat/completions":
+                time.sleep(2.0)
+                body = json.dumps({"model": "groq-fixture",
+                                   "choices": [{"message": {"content": cleaned}}]}).encode()
+            else:
+                body = b'{"model":"local-fixture","message":{"content":"local"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        (tmp_path / "config/voxtype/postprocess.env").write_text(
+            f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            'PP_LOCAL_RESERVE_MS=2500\nPP_KEEP_ON_CLIPBOARD=0\nPP_STREAM=0\n')
+        try:
+            out, pill = run_take(tmp_path, take_env, text=" ".join(words))
+        finally:
+            server.shutdown()
+            thread.join()
+    assert paths == ["/openai/v1/chat/completions"]
+    assert out == cleaned and pill[1] == "groq"

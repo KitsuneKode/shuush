@@ -1208,9 +1208,17 @@ export PP_MAXTOK_LOCAL=${PP_MAXTOK_LOCAL:-$(( RAW_WORDS * 2 > 512 ? RAW_WORDS * 
 # Long answers need more generation time. An explicit timeout applies to
 # both the proxy and any direct retry, including streamed replies.
 if [[ ! "$PP_GROQ_TIMEOUT_MS" =~ ^[1-9][0-9]{2,4}$ ]]; then
-  PP_GROQ_TIMEOUT_MS=$(( 1250 + (RAW_WORDS > 40 ? (RAW_WORDS - 40) * 5 : 0) ))
-  (( PP_GROQ_TIMEOUT_MS <= 2500 )) || PP_GROQ_TIMEOUT_MS=2500
+  # Groq answers in 0.3 s most of the time but often takes 1-4 s; a 1.4 s cap
+  # typed a 70-word take raw (2026-12-02).
+  PP_GROQ_TIMEOUT_MS=$(( 2500 + (RAW_WORDS > 40 ? (RAW_WORDS - 40) * 10 : 0) ))
+  (( PP_GROQ_TIMEOUT_MS <= 6000 )) || PP_GROQ_TIMEOUT_MS=6000
   [ "$MODE" != command ] || PP_GROQ_TIMEOUT_MS=4000
+fi
+# A CPU model cannot read a long take's prompt in time: it only held the cloud
+# back, then was cut off too.
+if [[ " $PP_ORDER " == *" local "* && "$PP_ORDER" != local* ]] \
+    && (( RAW_WORDS > ${PP_LOCAL_MAX_WORDS:-40} )); then
+  PP_ORDER=$(printf '%s' " $PP_ORDER " | sed 's/ local / /; s/^ *//; s/ *$//')
 fi
 TOTAL_DEADLINE_MS=$((T0 + PP_BUDGET_MS))
 CLOUD_DEADLINE_MS=$TOTAL_DEADLINE_MS

@@ -336,11 +336,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status: int, body: bytes) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        # The caller gives up when its budget runs out; its answer has nowhere to go.
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def _from_shuush(self) -> bool:
         """Only shuush's own scripts: a browser sends Origin or Sec-Fetch-*, and a
