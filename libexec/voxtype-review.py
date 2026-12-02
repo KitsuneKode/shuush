@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 
@@ -225,6 +226,7 @@ def main() -> int:
         timing_compact = shuush_timing.compact_for_history(summary)
 
     row: dict = {
+        "history_id": uuid.uuid4().hex,
         "ts": e.get("RV_TS"), "mode": e.get("RV_MODE"), "via": via,
         "pp_ms": int(e.get("RV_PP", 0)), "llm_ms": int(e.get("RV_LLM", 0)),
         "audio_ms": audio_ms, "outcome": disposition, "take_id": take,
@@ -245,8 +247,10 @@ def main() -> int:
     if timing_compact:
         row["timing"] = timing_compact
 
-    with locked(hist), hist.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    with locked(hist):
+        fd = os.open(hist, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     # Record rule applications and feed safe swaps to candidate tracking.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -314,6 +318,12 @@ def main() -> int:
                     start_new_session=True)
             except OSError:
                 pass
+    from shuush_memory import refresh, retention_days
+    conf = Path(e.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
+    try:
+        refresh(hist, conf / "memory.md", retention_days(conf), daily=True)
+    except (OSError, ValueError):
+        pass
     return 0
 
 

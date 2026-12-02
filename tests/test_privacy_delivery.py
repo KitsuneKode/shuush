@@ -26,7 +26,7 @@ def box(tmp_path):
     for name in ("wpctl", "notify-send", "wl-paste", "niri", "swaymsg", "qs", "kitten"):
         _write_exec(commands / name, "#!/bin/sh\nexit 1\n")
     _write_exec(commands / "hyprctl", '#!/bin/sh\n[ "$1" = activewindow ] && cat "$HOME/window"\n')
-    _write_exec(commands / "wl-copy", '#!/bin/sh\nprintf "%s" "$*" > "$HOME/copied"; cat >> "$HOME/copied"\n')
+    _write_exec(commands / "wl-copy", '#!/bin/sh\n[ "$*" = "--sensitive --type text/plain" ] || exit 2\ncat > "$HOME/copied"\n')
     _write_exec(commands / "voxtype", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/commands"\n')
     (tmp_path / "home/window").write_text(json.dumps({"address": "0xa", "pid": 1, "class": "kitty"}))
     conf = tmp_path / "config/voxtype"

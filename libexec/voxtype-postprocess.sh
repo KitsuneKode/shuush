@@ -498,7 +498,7 @@ emit() {
   keep_clip="${PP_KEEP_ON_CLIPBOARD:-}"
   [ -z "$keep_clip" ] && keep_clip=$(sed -n 's/^PP_KEEP_ON_CLIPBOARD=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
   if [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
-    wl-copy -- "$text" </dev/null >/dev/null 2>&1 &
+    (printf '%s' "$text" | wl-copy --sensitive --type text/plain) >/dev/null 2>&1 &
   fi
   # Whether this take's cleanup saw the field and the screen: sizes only, never their text.
   local ctx_field="${FIELD:-}" ctx_screen="${SCREEN_RAW:-}"
@@ -736,10 +736,11 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   --argjson screen_ctx "$([ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && echo true || echo false)" \
   --argjson private_guard "$([ "${PP_PRIVATE_GUARD:-1}" = 1 ] && echo true || echo false)" \
   --argjson atspi_password "$([ "$AT_SPI_PASSWORD" = 1 ] && echo true || echo false)" \
+  --argjson replay "$([ "${PP_HISTORY_RETRY:-0}" = 1 ] && echo true || echo false)" \
   '{raw:$ENV.PPX_RAW, mode:$mode, cls:$cls, title:$ENV.PPX_TITLE, screen_raw:$ENV.PPX_SCREEN,
     draft_raw:$ENV.PPX_DRAFT, sel_raw:$ENV.PPX_SEL, clip_raw:$ENV.PPX_CLIP, app_ctx:$app_ctx, screen_ctx:$screen_ctx,
     private_guard:$private_guard, atspi_password:$atspi_password,
-    profile:$profile, field_path:$field, before_caret:$ENV.PPX_CARET, include_vocab:true}' \
+    profile:$profile, field_path:$field, before_caret:$ENV.PPX_CARET, include_vocab:true, replay:$replay}' \
   | python3 -I "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
   select(length == 1) | .[0] | select((.private_why | type == "string") and
     (.private_why != "" or .empty == true or (.snippet | type == "string") or
@@ -770,11 +771,12 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.join_after // "" | tostring),
   "x" + (if .model == false then "0" else "1" end),
   "x" + (.names // "" | tostring),
-  "x" + (.vocab // "" | tostring)
+  "x" + (.vocab // "" | tostring),
+  "x" + (.memory // "" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
     PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
-    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB <<<"$prep_tsv"
+    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB MEMORY <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
   has_snip="${has_snip#x}"
@@ -813,6 +815,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   USE_MODEL="${USE_MODEL#x}"
   printf -v PP_NAMES '%b' "${PP_NAMES#x}"
   printf -v VOCAB '%b' "${VOCAB#x}"
+  printf -v MEMORY '%b' "${MEMORY#x}"
 else
   emit_private
 fi
@@ -841,7 +844,7 @@ speed_context
 
 # At a terminal's shell, a short take that sounds like an installed command is that command
 # ("New fetch" -> "neofetch"): matched against PATH and the shell's history, never sent anywhere.
-if [ "$MODE" = terminal ] && [ "${PP_TERMINAL_COMMANDS:-1}" = 1 ] && [ "$(wc -w <<< "$raw")" -le 4 ] \
+if [ "${PP_HISTORY_RETRY:-0}" != 1 ] && [ "$MODE" = terminal ] && [ "${PP_TERMINAL_COMMANDS:-1}" = 1 ] && [ "$(wc -w <<< "$raw")" -le 4 ] \
    && cmd=$(printf '%s' "$raw" | python3 -I "$SCRIPT_DIR/shuush_cmdfix.py" "${cls:-}" "${title:-}" 2>>"$PP_LOG"); then
   VIA=rules; CLEANUP_REASON=terminal_command; emit "$cmd"
 fi
@@ -979,6 +982,10 @@ $DICT_LOCAL"
   fi
 fi
 DICT_LOCAL="${DICT_LOCAL:-$DICT}"
+if [ -n "$MEMORY" ]; then
+  DICT_LOCAL="<memory>$MEMORY</memory>
+$DICT_LOCAL"
+fi
 # The previous take went to the same provider as its own take, and a hint
 # names only words this take already holds: both go to every model.
 if [ -n "${CTX//[[:space:]]/}" ]; then
@@ -1025,7 +1032,7 @@ LOCAL_PROMPT='Edit the text inside <dictation>. Return only the edited transcrip
 Remove accidental repeated words and phrases, false starts and hesitation. Keep meaningful fillers, deliberate emphasis and repeated names or calls. Keep exact quotes, commands, paths and code.
 For a clear self-correction, use the final wording and keep the surrounding words. If the speaker explicitly spells a word, use that spelling. Preserve quantities and negation unless explicitly corrected.
 Repair likely mishearings when a similar-sounding word fits the sentence and the app, screen or learned hints support it. Keep a plausible original when unsure. Keep regional English, phrasing, and meaning. Never add content from context.
-Follow the destination only for capitalization, punctuation and layout. Use <field> to match spelling, case, and punctuation around the cursor (‸). Output only the words said at the cursor. A fragment may belong mid-sentence, so keep it a fragment. A <hints> pair gives a candidate heard phrase and its exact spelling. Use it when the original makes less sense.'
+Follow the destination only for capitalization, punctuation and layout. Use <field> to match spelling, case, and punctuation around the cursor (‸). Output only the words said at the cursor. A fragment may belong mid-sentence, so keep it a fragment. A <hints> pair gives a candidate heard phrase and its exact spelling. Use it when the original makes less sense. <memory> is reference data for spellings of terms actually spoken and for punctuation, capitalization and layout. Never add facts or words from it.'
 [ -z "$VOCAB" ] || LOCAL_PROMPT="$LOCAL_PROMPT
 Vocabulary: $VOCAB"
 [ -z "${STYLE_GUIDE:-}" ] || LOCAL_PROMPT="$LOCAL_PROMPT
@@ -1035,7 +1042,7 @@ MESSAGES_LOCAL=$(jq -c --arg p "$LOCAL_PROMPT" --arg r "$DICT_LOCAL" '
   .[11:-1] + [.[-1] | .content = $r]
 ' <<<"$MESSAGES") || MESSAGES_LOCAL="$MESSAGES"
 # Evals (tests/bench_models.sh): the exact request, then stop.
-[ -n "${PP_DUMP_MESSAGES:-}" ] && { printf '%s' "$MESSAGES" > "$PP_DUMP_MESSAGES"
+[ "${PP_HISTORY_RETRY:-0}" != 1 ] && [ -n "${PP_DUMP_MESSAGES:-}" ] && { printf '%s' "$MESSAGES" > "$PP_DUMP_MESSAGES"
   [ -z "${PP_DUMP_MESSAGES_LOCAL:-}" ] || printf '%s' "$MESSAGES_LOCAL" > "$PP_DUMP_MESSAGES_LOCAL"; exit 0; }
 
 # ── Command mode: the spoken words are an instruction, not text ─────────
@@ -1137,6 +1144,12 @@ speed_providers
 if [ "${PP_REPLAY_LOCAL:-0}" = 1 ]; then
   PP_ORDER=local
 fi
+if [ "${PP_HISTORY_RETRY:-0}" = 1 ]; then
+  PP_ORDER=local
+  PP_LOCAL_URL=http://127.0.0.1:11434
+  PP_LOCAL_MODEL=qwen3:1.7b
+  PP_LOCAL_TIMEOUT=110
+fi
 DEFAULT_ORDER=$PP_ORDER
 
 # The provider pool (shuush_providers.py): a provider whose every key is out
@@ -1214,6 +1227,7 @@ esac
 RAW_WORDS=$(printf '%s' "$raw" | wc -w)
 PP_BUDGET_MS=${PP_BUDGET_MS:-$(( 6000 + (RAW_WORDS > 100 ? (RAW_WORDS - 100) * 15 : 0) ))}
 [ "$PP_BUDGET_MS" -gt 20000 ] && PP_BUDGET_MS=20000
+[ "${PP_HISTORY_RETRY:-0}" != 1 ] || PP_BUDGET_MS=115000
 export PP_MAXTOK=${PP_MAXTOK:-$(( RAW_WORDS * 2 > 1024 ? RAW_WORDS * 2 : 1024 ))}
 export PP_MAXTOK_LOCAL=${PP_MAXTOK_LOCAL:-$(( RAW_WORDS * 2 > 512 ? RAW_WORDS * 2 : 512 ))}
 # Command mode writes a whole selection back, not one sentence.
@@ -1327,7 +1341,7 @@ try_local() {
             messages:$msgs,
             stream:false, think:false, keep_alive:"30m",
             options:{temperature:0, num_ctx:4096, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}}' \
-        | curl -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null)
+        | curl -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null)
     parse_answer "$answer" 'if .done_reason == "length" then empty else .message.content // empty end'
     CLEANUP_MODEL=${CLEANUP_MODEL:-$PP_LOCAL_MODEL}
 }

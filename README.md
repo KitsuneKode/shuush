@@ -104,6 +104,28 @@ Reorder cleanup providers by drag-and-drop, flip **Air-gapped offline mode (Olla
 
 ## Quickstart (Arch / Omarchy / Hyprland / Sway / Niri)
 
+### Dictation history and memory
+
+In Kuwai's **Super+V** clipboard, choose **Dictation** in the type filter. Press
+**Enter** to paste cleaned text or **Shift+Enter** to paste the raw transcript.
+The **Actions** menu can re-run cleanup locally, delete an entry, or clear
+dictations. Re-cleaning preserves the original transcript and uses
+`qwen3:1.7b` in Ollama on `127.0.0.1:11434`. Shuush clipboard copies use
+the `wl-clipboard` 2.3+ sensitive offer so cliphist skips them.
+
+Run `shuush memory refresh` to build `~/.config/voxtype/memory.md` immediately.
+Shuush also refreshes it after the first saved take in each 24-hour period. Add
+names to **Vocabulary** and punctuation or layout preferences to **Style** in
+that file. Use headings such as **Style: chat** for specific destinations.
+Recurring terms, known correction pairs, and configured styles are written to
+the generated section. Relevant hints are supplied to local cleanup, where the
+existing transcript gate still checks the result.
+
+History retention defaults to 90 days. Set `PP_HISTORY_RETENTION_DAYS` in
+`~/.config/voxtype/postprocess.env` or pass `--retention-days DAYS` to one refresh.
+Set it to `0` to keep all takes. Clearing the Dictation view deletes its saved
+takes. Distilled memory remains in the Markdown file.
+
 ### 1. Install stock `voxtype`
 
 ```bash

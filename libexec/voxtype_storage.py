@@ -1,5 +1,6 @@
 """Shared transactions for Shuush's history and correction writers."""
 import fcntl
+import hashlib
 import json
 import os
 import tempfile
@@ -26,6 +27,32 @@ def atomic_write(path, text):
         Path(tmp).unlink(missing_ok=True)
 
 
+def history_lines(path):
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    row = None
+                yield line, row if isinstance(row, dict) else None
+    except FileNotFoundError:
+        return
+
+
+def dictation_row(row):
+    return bool(row and row.get("mode") != "command" and row.get("via") != "private"
+                and row.get("outcome") != "private_not_inserted" and not row.get("private")
+                and any(isinstance(row.get(k), str) and row[k].strip() for k in ("raw", "clean")))
+
+
+def history_id(row):
+    if row.get("history_id"):
+        return row["history_id"]
+    identity = json.dumps([row.get(k) for k in ("take_id", "ts", "raw")], ensure_ascii=True)
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 def update_history(path, entry, changes):
     with locked(path):
         if not path.exists():
@@ -38,12 +65,17 @@ def update_history(path, entry, changes):
                 continue
             if not isinstance(row, dict):
                 continue
-            if entry.get("take_id"):
+            if entry.get("history_id"):
+                matches = history_id(row) == entry["history_id"]
+            elif entry.get("take_id"):
                 matches = row.get("take_id") == entry["take_id"]
             else:
                 matches = all(row.get(k) == entry.get(k) for k in ("ts", "raw"))
             if matches:
-                row.update(changes(row))
+                update = changes(row)
+                if update is None:
+                    return False
+                row.update(update)
                 lines[i] = json.dumps(row, ensure_ascii=False)
                 atomic_write(path, "\n".join(lines) + "\n")
                 return True

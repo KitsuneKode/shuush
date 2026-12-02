@@ -53,6 +53,8 @@ Usage:
   shuush postprocess [default|terminal|chat|command]
   shuush learn [list|stats|pending|harvest|replay|add HEARD MEANT [--scope SCOPE]|accept HEARD|reject HEARD|accept-vocab TERM|reject-vocab TERM|forget HEARD|fix|sync-toml|sync-parakeet]
   shuush stats latency [--json] [--history PATH]
+  shuush history [list|copy ID raw|clean|retry ID|delete ID|clear]
+  shuush memory refresh [--retention-days DAYS]
                            Print p50/p90/p95 latency by delivery method, length band and app family
   shuush stats reliability [--days 7] [--json]
                            How many takes were delivered, recovered or failed, per app (history + outcomes)
@@ -277,7 +279,7 @@ recover() {
     [0-9]*)
       local words
       words=$(python3 -I "$LIBEXEC/shuush_reliability.py" words "$1") || { echo "Nothing to bring back for that take." >&2; exit 1; }
-      printf '%s' "$words" | wl-copy || exit 1
+      printf '%s' "$words" | wl-copy --sensitive --type text/plain || exit 1
       notify-send -a Voxtype "Dictation copied" >/dev/null 2>&1 || true
       exit 0 ;;
   esac
@@ -288,7 +290,7 @@ recover() {
     dir="$rt/takes/$take"
     if [ -e "$dir/shuush_delivery" ] || python3 -I "$LIBEXEC/shuush_caps.py" has take_identity take_recovery; then
       if [ ! -e "$dir/pp_private" ] && [ "$(cat "$dir/disposition" 2>/dev/null)" = recovered ] && [ -s "$dir/recovered.txt" ]; then
-        wl-copy < "$dir/recovered.txt" || exit 1
+        wl-copy --sensitive --type text/plain < "$dir/recovered.txt" || exit 1
         notify-send -a Voxtype "Recovered dictation copied" >/dev/null 2>&1 || true
         exit 0
       fi
@@ -312,6 +314,8 @@ case "$cmd" in
   postprocess) exec "$LIBEXEC/voxtype-postprocess.sh" "$@" ;;
   learn)       exec python3 "$LIBEXEC/voxtype_learn.py" "$@" ;;
   stats)       exec python3 -I "$LIBEXEC/shuush_stats.py" "$@" ;;
+  history)     exec python3 -I "$LIBEXEC/shuush_history.py" "$@" ;;
+  memory)      exec python3 -I "$LIBEXEC/shuush_memory.py" "$@" ;;
   bench)       exec python3 -I "$LIBEXEC/shuush_bench.py" "$@" ;;
   waybar)      exec "$LIBEXEC/voxtype-waybar.sh" "$@" ;;
   last)        exec "$LIBEXEC/voxtype-last.sh" "$@" ;;

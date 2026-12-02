@@ -104,7 +104,7 @@ NEGATIONS = frozenset(
 )
 FIRST_PERSON = frozenset("i me my mine myself im ive ill id lemme gimme".split())
 _RESERVED_TAG_RE = re.compile(
-    r"<(/?(?:dictation|previous|app|hints|screen|draft|field|style|selection|clipboard|clipboard_terms|now|instruction)\b)",
+    r"<(/?(?:dictation|previous|app|hints|screen|draft|field|style|selection|clipboard|clipboard_terms|now|instruction|memory)\b)",
     re.I,
 )
 _ONES_VAL = {
@@ -1769,7 +1769,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     if not stripped.strip():
         return {"private_why": "", "stripped": stripped, "empty": True}
 
-    if mode != "command":
+    if mode != "command" and not req.get("replay"):
         snip = snippet(stripped, clipboard_reader=clipboard_reader)
         if snip is not None:
             return {"private_why": "", "stripped": stripped, "snippet": snip}
@@ -1843,6 +1843,10 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         if punctuated != hard and skip_clean(punctuated, hints, title_pair, mode):
             hard = punctuated
             clean = True
+    memory = ""
+    if mode != "command" and req.get("include_vocab"):
+        from shuush_memory import context
+        memory = context(CONF / "memory.md", stripped, mode, cls, style)
     return {
         "private_why": "",
         "stripped": stripped,
@@ -1853,6 +1857,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "hard": hard,
         "hard_framed": neutralize_tags(hard),
         "vocab": ", ".join(vocab_terms(mode=mode, cls=cls, min_alnum=1)) if req.get("include_vocab") else "",
+        "memory": memory,
         "title_pair": title_pair,
         "app": neutralize_tags(app_str),
         "screen": screen_str,

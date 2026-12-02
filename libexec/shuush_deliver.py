@@ -476,8 +476,8 @@ def wl_copy_text(text: str) -> bool:
     if not shutil.which("wl-copy"):
         return False
     try:
-        p = subprocess.Popen(["wl-copy", "--", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        p.wait(timeout=2.0)
+        p = subprocess.run(["wl-copy", "--sensitive", "--type", "text/plain"], input=text.encode(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, timeout=2.0)
         return p.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
