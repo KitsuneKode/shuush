@@ -60,6 +60,7 @@ Usage:
                            How many takes were delivered, recovered or failed, per app (history + outcomes)
   shuush stats voice [--days 7] [--json]
                            Voice share: spoken actions against counted key actions; prompt text by voice
+  shuush eval contribute TAKE_ID [TAKE_ID ...]
   shuush bench [prompts|record|import|models|run]
                            Offline dictation accuracy benchmark across voxtype models and options
   shuush deliver [serve|status|ping]
@@ -317,6 +318,7 @@ case "$cmd" in
   history)     exec python3 -I "$LIBEXEC/shuush_history.py" "$@" ;;
   memory)      exec python3 -I "$LIBEXEC/shuush_memory.py" "$@" ;;
   bench)       exec python3 -I "$LIBEXEC/shuush_bench.py" "$@" ;;
+  eval)        exec python3 -I "$LIBEXEC/shuush_eval_contribute.py" "$@" ;;
   waybar)      exec "$LIBEXEC/voxtype-waybar.sh" "$@" ;;
   last)        exec "$LIBEXEC/voxtype-last.sh" "$@" ;;
   replay)      exec "$LIBEXEC/voxtype-last-audio.sh" "$@" ;;

@@ -316,7 +316,7 @@ def score_clip(
     for t in terms:
         if _term_pattern(t).search(hyp_norm):
             term_hits += 1
-            if t in hypothesis:
+            if re.search(r"(?<![\w])" + re.escape(t) + r"(?![\w])", hypothesis):
                 term_exact += 1
         else:
             missed_terms.append(t)
@@ -382,6 +382,67 @@ def score_clip(
         "hyp_last": hyp_last,
         "question_expected": bool(q_expected),
         "question_preserved": q_preserved,
+    }
+
+
+def _polarity_targets(text: str) -> list[str]:
+    """Proxy for negation scope: the next content word in the same clause."""
+    targets = []
+    for clause in re.split(r"[,.!?;\n]+|\b(?:and|but|or)\b", text.lower()):
+        words = normalize_words(clause)
+        for i, word in enumerate(words):
+            if word.replace("'", "") in NEGATION_KEYS:
+                tail = words[i + 1:]
+                targets.append(next((w for w in tail if w not in {"a", "an", "the", "any", "to", "be"}), ""))
+    return targets
+
+
+def _quantities(text: str) -> list[str]:
+    # List ordinals are layout. Preserve a negative sign in a true quantity.
+    text = re.sub(r"(?m)^\s*\d+[.)][ \t]+", "", text)
+    text = re.sub(r"(?<!\w)-(?!-)(?=\d)", " minus ", text)
+    pieces = re.split(r"\b(?:minus|negative)\s+", text, flags=re.I)
+    values = extract_numbers(pieces[0])
+    for piece in pieces[1:]:
+        numbers = extract_numbers(piece)
+        if numbers:
+            values.extend(["-" + numbers[0], *numbers[1:]])
+    return values
+
+
+def score_cleanup(reference: str, raw: str, clean: str, terms: list[str] = (),
+                  *, spoken: str | None = None, delivered: bool | None = None) -> dict:
+    """Score model cleanup against an independently authored reference."""
+    raw_score = score_clip(reference if spoken is None else spoken, raw)
+    final = score_clip(reference, clean, terms)
+    quantities_changed = _quantities(reference) != _quantities(clean)
+    negations_changed = _polarity_targets(reference) != _polarity_targets(clean)
+    return {
+        "raw_word_errors": sum(raw_score[k] for k in ("substitutions", "deletions", "insertions")),
+        "raw_ref_words": raw_score["ref_words"],
+        "identifier_exact": final["term_exact"],
+        "identifier_total": final["term_total"],
+        "final_word_recalled": None if not final["ref_words"] else not final["last_word_lost"],
+        "quantity_flip": quantities_changed,
+        "negation_flip": negations_changed,
+        "meaning_preserved": final["wer"] == 0 and not quantities_changed and not negations_changed,
+        "zero_edit": clean.strip() == raw.strip(),
+        "delivery_success": delivered if isinstance(delivered, bool) else None,
+    }
+
+
+def cleanup_summary(rows: list[dict]) -> dict:
+    def rate(key):
+        values = [row[key] for row in rows if row[key] is not None]
+        return {"hits": sum(values), "total": len(values)}
+
+    return {
+        "raw_wer": {"errors": sum(r["raw_word_errors"] for r in rows),
+                    "words": sum(r["raw_ref_words"] for r in rows)},
+        "exact_identifiers": {"hits": sum(r["identifier_exact"] for r in rows),
+                              "total": sum(r["identifier_total"] for r in rows)},
+        **{key: rate(key) for key in ("final_word_recalled", "quantity_flip", "negation_flip",
+                                     "meaning_preserved", "zero_edit", "delivery_success")},
     }
 
 
@@ -1718,6 +1779,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "latency_ms": tr["wall_ms"] + pp_ms, "wall_ms": tr["wall_ms"] + pp_ms,
                         "infer_ms": tr["infer_ms"], "cleanup_ms": pp_ms, "vram_mb": tr["vram_mb"],
                         "error": tr["error"] or pp_err, **csc,
+                        "faithfulness": score_cleanup(ref, tr["text"], cleaned, terms),
                     })
             all_results.append({
                 "name": spec.name, "engine": spec.engine, "model": spec.model_path, "binary": str(spec.binary),
@@ -1735,7 +1797,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "binary": str(spec.binary), "vram_est": spec.vram_est,
                     "note": f"after shuush '{args.cleanup_mode}' cleanup (owner's providers)",
                     "options": {"cleanup": True, "cleanup_mode": args.cleanup_mode},
-                    "summary": aggregate_scores(cleanup_rows), "clips": cleanup_rows,
+                    "summary": {**aggregate_scores(cleanup_rows),
+                                "faithfulness": cleanup_summary([r["faithfulness"] for r in cleanup_rows])},
+                    "clips": cleanup_rows,
                 })
 
     report = {

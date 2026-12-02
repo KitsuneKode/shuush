@@ -23,11 +23,19 @@ One JSON object a line:
 the output and no `must_not` string is (`re:` starts a regular expression);
 `exact` and a word-level similarity to `expect` are reported beside it.
 
-The real set is built from your own history and stays on your machine:
-`tests/eval/cases.local.jsonl` (gitignored), or
-`$XDG_STATE_HOME/shuush/eval/cases.jsonl`. Anything that looks private or
-secret is left out of it. `tests/eval/cases.example.jsonl` is a small
-synthetic set in the same format (the unit tests run it).
+The default corpus is `tests/eval/accuracy-synthetic.jsonl`. Its 64 cases cover
+names, jargon, case-sensitive identifiers, lists, self-corrections, quantities,
+negations, and longer takes. `cases.example.jsonl` is the small smoke test.
+Select a private local case file explicitly with `--cases`.
+
+A case can also supply `spoken` for the independently transcribed audio
+reference and `terms` for exact-case scoring. Set `delivery_success` only
+from a delivery receipt. The offline harness leaves that metric unmeasured.
+The summary reports raw WER (before cleanup), exact-case identifier recall,
+final-word recall, quantity and negation flips, a meaning-preservation proxy,
+and the share of cases unchanged apart from outer whitespace. The proxy
+requires the same normalized words and quantities, and compares negation with
+its nearby content word. It can mark equivalent rephrasings as failures.
 
 ## Running it
 
@@ -35,7 +43,7 @@ synthetic set in the same format (the unit tests run it).
 python3 tests/eval/shuush_eval.py run --label mine            # no model: what is typed when none answers
 python3 tests/eval/shuush_eval.py run --live --label mine     # your providers, one call a case
 python3 tests/eval/shuush_eval.py score tests/eval/results/mine-live.jsonl --fails
-python3 tests/eval/shuush_eval.py score tests/eval/results/mine-live.jsonl --judge   # + an LLM grade, 1-5
+python3 tests/eval/shuush_eval.py score tests/eval/results/mine-live.jsonl --judge   # + a local Ollama grade, 1-5
 python3 tests/eval/shuush_eval.py compare tests/eval/results/before-live.jsonl tests/eval/results/mine-live.jsonl
 python3 tests/eval/shuush_eval.py bench --repeat 3            # the pre-model path's p50/p90
 ```
@@ -52,6 +60,13 @@ depend on what was learned since.
 minute per key and a request is ~2,500, so live runs are paced (`--sleep`,
 22-25 s is safe) and a case that no provider answered can be run again with
 `--retry` (which also resumes a run that was stopped: results are written after every case). Every call is appended to `tests/eval/results/calls.log`, and
-`--max-calls` stops a run before the total passes it. The judge only runs
-with `--judge`, through the keep-alive proxy, and counts against the same
-budget.
+`--max-calls` stops a run before the total passes it. The optional judge runs with `--judge` against a local Ollama model
+(`PP_JUDGE_MODEL=qwen3:1.7b` by default). It accepts only a loopback
+`PP_JUDGE_URL` ending in `/api/chat`. `--max-calls` bounds judgments in the
+current scoring run. No live provider credentials are required for judging.
+
+For the two Groq models, `tests/eval/groq_compare.py --key-file FILE` uses the
+same pipeline on ten fixed synthetic cases. It caps the run at 20 direct
+requests, disables provider fallback and retries, and reports p50/p90 plus
+metrics on cases both models finished. Use a separate file containing one
+API key. The comparison never opens the configured secrets file.

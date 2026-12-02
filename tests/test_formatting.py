@@ -489,7 +489,7 @@ def test_the_judge_asks_once_and_reads_a_grade(monkeypatch):
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps({"choices": [{"message": {"content": "4"}}]}).encode()
+            body = json.dumps({"message": {"content": "4"}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

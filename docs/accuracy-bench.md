@@ -140,3 +140,22 @@ speech with a known reference. It says nothing about your names or voice.
 | bare | 1.7% | "Kaligo hesitated." | 0/25 | 2.3 GB | 0.7 s / 2.5 s |
 
 The remaining 1.7% is spelling and punctuation in LibriSpeech's own references ("realise"/"realize", "mc gregor"/"MacGregor", "board walks"/"boardwalks"), not misheard words. Hex publishes 1.60% for this model on test-clean. Rescoring changes nothing on ordinary speech and fixes a listed term; clean read speech with natural pauses does not show the tail padding, which is what the `last_word` prompts are for.
+
+
+## Contribute a retained take
+
+Run `shuush eval contribute TAKE_ID [TAKE_ID ...]` to copy specific takes you
+have confirmed are public. The command asks for confirmation for each ID.
+It requires the fork's per-take retained audio and a matching, known-public
+history row. If its audio has expired, choose another take. The copy stays in
+`$XDG_STATE_HOME/shuush/eval/contributions/TAKE_ID/` (`~/.local/state` by
+default) as `audio.wav`, `raw.txt` and a delivery receipt. Nothing schedules
+these contributions for a benchmark. Add an independently written reference
+before using an item to measure accuracy.
+
+The cleanup section of `shuush bench run --cleanup` includes raw WER,
+exact-case identifier recall, final-word recall, quantity and negation
+flips, a rule-based meaning-preservation score, and zero-edit rate.
+Delivery success needs a receipt and stays unmeasured in this offline run.
+See [Evaluating formatting and context](evaluation.md) for the synthetic
+corpus and optional local-model judgment.

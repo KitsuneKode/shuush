@@ -569,3 +569,20 @@ def test_gpu_failures_are_retried_and_then_left_out_of_the_scores(tmp_path: Path
     agg = bench.aggregate_scores([good, failed])
     assert agg["errors"] == 1 and agg["clips"] == 1 and agg["wer"] == 0.0
     assert bench.aggregate_scores([failed])["score_10"] == 0.0
+
+
+def test_cleanup_metrics_count_exact_case_and_meaning_changes():
+    import shuush_bench as bench
+
+    ref = "Keep DeltaLatch at -5 volts and do not restart the pump."
+    raw = "keep delta latch at negative five volts and do not restart the pump"
+    good = bench.score_cleanup(ref, raw, ref, ["DeltaLatch"], delivered=True)
+    bad = bench.score_cleanup(ref, raw, "Do not keep deltalatch at 5 volts and restart.", ["DeltaLatch"],
+                              delivered=False)
+    assert good["identifier_exact"] == 1 and bad["identifier_exact"] == 0
+    assert good["raw_word_errors"] > 0
+    assert good["final_word_recalled"] and not bad["final_word_recalled"]
+    assert not good["quantity_flip"] and bad["quantity_flip"]
+    assert not good["negation_flip"] and bad["negation_flip"]
+    assert good["meaning_preserved"] and not bad["meaning_preserved"]
+    assert bench.cleanup_summary([good, bad])["delivery_success"] == {"hits": 1, "total": 2}

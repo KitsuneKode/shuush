@@ -35,7 +35,8 @@ to results/calls.log; --max-calls stops a run before it passes the budget.
 The cases come from the owner's history and stay on this machine:
 tests/eval/cases.local.jsonl (gitignored), else
 $XDG_STATE_HOME/shuush/eval/cases.jsonl. tests/eval/cases.example.jsonl is
-a small synthetic set the unit tests use.
+a small synthetic set the unit tests use. The default is the 64-case
+accuracy-synthetic.jsonl corpus. Use --cases explicitly for material you select.
 """
 from __future__ import annotations
 
@@ -56,16 +57,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(REPO / "libexec"))
+from shuush_bench import cleanup_summary, score_cleanup  # noqa: E402
 RESULTS = HERE / "results"
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 LIVE_CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 
 
 def default_cases() -> Path:
-    local = HERE / "cases.local.jsonl"
-    if local.is_file():
-        return local
-    return STATE / "shuush/eval/cases.jsonl"
+    return HERE / "accuracy-synthetic.jsonl"
 
 
 def load_cases(path: Path, only: str = "") -> list[dict]:
@@ -295,7 +295,7 @@ def cmd_run(a) -> int:
             r = run_case(root, box, c)
             if a.live and r["via"] not in ("short", "snippet", "private", "skip", ""):
                 calls_log(f"run:{c['id']}:{r['via']}")
-            r.update(id=c["id"], cat=c["cat"], **check(c, r["out"]))
+            r.update(id=c["id"], cat=c["cat"], **check(c, r["out"]), **faithfulness(c, r))
             rows.append(r)
             save(rows)
             if a.verbose:
@@ -327,11 +327,28 @@ def summary(rows: list[dict]) -> dict:
     return out
 
 
+def faithfulness(case: dict, row: dict) -> dict:
+    if "expect" not in case:
+        return {}
+    return {"faithfulness": score_cleanup(
+        case["expect"], case["raw"], row["out"], case.get("terms", ()),
+        spoken=case.get("spoken"),
+        delivered=row.get("delivery_success", case.get("delivery_success")),
+    )}
+
+
 def print_summary(rows: list[dict], cases: list[dict] | None = None) -> None:
     s = summary(rows)
     print(f"{'category':<14} {'n':>3} {'pass':>5} {'exact':>6} {'sim':>6}")
     for cat, v in s.items():
         print(f"{cat:<14} {v['n']:>3} {v['pass']:>5} {v['exact']:>6} {v['sim']:>6.3f}")
+
+    metrics = [r["faithfulness"] for r in rows if "faithfulness" in r]
+    if metrics:
+        for key, values in cleanup_summary(metrics).items():
+            hits, total = values.values()
+            value = f"{hits}/{total} ({hits / total:.1%})" if total else "unmeasured"
+            print(f"{key}: {value}")
 
 
 def rescore(rows: list[dict], cases: dict[str, dict]) -> list[dict]:
@@ -342,7 +359,7 @@ def rescore(rows: list[dict], cases: dict[str, dict]) -> list[dict]:
         if c is None:
             continue
         r = dict(r)
-        r.update(cat=c["cat"], **check(c, r["out"]))
+        r.update(cat=c["cat"], **check(c, r["out"]), **faithfulness(c, r))
         out.append(r)
     return out
 
@@ -356,21 +373,34 @@ JUDGE = """You grade a dictation app. It turned spoken words (HEARD) into typed 
 Reply with the digit only."""
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def judge_one(case: dict, out: str) -> int | None:
     dest = (case.get("app") or {}).get("class", "") or case.get("mode", "default")
     user = (f"DESTINATION: {dest} ({case.get('mode', 'default')})\nHEARD: {case['raw']}\n"
             f"IDEAL: {case.get('expect', '')}\nOUTPUT: {out}")
-    body = json.dumps({"model": os.environ.get("PP_JUDGE_MODEL", "qwen/qwen3.8-27b"),
-                       "messages": [{"role": "system", "content": JUDGE}, {"role": "user", "content": user}],
-                       "temperature": 0, "max_tokens": 4, "reasoning_effort": "none"}).encode()
-    url = os.environ.get("PP_JUDGE_URL", "http://127.0.0.1:11435/openai/v1/chat/completions")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            txt = json.loads(resp.read())["choices"][0]["message"]["content"]
-    except (OSError, ValueError, KeyError, IndexError):
+    model = os.environ.get("PP_JUDGE_MODEL", "qwen3:1.7b")
+    if model.lower().endswith((":cloud", "-cloud")):
         return None
-    m = re.search(r"[1-5]", txt or "")
+    body = json.dumps({"model": model,
+                       "messages": [{"role": "system", "content": JUDGE}, {"role": "user", "content": user}],
+                       "stream": False, "think": False,
+                       "options": {"temperature": 0, "num_predict": 8, "num_gpu": 0}}).encode()
+    url = os.environ.get("PP_JUDGE_URL", "http://127.0.0.1:11434/api/chat")
+    if not re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]+)?/api/chat", url):
+        return None
+    req = urllib.request.Request(url, data=body,
+                                 headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(req, timeout=20) as resp:
+            txt = json.loads(resp.read())["message"]["content"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    m = re.fullmatch(r"[1-5]", txt.strip()) if isinstance(txt, str) else None
     return int(m.group(0)) if m else None
 
 
@@ -379,12 +409,8 @@ def cmd_score(a) -> int:
     cases = {c["id"]: c for c in load_cases(Path(a.cases))}
     rows = rescore(rows, cases)
     if a.judge:
-        for r in rows:
-            if calls_so_far() >= a.max_calls:
-                print("budget reached; judge stopped", file=sys.stderr)
-                break
+        for r in [row for row in rows if "expect" in cases[row["id"]]][:max(0, a.max_calls)]:
             r["judge"] = judge_one(cases[r["id"]], r["out"])
-            calls_log(f"judge:{r['id']}")
         Path(a.results).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     print_summary(rows)
     judged = [r for r in rows if r.get("judge")]
