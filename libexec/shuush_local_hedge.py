@@ -1,0 +1,176 @@
+"""The local model as a hedge beside a cloud call, or as a long take's fallback.
+
+usage: shuush_local_hedge.py DIR URL MODEL DEADLINE_MS [--delay-ms N] [--max-words N]
+
+DIR holds ``messages`` (the local request, JSON), ``raw`` (the transcript the
+request frames) and, written by the caller, ``go`` (start now: the cloud call
+already failed) or ``cancel`` (the cloud answer was taken). The answer goes to
+``DIR/local``; exit 0 when it holds one, 2 when cancelled, 3 when the model is
+not loaded (a cold load takes seconds: the take never waits for it), 4 when
+nothing came back in time.
+
+A take longer than ``--max-words`` is cleaned in chunks of whole sentences, so
+a CPU model reads each in time; a chunk the model misses or the gate refuses
+stays as heard. Nothing here leaves this computer, and nothing is logged but
+counts.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import time
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+LOCAL_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]+)?")
+# Context a chunk does not need: the prompt stays short, so each chunk is read in time.
+CHUNK_DROP = re.compile(
+    r"<(screen|field|draft|selection|clipboard|clipboard_terms|memory|previous)>.*?</\1>\n?", re.S)
+SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def chunks(text: str, max_words: int) -> list[tuple[str, str]]:
+    """(chunk, separator after it): whole sentences, at most max_words each."""
+    pieces: list[tuple[str, str]] = []
+    pos = 0
+    for m in SENTENCE.finditer(text):
+        pieces.append((text[pos:m.start()], m.group()))
+        pos = m.end()
+    pieces.append((text[pos:], ""))
+    out: list[tuple[str, str]] = []
+    cur, cur_sep, cur_n = "", "", 0
+    for sent, sep in pieces:
+        words = sent.split()
+        if not words:
+            if out or cur:
+                cur_sep += sep
+            continue
+        # A sentence longer than the limit is cut at the limit.
+        while len(words) > max_words:
+            if cur:
+                out.append((cur, cur_sep))
+                cur, cur_sep, cur_n = "", "", 0
+            out.append((" ".join(words[:max_words]), " "))
+            words = words[max_words:]
+        sent = " ".join(words)
+        if cur and cur_n + len(words) > max_words:
+            out.append((cur, cur_sep))
+            cur, cur_sep, cur_n = "", "", 0
+        cur = cur + cur_sep + sent if cur else sent
+        cur_sep, cur_n = sep, cur_n + len(words)
+    if cur:
+        out.append((cur, cur_sep))
+    return out
+
+
+def loaded(url: str, model: str) -> bool:
+    try:
+        with urllib.request.urlopen(url + "/api/ps", timeout=0.3) as reply:
+            models = json.load(reply).get("models", [])
+        names = {m.get("name") for m in models} | {m.get("model") for m in models}
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+    return model in names or (":" not in model and f"{model}:latest" in names)
+
+
+def ask(url: str, model: str, messages: list, maxtok: int, timeout: float) -> str:
+    body = json.dumps({
+        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "30m",
+        "options": {"temperature": 0, "num_ctx": 4096, "num_gpu": 0, "num_predict": maxtok},
+    }).encode()
+    req = urllib.request.Request(url + "/api/chat", body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as reply:
+        res = json.load(reply)
+    if res.get("done_reason") == "length":
+        return ""
+    text = (res.get("message") or {}).get("content") or ""
+    return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S).strip()
+
+
+def with_dictation(messages: list, framed: str, drop_context: bool) -> list:
+    last = dict(messages[-1])
+    content = last["content"]
+    if drop_context:
+        content = CHUNK_DROP.sub("", content)
+    start = content.rfind("<dictation>")
+    end = content.rfind("</dictation>")
+    if start < 0 or end < start:
+        raise ValueError("no dictation block")
+    last["content"] = content[:start] + "<dictation>" + framed + content[end:]
+    return messages[:-1] + [last]
+
+
+def plausible(heard: str, out: str) -> bool:
+    """The bash `sane` check, for one chunk."""
+    if not out or re.match(r"(?i)^(sure|here( is|'s)|i am (a|an) |i'm (a|an|sorry)|as an ai|i can(no|')t)", out):
+        return False
+    rw, ow = len(heard.split()), len(out.split())
+    if rw < 6:
+        return ow <= rw + 3
+    return rw * 35 <= ow * 100 <= rw * 130
+
+
+def main(argv: list[str]) -> int:
+    d, url, model, deadline = Path(argv[0]), argv[1], argv[2], int(argv[3])
+    opts = dict(zip(argv[4::2], argv[5::2]))
+    delay = int(opts.get("--delay-ms", "0"))
+    max_words = max(8, int(opts.get("--max-words", "40")))
+    maxtok = int(os.environ.get("PP_MAXTOK_LOCAL", "512"))
+    if not LOCAL_URL.fullmatch(url) or model.lower().endswith((":cloud", "-cloud")):
+        return 4
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
+    start = now_ms() + delay
+    while now_ms() < start and not (d / "go").exists():
+        if (d / "cancel").exists():
+            return 2
+        time.sleep(0.02)
+    if (d / "cancel").exists():
+        return 2
+    if not loaded(url, model):
+        return 3
+    messages = json.loads((d / "messages").read_text(encoding="utf-8"))
+    raw = (d / "raw").read_text(encoding="utf-8")
+    import voxtype_pp_gate as gate
+
+    parts = chunks(raw, max_words) if len(raw.split()) > max_words else [(raw, "")]
+    done: list[str | None] = [None] * len(parts)
+    for i, (heard, _sep) in enumerate(parts):
+        left = (deadline - now_ms()) / 1000 - 0.15
+        if left < 0.4 or (d / "cancel").exists():
+            break
+        try:
+            text = ask(url, model, with_dictation(messages, gate.neutralize_tags(heard), len(parts) > 1),
+                       min(maxtok, max(64, len(heard.split()) * 3)) if len(parts) > 1 else maxtok, left)
+        except (OSError, ValueError, urllib.error.URLError):
+            break
+        if len(parts) == 1:
+            done[i] = text or None
+            break
+        # Each chunk is judged against its own words; the caller gates the whole.
+        kept = gate.constrain(heard, text) if text else ""
+        if kept and plausible(heard, kept) and gate.output_invariants_ok(heard, kept):
+            done[i] = kept
+    if not any(done):
+        return 4
+    out = "".join((text if text is not None else heard) + sep
+                  for (heard, sep), text in zip(parts, done))
+    meta = {"chunks": len(parts), "cleaned": sum(t is not None for t in done)}
+    tmp = d / "local.tmp"
+    tmp.write_text(out.rstrip() if len(parts) > 1 else out, encoding="utf-8")
+    tmp.replace(d / "local")
+    (d / "local.json").write_text(json.dumps(meta))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

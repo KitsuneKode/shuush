@@ -20,8 +20,8 @@ PP_ORDER="groq local"
 | 1 | **Groq** free, `qwen/qwen3.8-27b` | 1,000 requests and 200,000 tokens a day: about 60 takes at ~3,000 tokens each | Keeps nothing by default (logs up to 30 days only for abuse or reliability); Zero Data Retention can be turned on | 414 ms typical, 1.1 s slow (349 takes); the model the prompt was tuned on |
 | 2 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
 
-Groq has a 1.25-second deadline for short dictation, rising to 2.5 seconds for
-long takes. `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
+Groq has a 2.5-second deadline, 10 ms more for each word past 40 (at most
+6 s). `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
 share this deadline. A reachable proxy that times out or runs out of quota
 hands off to the next provider. A refused proxy connection can retry direct.
 A key the provider refuses (401 or 403) is skipped until `secrets.env`
@@ -30,10 +30,18 @@ for this) and tries the key again once that time is different. A key out of
 credit (402) is tried again after half an hour.
 
 The local model is added after the cloud ones on its own
-(`PP_LOCAL_FALLBACK=1`), and the cloud providers leave it
-`PP_LOCAL_RESERVE_MS` (2.8 s) of the take's budget. When every model fails,
-the gate's rules still remove restarts, false starts, fillers and spelled or
-"no, …" corrections before the words are typed.
+(`PP_LOCAL_FALLBACK=1`), and it is a hedge, not a queue: when the cloud has
+not answered `PP_HEDGE_MS` (900 ms) after it was asked, the local model starts
+too, and the first answer the gate accepts is typed. A cloud call that fails
+starts it at once. A local model that is not loaded is never waited for (a
+cold load takes seconds; the idle primer loads it after the take). A take
+longer than `PP_LOCAL_MAX_WORDS` (40) is cleaned locally in chunks of whole
+sentences; a chunk it does not finish in the take's budget stays as heard.
+`PP_HEDGE_MS=0` turns the hedge off: the local model then waits its turn,
+with `PP_LOCAL_RESERVE_MS` (2.8 s) of the budget kept for it. When every model
+fails, the gate's rules still remove restarts, false starts, fillers and
+spelled or "no, …" corrections before the words are typed. `pp.log` notes each
+hedge as counts only (`hedge winner=… cloud_ms=… local_ms=…`).
 
 Sources: [Groq rate limits](https://console.groq.com/docs/rate-limits),
 [Groq data](https://console.groq.com/docs/your-data).

@@ -1243,12 +1243,11 @@ if [[ ! "$PP_GROQ_TIMEOUT_MS" =~ ^[1-9][0-9]{2,4}$ ]]; then
   (( PP_GROQ_TIMEOUT_MS <= 6000 )) || PP_GROQ_TIMEOUT_MS=6000
   [ "$MODE" != command ] || PP_GROQ_TIMEOUT_MS=4000
 fi
-# A CPU model cannot read a long take's prompt in time: it only held the cloud
-# back, then was cut off too.
-if [[ " $PP_ORDER " == *" local "* && "$PP_ORDER" != local* ]] \
-    && (( RAW_WORDS > ${PP_LOCAL_MAX_WORDS:-40} )); then
-  PP_ORDER=$(printf '%s' " $PP_ORDER " | sed 's/ local / /; s/^ *//; s/ *$//')
-fi
+# A CPU model cannot read a long take's prompt in time, so past
+# PP_LOCAL_MAX_WORDS it cleans the take in chunks of whole sentences
+# (shuush_local_hedge.py); a chunk it misses stays as heard.
+PP_LOCAL_MAX_WORDS=${PP_LOCAL_MAX_WORDS:-40}
+[[ "$PP_LOCAL_MAX_WORDS" =~ ^[0-9]{1,4}$ ]] || PP_LOCAL_MAX_WORDS=40
 TOTAL_DEADLINE_MS=$((T0 + PP_BUDGET_MS))
 CLOUD_DEADLINE_MS=$TOTAL_DEADLINE_MS
 if [[ "$PP_ORDER" == *" local" ]] && [[ "$PP_LOCAL_RESERVE_MS" =~ ^[0-9]{1,5}$ ]]; then
@@ -1521,6 +1520,124 @@ try_openrouter() {
         || try_compat https://openrouter.ai/api/v1/chat/completions "$key" "$body" 5
 }
 
+# The local model as a hedge beside the first cloud call (PP_HEDGE_MS, 900):
+# when the cloud has not answered by then, the local model starts too and the
+# first answer the gate accepts is typed. A cold local model (not loaded) is
+# never waited for. Tried once per take; afterwards `local` in the order is done.
+HEDGE_DONE=""
+HEDGE_GATED=""
+hedge_wanted() {
+  [[ "${PP_HEDGE_MS:-900}" =~ ^[0-9]{1,5}$ ]] && [ "${PP_HEDGE_MS:-900}" -gt 0 ] || return 1
+  [ -z "$HEDGE_DONE" ] && [ "$STREAM" != 1 ] && [ "$MODE" != command ] || return 1
+  local after=" $PP_ORDER "
+  after=${after#* "$provider" }   # local must come after this provider
+  [[ " $after " == *" local "* ]] || return 1
+  [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return 1
+  [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]]
+}
+local_helper() {  # dir delay_ms: start the local model (background)
+  printf '%s' "$MESSAGES_LOCAL" > "$1/messages"
+  printf '%s' "${RAW_FRAMED:-$raw}" > "$1/raw"
+  python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "$TOTAL_DEADLINE_MS" \
+    --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" </dev/null >/dev/null 2>>"$PP_LOG" &
+  HEDGE_LPID=$!
+}
+# The loop's gate and sanity check on one answer; `out` holds it gated.
+hedge_accept() {
+  local o=$1 gated
+  GATE_VERDICT=accepted
+  gated=$(printf '%s' "$o" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG") || {
+    printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$2" "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))" >> "$PP_LOG"
+    return 1; }
+  out=$o
+  if [ -n "$gated" ]; then
+    [ "$gated" = "$o" ] || GATE_VERDICT=restored
+    out=$gated
+    FINISHED=1
+  fi
+  sane
+}
+kill_tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+  kill "$1" 2>/dev/null
+}
+hedged_call() {  # try_<cloud> raced against the local model
+  local hd fin rc g_done="" l_done="" l_rc="" g_ms="" l_ms="" winner="" gmodel="" greason=""
+  guard_private
+  hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || { "$1"; return; }
+  HEDGE_DONE=1
+  local_helper "$hd" "${PP_HEDGE_MS:-900}"
+  local lpid=$HEDGE_LPID
+  (
+    # A field that turns private answers here, in the parent, not in this copy.
+    emit_private() { exit 75; }
+    out=""
+    "$1"
+    printf '%s' "$out" > "$hd/cloud"
+    printf '%s\n%s\n' "$CLEANUP_MODEL" "$CLEANUP_REASON" > "$hd/cloud.meta"
+  ) </dev/null >/dev/null 2>>"$PP_LOG" &
+  local gpid=$!
+  while [ -z "$winner" ] && { [ -z "$g_done" ] || [ -z "$l_done" ]; }; do
+    fin=""
+    # Only the jobs still out: bash hands a finished one back again otherwise.
+    if [ -z "$g_done" ] && [ -z "$l_done" ]; then wait -n -p fin "$gpid" "$lpid"
+    elif [ -z "$g_done" ]; then wait -n -p fin "$gpid"
+    else wait -n -p fin "$lpid"; fi
+    rc=$?
+    [ -n "$fin" ] || break
+    if [ "$fin" = "$gpid" ]; then
+      g_done=1
+      g_ms=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
+      if [ "$rc" = 75 ]; then
+        : > "$hd/cancel"; kill "$lpid" 2>/dev/null
+        rm -rf "$hd"
+        emit_private
+      fi
+      { read -r gmodel; read -r greason; } < "$hd/cloud.meta" 2>/dev/null
+      [ -z "$greason" ] || CLEANUP_REASON=$greason
+      if [ -s "$hd/cloud" ] && hedge_accept "$(cat "$hd/cloud")" "$provider"; then
+        winner=$provider
+        CLEANUP_MODEL=$gmodel
+      elif [ -z "$l_done" ]; then
+        : > "$hd/go"   # the cloud is out: the local model starts now
+      fi
+    else
+      l_done=1 l_rc=$rc
+      l_ms=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
+      if [ "$rc" = 0 ] && [ -s "$hd/local" ] && hedge_accept "$(cat "$hd/local")" local; then
+        winner=local
+        CLEANUP_MODEL=$PP_LOCAL_MODEL
+      fi
+    fi
+  done
+  [ -n "$g_done" ] || kill_tree "$gpid"
+  if [ -z "$l_done" ]; then
+    : > "$hd/cancel"; kill "$lpid" 2>/dev/null
+  fi
+  # Counts only: who answered, and when.
+  printf '%(%T)T  hedge  winner=%s cloud_ms=%s local_ms=%s local_rc=%s words=%d\n' \
+    -1 "${winner:-none}" "${g_ms:--}" "${l_ms:--}" "${l_rc:--}" "$RAW_WORDS" >> "$PP_LOG"
+  rm -rf "$hd"
+  if [ -n "$winner" ]; then
+    HEDGE_GATED=1
+    provider=$winner
+  else
+    out=""
+  fi
+}
+# The local model alone, for a take too long to read in one go.
+local_chunked() {
+  local hd
+  guard_private
+  hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || return
+  local_helper "$hd" 0
+  wait "$HEDGE_LPID"
+  [ -s "$hd/local" ] && out=$(cat "$hd/local")
+  CLEANUP_MODEL=$PP_LOCAL_MODEL
+  rm -rf "$hd"
+}
+
 GROQ_DEADLINE_MS=0
 for provider in $PP_ORDER; do
     if private_marker; then emit_private; fi
@@ -1545,15 +1662,14 @@ for provider in $PP_ORDER; do
     out=""
     STREAM_RC=0
     GATE_VERDICT=accepted
+    HEDGE_GATED=""
     POOL_KEY="" POOL_PROV="" CLEANUP_MODEL=""
     case "$provider" in
-        local)      try_local ;;
-        groq)       try_groq ;;
-        groq2)      try_groq2 ;;
-        cerebras)   try_cerebras ;;
-        opencode)   try_opencode ;;
-        mistral)    try_mistral ;;
-        openrouter) try_openrouter ;;
+        local)
+            [ -z "$HEDGE_DONE" ] || continue
+            if (( RAW_WORDS > PP_LOCAL_MAX_WORDS )) && [ "$MODE" != command ]; then local_chunked; else try_local; fi ;;
+        groq|groq2|cerebras|opencode|mistral|openrouter)
+            if hedge_wanted; then hedged_call "try_$provider"; else "try_$provider"; fi ;;
         *) continue ;;
     esac
     LLM_MS=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
@@ -1587,7 +1703,7 @@ for provider in $PP_ORDER; do
         attempt_gate no_output
         continue
     fi
-    if [ "$STREAMED" != 1 ] && [ -n "$out" ]; then
+    if [ "$STREAMED" != 1 ] && [ -n "$out" ] && [ "$HEDGE_GATED" != 1 ]; then
         if gated=$(printf '%s' "$out" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG"); then
             if [ -n "$gated" ]; then
                 [ "$gated" = "$out" ] || GATE_VERDICT=restored
