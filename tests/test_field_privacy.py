@@ -809,3 +809,103 @@ def test_kitty_context_uses_record_start_pane_after_focus_moves(tmp_path, box, m
         for pair in sockets:
             for fd in pair:
                 os.close(fd)
+
+
+# ── Multiplexers and editors without a tree (privacy holes, 2026-12-03) ─────────
+
+
+def _pty(mode):
+    master, slave = os.openpty()
+    a = termios.tcgetattr(slave)
+    if mode == "password":
+        a[3] = (a[3] & ~termios.ECHO) | termios.ICANON
+    elif mode == "raw":
+        a[3] = a[3] & ~(termios.ECHO | termios.ICANON)
+    else:
+        a[3] = a[3] | termios.ECHO | termios.ICANON
+    termios.tcsetattr(slave, termios.TCSANOW, a)
+    return master, slave, os.ttyname(slave)
+
+
+def _fake_proc(root, procs):
+    """procs: pid -> (ppid, comm, tty path or "", cmdline list)."""
+    for pid, (ppid, comm, tty, cmd) in procs.items():
+        d = root / str(pid)
+        (d / "fd").mkdir(parents=True)
+        number = os.stat(tty).st_rdev if tty else 0
+        (d / "stat").write_text(f"{pid} ({comm}) S {ppid} {pid} {pid} {number} -1 0 0 0\n")
+        (d / "cmdline").write_bytes(b"\0".join(c.encode() for c in cmd) + b"\0")
+        if tty:
+            os.symlink(tty, d / "fd/0")
+    return str(root)
+
+
+@pytest.mark.parametrize("mux", ["tmux", "zellij"])
+@pytest.mark.parametrize("pane,want", [("password", "password"), ("cooked", "text")])
+def test_a_password_prompt_in_a_multiplexer_pane_is_private(tmp_path, mux, pane, want):
+    ptys = [_pty("raw"), _pty(pane)]
+    try:
+        client_tty, pane_tty = ptys[0][2], ptys[1][2]
+        client = ("tmux: client", ["tmux", "attach"]) if mux == "tmux" else ("zellij", ["zellij", "attach"])
+        server = ("tmux: server", ["tmux"]) if mux == "tmux" else ("zellij", ["zellij", "--server", "/run/z"])
+        proc = _fake_proc(tmp_path / "proc", {
+            100: (1, "kitty", "", ["kitty"]),
+            101: (100, client[0], client_tty, client[1]),
+            200: (1, server[0], "", server[1]),
+            201: (200, "zsh", pane_tty, ["zsh"]),
+        })
+        assert sc.tty_state(100, proc)[0] == want
+        # The pane the take was pressed in (kitty's captured pty) runs the client.
+        assert sc.tty_state(100, proc, captured_tty=client_tty)[0] == want
+    finally:
+        for master, slave, _ in ptys:
+            os.close(master)
+            os.close(slave)
+
+
+def test_a_multiplexer_whose_panes_cannot_be_read_is_unknown(tmp_path):
+    master, slave, tty = _pty("raw")
+    try:
+        proc = _fake_proc(tmp_path / "proc", {
+            100: (1, "foot", "", ["foot"]),
+            101: (100, "tmux: client", tty, ["tmux"]),
+        })
+        state = sc.tty_state(100, proc)
+        assert state[0] == "unknown" and "multiplexer" in state[1]
+        assert sc._decide("", False, "foot", state, True)[0] is True
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_no_multiplexer_leaves_the_terminal_as_it_was(tmp_path):
+    ptys = [_pty("raw"), _pty("password")]
+    try:
+        proc = _fake_proc(tmp_path / "proc", {
+            100: (1, "kitty", "", ["kitty"]),
+            101: (100, "zsh", ptys[0][2], ["zsh"]),
+            200: (1, "tmux: server", "", ["tmux"]),   # someone else's sessions
+            201: (200, "sudo", ptys[1][2], ["sudo"]),
+        })
+        assert sc.tty_state(100, proc)[0] == "text"
+    finally:
+        for master, slave, _ in ptys:
+            os.close(master)
+            os.close(slave)
+
+
+@pytest.mark.parametrize("title,private", [
+    ("Sign in to GitHub - Visual Studio Code", True),
+    ("Enter API key", True),
+    ("Unlock vault — Obsidian", True),
+    ("sudo password for kitsune", True),
+    ("Enter your PIN", True),
+    ("main.py - shussh - Visual Studio Code", False),
+    ("Pinned notes - Obsidian", False),
+    ("", False),
+])
+def test_an_editor_without_a_tree_is_private_when_its_title_asks_for_a_secret(title, private):
+    got = sc._decide("", False, "code", None, True, title)
+    assert got[0] is private and got[3] is False
+    if not private:
+        assert got[1] == "app"

@@ -8,8 +8,9 @@ never stalls. Prints a single JSON object:
 
 A take is private unless the field it goes into is known to be an ordinary
 text field: a focused editable AT-SPI node with a text-like role, a terminal
-whose terminals are not at a no-echo prompt, or an editor that has no
-accessibility tree at all (PP_TEXT_APPS). Anything else (no tree, no focused
+whose terminals are not at a no-echo prompt (tmux and zellij panes included),
+or an editor that has no accessibility tree at all (PP_TEXT_APPS) and whose
+window title does not ask for a secret. Anything else (no tree, no focused
 field, an unknown role, a password field) is private: no model, no history.
 
 Only visible/showing text in the target window is collected (skipping inactive
@@ -218,23 +219,73 @@ def text_apps() -> re.Pattern | None:
         return None
 
 
-def _children(pid: int, proc: str) -> dict[int, list[int]]:
-    kids: dict[int, list[int]] = {}
+def _procs(proc: str) -> dict[int, tuple[int, str, int]]:
+    """pid -> (parent pid, command name, controlling tty number) for every process."""
+    out: dict[int, tuple[int, str, int]] = {}
     try:
         names = os.listdir(proc)
     except OSError:
-        return kids
+        return out
     for name in names:
         if not name.isdigit():
             continue
         try:
             with open(f"{proc}/{name}/stat", "rb") as f:
                 stat = f.read().decode("utf-8", "replace")
-            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            fields = stat[stat.rindex(")") + 2:].split()
+            out[int(name)] = (int(fields[1]), comm, int(fields[4]))
         except (OSError, ValueError, IndexError):
             continue
-        kids.setdefault(ppid, []).append(int(name))
+    return out
+
+
+def _children(pid: int, proc: str) -> dict[int, list[int]]:
+    kids: dict[int, list[int]] = {}
+    for child, (ppid, _comm, _tty) in _procs(proc).items():
+        kids.setdefault(ppid, []).append(child)
     return kids
+
+
+# A terminal multiplexer's panes are not under the terminal's process: they
+# belong to the multiplexer's server, and its client holds the terminal in raw
+# mode, so `sudo` in a tmux or zellij pane never showed as a no-echo prompt.
+MUX_CLIENTS = frozenset({"tmux: client", "tmux", "zellij"})
+
+
+def _mux_server(pid: int, comm: str, proc: str) -> bool:
+    if comm == "tmux: server":
+        return True
+    if comm != "zellij":
+        return False
+    try:
+        with open(f"{proc}/{pid}/cmdline", "rb") as f:
+            return b"--server" in f.read().split(b"\0")
+    except OSError:
+        return False
+
+
+def _tty_number(tty: str) -> int:
+    try:
+        return os.stat(tty).st_rdev
+    except OSError:
+        return -1
+
+
+def _ptys_under(roots: list[int], kids: dict[int, list[int]], proc: str, depth: int) -> set[str]:
+    ttys: set[str] = set()
+    level = list(roots)
+    for _ in range(depth):
+        nxt = [k for p in level for k in kids.get(p, [])]
+        for k in nxt:
+            try:
+                link = os.readlink(f"{proc}/{k}/fd/0")
+            except OSError:
+                continue
+            if link.startswith("/dev/pts/") or link.startswith("/dev/tty"):
+                ttys.add(link)
+        level = nxt
+    return ttys
 
 
 def tty_state(pid: int, proc: str = "/proc", depth: int = 3,
@@ -246,27 +297,33 @@ def tty_state(pid: int, proc: str = "/proc", depth: int = 3,
     program turns both off, an ordinary program leaves both on. Every pty of
     the window's process is looked at, so a prompt in another tab of the same
     process also counts: wrongly private costs one cleanup, wrongly public a
-    password."""
+    password. A tmux or zellij client among them adds every pane of every
+    multiplexer server, and a server that cannot be read leaves it unknown."""
     if pid <= 0:
         return "unknown", "no-pid"
+    procs = _procs(proc)
+    kids: dict[int, list[int]] = {}
+    for child, (ppid, _comm, _tty) in procs.items():
+        kids.setdefault(ppid, []).append(child)
     if captured_tty is not None:
         ttys = {captured_tty} if re.fullmatch(r"/dev/pts/[0-9]+", captured_tty) else set()
+        number = _tty_number(captured_tty) if ttys else -1
+        on_tty = [k for k, (_p, _c, t) in procs.items() if number > 0 and t == number]
     else:
-        tree = _children(pid, proc)
-        ttys: set[str] = set()
+        ttys = _ptys_under([pid], kids, proc, depth)
+        on_tty = []
         level = [pid]
         for _ in range(depth):
-            nxt = [k for p in level for k in tree.get(p, [])]
-            for k in nxt:
-                try:
-                    link = os.readlink(f"{proc}/{k}/fd/0")
-                except OSError:
-                    continue
-                if link.startswith("/dev/pts/") or link.startswith("/dev/tty"):
-                    ttys.add(link)
-            level = nxt
+            level = [k for p in level for k in kids.get(p, [])]
+            on_tty += level
     if not ttys:
         return "unknown", "no-tty"
+    if any(procs.get(k, (0, "", 0))[1] in MUX_CLIENTS for k in on_tty):
+        servers = [k for k, (_p, comm, _t) in procs.items() if _mux_server(k, comm, proc)]
+        panes = _ptys_under(servers, kids, proc, depth)
+        if not panes:
+            return "unknown", "multiplexer panes unreadable"
+        ttys |= panes
     for tty in sorted(ttys)[:64]:
         try:
             fd = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -386,8 +443,17 @@ def _load_atspi():
         return None
 
 
+# Words in a window title that say it asks for a secret. An editor with no
+# accessibility tree (PP_TEXT_APPS, often Electron under XWayland, where the
+# input method never sees a password purpose) has only its title to tell.
+SECRET_TITLE = re.compile(
+    r"(?i)(?<![a-z])(passwords?|passphrase|passcode|pin|sign[ -]?in|log[ -]?in|authenticat\w*|unlock\w*|sudo"
+    r"|2fa|mfa|two[- ]factor|verification code|one[- ]time|otp|api[ -]?keys?|access token|tokens?|secrets?"
+    r"|credentials?|keychain|keyring|vault)(?![a-z])")
+
+
 def _decide(focus: str, app_found: bool, cls: str, tty: tuple[str, str] | None,
-            atspi_up: bool) -> tuple[bool, str, str, bool]:
+            atspi_up: bool, title: str = "") -> tuple[bool, str, str, bool]:
     """(private, known, why, password) from what was seen."""
     if focus == "password":
         return True, "", "password field", True
@@ -402,6 +468,8 @@ def _decide(focus: str, app_found: bool, cls: str, tty: tuple[str, str] | None,
     if not focus or focus == "none":
         apps = text_apps()
         if apps is not None and apps.match(cls or ""):
+            if SECRET_TITLE.search(title or ""):
+                return True, "", "unknown: window title asks for a secret", False
             return False, "app", "", False
         if not atspi_up:
             return True, "", "unknown: no accessibility bus", False
@@ -526,13 +594,13 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
     terminal = captured_tty is not None or TERMINAL_CLASS.match(cls or "")
     tty = tty_state(pid, proc, captured_tty=captured_tty) if terminal else None
     if captured_tty is not None and tty[0] != "text":
-        private, known, why, password = _decide("", False, cls, tty, False)
+        private, known, why, password = _decide("", False, cls, tty, False, title)
         return {"password": password, "private": private, "known": known, "why": why,
                 "draft": "", "screen": "", "source": "none"}
     Atspi = atspi if atspi is not None else _load_atspi()
     focus = ""
     if Atspi is None:
-        private, known, why, password = _decide("", False, cls, tty, False)
+        private, known, why, password = _decide("", False, cls, tty, False, title)
         if private and not password:
             return None
         return {"password": password, "private": private, "known": known, "why": why,
@@ -541,7 +609,7 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
     deadline = time.monotonic() + budget_s
     roots = _roots(Atspi, pid, cls, title, deadline)
     if not roots:
-        private, known, why, password = _decide("", False, cls, tty, True)
+        private, known, why, password = _decide("", False, cls, tty, True, title)
         return {"password": password, "private": private, "known": known, "why": why,
                 "draft": "", "screen": "", "source": "none"}
 
@@ -593,7 +661,7 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         except Exception:
             continue
 
-    private, known, why, password = _decide(focus, True, cls, tty, True)
+    private, known, why, password = _decide(focus, True, cls, tty, True, title)
     if private:
         return {"password": password, "private": True, "known": "", "why": why,
                 "draft": "", "screen": "", "source": "atspi" if password else "none"}
