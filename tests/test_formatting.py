@@ -786,3 +786,69 @@ def test_the_prepared_take_uses_only_its_own_permitted_context():
     assert "keevin" in gate.prepare_payload({**req, "screen_ctx": False})["hard"].lower()
     assert "Keevin" not in gate.prepare_payload({**req, "screen_ctx": False})["hard"]
     assert "Keevin" not in gate.prepare_payload({**req, "app_ctx": False})["hard"]
+
+
+# ── The whole-output gate: negations and numbers ─────────────────────────
+
+@pytest.mark.parametrize("heard,out,ok", [
+    # A marker elsewhere in the take does not license a negation change.
+    ("I don't want to deploy. Move it to Tuesday, no wait, Wednesday.",
+     "I want to deploy. Move it to Wednesday.", False),
+    ("Do not deploy. Thursday, no wait Friday.", "Friday.", False),
+    ("It is not blue, no wait, green.", "It is green.", False),
+    ("I don't like it. Actually, let's go", "I like it. Actually, let's go.", False),
+    ("it's not actually broken", "It's broken.", False),
+    ("we should not scratch that or move it", "We should scratch that or move it.", False),
+    ("I can't make it", "I can make it.", False),
+    # The corrected span itself.
+    ("I don't think no wait I do think it works", "I do think it works.", True),
+    ("No actually use the cache", "Use the cache.", True),
+    ("Do not deploy. Move it to Tuesday, no wait, Wednesday.",
+     "Do not deploy. Move it to Wednesday.", True),
+    ("it is not five no make it six", "It is not 6.", True),
+    ("it is not five no make it six", "It is 6.", False),
+])
+def test_a_negation_changes_only_in_the_span_the_speaker_took_back(heard, out, ok):
+    assert gate.output_invariants_ok(heard, out) is ok
+
+
+@pytest.mark.parametrize("heard,out,ok", [
+    ("set the timeout to five seconds", "Set the timeout to 5 seconds.", True),
+    ("set the timeout to five seconds", "Set the timeout to 6 seconds.", False),
+    ("it costs $25 a month", "It costs $26 a month.", False),
+    ("five or six people", "Five people.", False),
+    ("we have bugs", "We have 3 bugs.", False),
+    ("add a test", "Add 1 test.", False),
+    ("set the timeout to five no make it ten seconds", "Set the timeout to 10 seconds.", True),
+    ("I have two no three bugs", "I have three bugs.", True),
+    ("we need 2500 requests", "We need 2,500 requests.", True),
+    ("it took two and a half hours", "It took 2.5 hours.", True),
+    ("I have one bug", "I have 1 bug.", True),
+    ("deploy to e c two then ping me", "Deploy to EC2. Then ping me.", True),
+    ("number one fix the login number two update docs", "1. Fix the login\n2. Update docs", True),
+    ("first the charger second the passport", "1. The charger\n2. The passport", True),
+])
+def test_numbers_change_only_where_the_speaker_corrected_them(heard, out, ok):
+    assert gate.output_invariants_ok(heard, out) is ok
+
+
+@pytest.mark.parametrize("heard,out", [
+    ("They is ready to review it.", "They are ready to review it."),
+    ("he have a car", "He has a car."),
+    ("Check weather it is ready.", "Check whether it is ready."),
+    ("it's better then before", "It's better than before."),
+    ("we need a update", "We need an update."),
+])
+def test_closed_class_repairs_the_neighbours_decide_pass(heard, out):
+    assert gate.constrain(heard, out, pairs=[]) == out
+
+
+@pytest.mark.parametrize("heard,out", [
+    ("Keep the cap", "Keep the cat."),
+    ("I then left", "I than left."),
+    ("the weather is nice", "The whether is nice."),
+    ("they is", "They were."),
+    ("we need a unicorn", "We need an unicorn."),
+])
+def test_repairs_the_neighbours_do_not_decide_are_kept_out(heard, out):
+    assert gate.constrain(heard, out, pairs=[]) != out

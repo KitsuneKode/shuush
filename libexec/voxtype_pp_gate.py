@@ -975,32 +975,183 @@ def is_numbers_only(text: str) -> bool:
     return bool(s) and any(c.isdigit() for c in s) and not any(c.isalpha() for c in s)
 
 
-def output_invariants_ok(raw: str, out: str) -> bool:
-    """Whole-output faithfulness guards borrowed from Hex's apple_cleanup invariants.
+# Words that take back what came just before. A span the model cut may lose
+# a number only when one of these is in it or right after it ("five, no, make
+# it ten"); a negation follows the stricter rules in output_invariants_ok.
+_QUANTITY_CUES = (*MARKERS, ("sorry",), ("no",), ("make", "it"), ("make", "that"), ("rather",))
+_LIST_MARK = re.compile(r"(?m)^([ \t]*)(?:[-*•][ \t]+)?\d{1,2}[.)](?=[ \t])")
+_FRACTION = {"half": ".5", "quarter": ".25"}
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_LONE = (["one"], ["oh"], ["o"])
 
-    Checks:
-      1. Negation count cannot change unless raw contains a self-correction marker
-         or an adjacent negation stutter ("no no").
-      2. Model cannot invent new first-person pronouns ("Sure, I can help..." / persona drift).
+
+def _has_cue(keys: list[str], cues: tuple) -> bool:
+    return any(tuple(keys[k:k + len(c)]) == c for c in cues for k in range(len(keys) - len(c) + 1))
+
+
+def _quantities(keys: list[str], i1: int, i2: int) -> list[tuple[frozenset, bool]]:
+    """Each number in keys[i1:i2] as (the ways it may be written, optional).
+    A lone "one" may be a pronoun, so it may go; "number two" is a list
+    marker, not a quantity."""
+    out: list[tuple[frozenset, bool]] = []
+    i = i1
+    while i < i2:
+        k = keys[i]
+        lead = keys[i - 1] if i else ""
+        if k in NUMBER and k not in ("point", "dot"):
+            j = i
+            while j < i2 and (keys[j] in NUMBER or (keys[j] == "and" and j + 1 < i2 and keys[j + 1] in NUMBER)):
+                j += 1
+            while j > i + 1 and keys[j - 1] in ("point", "dot"):
+                j -= 1
+            run = keys[i:j]
+            if lead not in LIST_LEADS:
+                forms = set(_spoken_number_forms(run)) or {" ".join(run)}
+                if keys[j:j + 2] == ["and", "a"] and j + 2 < len(keys) and keys[j + 2] in _FRACTION:
+                    forms |= {f + _FRACTION[keys[j + 2]] for f in list(forms) if f.isdigit()}
+                out.append((frozenset(forms), run in _LONE))
+            i = j
+            continue
+        if lead not in LIST_LEADS:
+            for found in re.findall(r"\d+(?:[.:]\d+)*", k.replace(",", "")):
+                out.append((frozenset({found}), False))
+        i += 1
+    return out
+
+
+def _unmatched(a: list[tuple[frozenset, bool]], b: list[tuple[frozenset, bool]]) -> tuple[list, list]:
+    left = list(b)
+    lost = []
+    for forms, optional in a:
+        hit = next((n for n, (other, _) in enumerate(left) if forms & other), None)
+        if hit is None:
+            if not optional:
+                lost.append(forms)
+        else:
+            left.pop(hit)
+    return lost, [forms for forms, optional in left if not optional]
+
+
+def _taken_back(rk: list[str], i1: int, i2: int) -> bool:
+    """A cue inside the cut, or right after it, and a number after the cue."""
+    window = rk[i1:min(len(rk), i2 + 3)]
+    return _has_cue(window, _QUANTITY_CUES) and bool(_quantities(rk, i1 + 1, len(rk)))
+
+
+# "Actually" alone is a word ("it's not actually broken"); "no, make it ten"
+# takes a number back.
+_NEGATION_MARKERS = (*(m for m in MARKERS if m != ("actually",)), ("no", "make", "it"), ("no", "make", "that"))
+
+
+def _restates(before: list[str], after: list[str]) -> bool:
+    """The model kept part of a cut span, maybe as digits: "five no make it
+    ten" -> "10". Every word it kept was said in the span."""
+    said = {f for forms, _ in _quantities(before, 0, len(before)) for f in forms}
+    return all(k in before or k in said for k in after)
+
+
+def _negation_cut_ok(raw: str, rw: list, rk: list[str], i1: int, i2: int) -> bool:
+    """A cut that loses a negation is the speaker taking it back."""
+    before = rk[i1:i2]
+    cut = raw[rw[i1].start:rw[i2 - 1].end]
+    if re.search(r"[.!?]\s+|\n\s*\n", cut):
+        return False
+    # "No, actually use the cache": the opening "no" answers, it negates nothing.
+    if before[:2] == ["no", "actually"] and _negation_count(before) == 1 and i1 == 0:
+        return True
+    # "No" in "no wait" is not a rejection. Losing another negation takes a
+    # restart of that clause right after the marker ("I don't want, scratch
+    # that, I want ...").
+    marker = next(((k, k + len(m)) for k in range(len(before)) for m in _NEGATION_MARKERS
+                   if tuple(before[k:k + len(m)]) == m), None)
+    if marker is not None:
+        begin, end = marker
+        if not _negation_count(before[:begin] + before[end:]):
+            return True
+        restart = (before[end:] + rk[i2:i2 + 2])[:2]
+        if (len(restart) == 2 and restart[0] in CLAUSE_STARTS
+                and restart[1] in {"am", "is", "are", "do", "does", "did", "want", "will", "was",
+                                   "can", "could", "should", "would", "have", "has", "need"}):
+            return True
+    # "two, no, three": a bare "no" between two numbers corrects the first.
+    if (before[-1] == "no" and not _negation_count(before[:-1]) and _quantities(before, 0, len(before) - 1)
+            and _quantities(rk, i2, min(len(rk), i2 + 2))):
+        return True
+    # "not not": one copy of a stutter.
+    return len(before) == 1 and before[0] in NEGATIONS and (
+        rk[max(0, i1 - 1):i1] == before or rk[i2:i2 + 1] == before)
+
+
+def output_invariants_ok(raw: str, out: str) -> bool:
+    """Whole-output faithfulness, judged span by span against the heard text.
+
+    1. A negation may change only where the speaker took the words back: a
+       cut with a take-back marker in it, a "no, actually" opening, or one
+       copy of a stutter. A marker elsewhere in the take does not count.
+    2. A number may not change, appear or go, except in a cut the speaker
+       took back ("five, no, make it ten"). Digits and words for the same
+       number are the same number; list markers are layout.
+    3. The model may not add first-person words ("Sure, I can help").
     """
-    rk = [t.key for t in tokens(raw)]
-    ok = [t.key for t in tokens(out)]
+    raw = _THOUSANDS.sub("", raw)
+    rw = tokens(raw)
+    mw = tokens(_THOUSANDS.sub("", _LIST_MARK.sub(r"\1", out)))
+    rk, ok = [t.key for t in rw], [t.key for t in mw]
     if not rk or not ok:
         return bool(ok)
-    raw_neg = _negation_count(rk)
-    out_neg = _negation_count(ok)
-    if raw_neg != out_neg:
-        has_stutter = any(rk[i] in NEGATIONS and rk[i] == rk[i + 1] for i in range(len(rk) - 1))
-        # "no actually ..." may drop the "no"; "not actually broken" may not drop the "not".
-        polar_same = _negation_count([k for k in rk if k != "no"]) == _negation_count([k for k in ok if k != "no"])
-        if not (_contains_marker(rk, strict=True) or (_contains_marker(rk) and polar_same)
-                or (has_stutter and out_neg < raw_neg)):
-            return False
+    negations = any(k in NEGATIONS for k in rk + ok)
+    numbers = any(k in NUMBER or any(c.isdigit() for c in k) for k in rk + ok)
+    if negations or numbers:
+        sm = difflib.SequenceMatcher(a=rk, b=ok, autojunk=False)
+        for op, i1, i2, j1, j2 in sm.get_opcodes():
+            if op == "equal":
+                continue
+            before, after = rk[i1:i2], ok[j1:j2]
+            if negations and _negation_count(before) != _negation_count(after):
+                cut = op == "delete" or (op == "replace" and _restates(before, after))
+                if not cut or not _negation_cut_ok(raw, rw, rk, i1, i2):
+                    return False
+            if numbers:
+                lost, added = _unmatched(_quantities(rk, i1, i2), _quantities(ok, j1, j2))
+                if added or (lost and not _taken_back(rk, i1, i2)):
+                    return False
     raw_fp = sum(1 for k in rk if k in FIRST_PERSON)
     out_fp = sum(1 for k in ok if k in FIRST_PERSON)
-    if out_fp > raw_fp:
+    return out_fp <= raw_fp
+
+
+_SINGULAR = frozenset({"he", "she", "it", "this", "that", "there"})
+_PLURAL = frozenset({"you", "we", "they", "these", "those"})
+_AGREEMENT = ({"is", "are"}, {"has", "have"}, {"does", "do"}, {"was", "were"})
+_AFTER_WHETHER = frozenset({"i", "you", "we", "they", "he", "she", "it", "this", "that", "to", "or"})
+
+
+def _grammar_repair(raw: list[str], i: int, before: list[str], after: list[str]) -> bool:
+    """One closed-class word, repaired where the words around it decide it:
+    agreement with the subject right before it ("they is" -> "they are"),
+    a/an before the next word, "weather" -> "whether" before a clause, and
+    "then" -> "than" after a comparative."""
+    if len(before) != 1 or len(after) != 1:
         return False
-    return True
+    old, new = before[0], after[0]
+    prev = raw[i - 1] if i else ""
+    nxt = raw[i + 1] if i + 1 < len(raw) else ""
+    if {old, new} in _AGREEMENT:
+        if new in ("is", "has", "does", "was"):
+            return prev in _SINGULAR
+        if new == "were":
+            return prev in _PLURAL
+        return prev in _PLURAL or (prev == "i" and new in ("have", "do"))
+    if {old, new} == {"a", "an"} and nxt[:1].isalpha():
+        vowel = nxt[0] in "aeiou" and not re.match(r"u[bcfhjkqrstn][aeiou]|one|eu|uni", nxt)
+        return (new == "an") == vowel
+    if (old, new) == ("weather", "whether"):
+        return nxt in _AFTER_WHETHER
+    if (old, new) == ("then", "than"):
+        return prev in ("more", "less", "rather", "other", "fewer") or (
+            len(prev) > 4 and prev.endswith("er") and prev not in ("never", "after", "under", "over", "either",
+                                                                  "whether", "together", "ever", "later"))
+    return False
 
 
 def _piece_ok(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str, str]],
@@ -1009,7 +1160,7 @@ def _piece_ok(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str,
         return delete_ok(raw_all, abs_i, abs_i + len(raw_keys))
     if not raw_keys:
         return insert_ok(model_keys)
-    return replace_ok(raw_keys, model_keys, pairs)
+    return replace_ok(raw_keys, model_keys, pairs) or _grammar_repair(raw_all, abs_i, raw_keys, model_keys)
 
 
 def _cover(raw_keys: list[str], model_keys: list[str], pairs: list[tuple[str, str]],
@@ -1190,7 +1341,7 @@ def constrain(raw: str, model: str, pairs: list[tuple[str, str]] | None = None) 
             rk, mk = raw_keys[i1:i2], [t.key for t in mw[j1:j2]]
             if _drops_contraction(rw[i1:i2], mw[j1:j2]):
                 pieces.append(("r", i1, i2))
-            elif replace_ok(rk, mk, pair_rows):
+            elif _piece_ok(rk, mk, pair_rows, raw_keys, i1):
                 pieces.append(("m", j1, j2))
             else:
                 covered = _cover(rk, mk, pair_rows, raw_keys, i1, j1)
