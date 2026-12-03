@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -32,6 +33,21 @@ EVENTS = (
     "cleanup_last_byte",
     "delivery_start",
     "delivery_done",
+)
+
+OUTCOME_LABELS = {
+    "outcome": frozenset("delivered clipboard_only window_closed recovered failed private cancelled empty no_speech too_short no_input error audio_kept unknown".split()),
+    "driver": frozenset("ime paste type clipboard clipboard_fallback file recovered failed".split()),
+    "target": frozenset("same other closed unknown".split()),
+}
+OUTCOME_COUNTS = (
+    "live_chars", "final_pass_chars", "delivered_chars", "acknowledged_chars",
+    "audio_secs", "speech_secs", "focus_changes", "kept_words_removed",
+)
+OUTCOME_STAGES = (
+    "stop_to_transcript_ms", "capture_stop_ms", "final_pass_wait_ms",
+    "final_pass_decode_ms", "final_pass_retry_ms", "handoff_ms",
+    "final_pass_pieces", "final_pass_tail_secs",
 )
 
 TERMINAL_CLASSES = {
@@ -129,6 +145,37 @@ def record_events(
     return t
 
 
+def _outcome_record(rec: dict) -> dict:
+    """Keep only the fork's counts and fixed labels, even on unexpected input."""
+    outcome = rec.get("outcome")
+    if outcome == "private":
+        return {"outcome": "private"}
+    result = {}
+    for key, labels in OUTCOME_LABELS.items():
+        value = rec.get(key)
+        if isinstance(value, str) and value in labels:
+            result[key] = value
+    if "outcome" not in result:
+        return {}
+    for key in ("fell_back", "visited"):
+        if type(rec.get(key)) is bool:
+            result[key] = rec[key]
+    for key, fields in (("counts", OUTCOME_COUNTS), ("stages_ms", OUTCOME_STAGES)):
+        values = rec.get(key)
+        if not isinstance(values, dict):
+            continue
+        numbers = {}
+        for field in fields:
+            value = values.get(field)
+            if type(value) is int and value >= 0:
+                numbers[field] = value
+            elif field.endswith("_secs") and type(value) is float and math.isfinite(value) and value >= 0:
+                numbers[field] = value
+        if numbers:
+            result[key] = numbers
+    return result
+
+
 def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
     """Read timing.jsonl from take_dir into (timestamps_ms, merged_meta)."""
     d = Path(take_dir)
@@ -141,6 +188,7 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
         lines = jpath.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ts, meta
+    take_outcome = {}
     for line in lines:
         line = line.strip()
         if not line:
@@ -152,6 +200,9 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
         if not isinstance(rec, dict):
             continue
         ev = rec.get("event")
+        if ev == "take_outcome":
+            take_outcome = _outcome_record(rec)
+            continue
         val = rec.get("mono_ms")
         if isinstance(ev, str) and ev in EVENTS and isinstance(val, (int, float)):
             # Keep the first timestamp for start-like events and the latest for end-like events.
@@ -162,6 +213,9 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
         m = rec.get("meta")
         if isinstance(m, dict):
             meta.update(m)
+    meta.pop("take_outcome", None)
+    if take_outcome:
+        meta["take_outcome"] = take_outcome
     return ts, meta
 
 
@@ -200,6 +254,7 @@ def summarize(
     text_chars: int | None = None,
     extra_ts: dict[str, int] | None = None,
     write_file: bool = True,
+    outcome_wait: float = 0,
 ) -> dict:
     """Build (and optionally persist) timing.json for a take."""
     ts: dict[str, int] = {}
@@ -207,12 +262,20 @@ def summarize(
     d = Path(take_dir) if take_dir else None
     if d and d.is_dir():
         ts, meta = read_events(d)
+        # The fork writes its record after the delivery receipt, off the delivery path.
+        deadline = time.monotonic() + outcome_wait
+        while "take_outcome" not in meta and time.monotonic() < deadline:
+            time.sleep(0.02)
+            ts, meta = read_events(d)
         if not take_id and re.fullmatch(r"[0-9]+", d.name):
             take_id = d.name
     if extra_ts:
         for k, v in extra_ts.items():
             if k in EVENTS and isinstance(v, (int, float)):
                 ts[k] = int(v)
+    take_outcome = meta.get("take_outcome")
+    if take_outcome == {"outcome": "private"}:
+        return {"take_outcome": take_outcome}
     d_mode = delivery_mode or str(meta.get("delivery_mode") or "")
     d_method = delivery_method or str(meta.get("delivery_method") or "")
     a_class = app_class or str(meta.get("app_class") or "")
@@ -223,6 +286,8 @@ def summarize(
         "timestamps_ms": ts,
         "durations_ms": durations,
     }
+    if take_outcome:
+        doc["take_outcome"] = take_outcome
     if d_mode:
         doc["delivery_mode"] = d_mode
     if d_method:
@@ -255,6 +320,13 @@ def compact_for_history(summary: dict) -> dict:
         out[f"{k}_ms"] = v
     for k, v in (summary.get("durations_ms") or {}).items():
         out[k] = v
+    take_outcome = summary.get("take_outcome", {})
+    for key in OUTCOME_LABELS:
+        if key in take_outcome:
+            out[key] = take_outcome[key]
+    stages = take_outcome.get("stages_ms", {})
+    if "stop_to_transcript_ms" in stages:
+        out["stop_to_transcript_ms"] = stages["stop_to_transcript_ms"]
     return out
 
 

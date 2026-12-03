@@ -212,7 +212,7 @@ def main() -> int:
                 timing_compact = parsed_t
         except ValueError:
             pass
-    elif take_dir and take_dir.is_dir():
+    if take_dir and take_dir.is_dir():
         summary = shuush_timing.summarize(
             take_dir,
             take_id=take,
@@ -222,8 +222,11 @@ def main() -> int:
             mode=e.get("RV_MODE", ""),
             text_chars=len(clean),
             write_file=True,
+            outcome_wait=1 if e.get("RV_TAGGED") else 0,
         )
-        timing_compact = shuush_timing.compact_for_history(summary)
+        if summary.get("take_outcome", {}).get("outcome") == "private":
+            return 0
+        timing_compact.update(shuush_timing.compact_for_history(summary))
 
     row: dict = {
         "history_id": uuid.uuid4().hex,

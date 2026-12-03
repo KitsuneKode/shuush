@@ -211,6 +211,33 @@ def run_cmd(env: dict[str, str], *args: str, text: str = "", check: bool = True)
 # ── Step 0: per-take timing & `shuush stats latency` ─────────────────────────
 
 
+def test_timing_keeps_only_the_latest_counts_only_outcome(tmp_path: Path) -> None:
+    records = [
+        {"event": "take_outcome", "outcome": "unknown", "counts": {"live_chars": 7}},
+        {"event": "take_outcome", "outcome": "delivered", "driver": "ime", "target": "same",
+         "counts": {"acknowledged_chars": 5, "speech_secs": 0.6, "delivered_chars": "ignored"},
+         "stages_ms": {"stop_to_transcript_ms": 0, "handoff_ms": 2, "extra": 17},
+         "meta": {"unexpected": "ignored"}, "text": "ignored"},
+    ]
+    timing_path = tmp_path / "timing.jsonl"
+    timing_path.write_text("\n".join(map(json.dumps, records)) + "\n{\n")
+    summary = shuush_timing.summarize(tmp_path, write_file=False)
+    assert summary["take_outcome"] == {
+        "outcome": "delivered", "driver": "ime", "target": "same",
+        "counts": {"acknowledged_chars": 5, "speech_secs": 0.6},
+        "stages_ms": {"stop_to_transcript_ms": 0, "handoff_ms": 2},
+    }
+    assert shuush_timing.compact_for_history(summary) == {
+        "outcome": "delivered", "driver": "ime", "target": "same", "stop_to_transcript_ms": 0,
+    }
+
+    with timing_path.open("a") as f:
+        f.write(json.dumps({**records[-1], "outcome": "private"}) + "\n")
+    summary = shuush_timing.summarize(tmp_path, text_chars=5)
+    assert summary == {"take_outcome": {"outcome": "private"}}
+    assert not (tmp_path / "timing.json").exists()
+
+
 def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> None:
     env, p = make_env(tmp_path, schema=FORK)
     (p["conf"] / "postprocess.env").write_text(
@@ -237,6 +264,10 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
     # 3. Fake daemon completes delivery and writes outcome.json.
     time.sleep(0.03)
     (p["rt"] / "outcome.json").write_text(json.dumps({"take_id": take_id, "outcome": "delivered"}))
+    time.sleep(0.1)
+    with (take_dir / "timing.jsonl").open("a") as f:
+        f.write(json.dumps({"event": "take_outcome", "outcome": "delivered", "driver": "paste",
+                            "target": "same", "stages_ms": {"stop_to_transcript_ms": 42}}) + "\n")
 
     hist = p["state"] / "history.jsonl"
     wait_until(lambda: hist.is_file() and len(hist.read_text().splitlines()) >= 1)
@@ -261,6 +292,9 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
     assert row["app_family"] == "terminal"
     assert "release_to_done_ms" in row["timing"]
     assert "stop_to_done_ms" in row["timing"]
+    assert tuple(row["timing"][k] for k in ("outcome", "driver", "target", "stop_to_transcript_ms")) == (
+        "delivered", "paste", "same", 42,
+    )
 
     # Add mixed rows (legacy + paste + stream_type + browser/editor) and run `shuush stats latency`.
     extra_rows = [
