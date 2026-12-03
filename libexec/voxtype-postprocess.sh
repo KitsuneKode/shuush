@@ -395,6 +395,23 @@ log_context() {
     -1 "$VIA" "${CONTEXT_USED:-false}" "${#FIELD}" "${#SCREEN_RAW}" "$field_available" "$draft_available" "$included" "$omitted" \
     >> "$PP_LOG" 2>/dev/null
 }
+# Waits (bounded) for the daemon to finish with this take: the state file
+# leaves "transcribing" when the output is done, delivered or not.
+clip_after_delivery() {
+  local start=${EPOCHREALTIME//[!0-9]/} limit state
+  start=$(( start / 1000 ))
+  limit=$(( start + ${PP_CLIP_WAIT_MS:-$(( 4000 + ${#1} * 15 ))} ))
+  (( limit - start <= 25000 )) || limit=$(( start + 25000 ))
+  if [ -n "$TAKE" ] && [ -f "$RT/state" ]; then
+    while (( ${EPOCHREALTIME//[!0-9]/} / 1000 < limit )); do
+      state=$(<"$RT/state") 2>/dev/null || break
+      [ "$state" = transcribing ] || break
+      sleep 0.05
+    done
+  fi
+  printf '%s' "$1" | wl-copy --sensitive --type text/plain
+}
+
 emit() {
   local text="$1" disposition="" message="" verdict
   if [ "$VIA" != private ] && private_marker; then emit_private; fi
@@ -536,7 +553,11 @@ emit() {
   keep_clip="${PP_KEEP_ON_CLIPBOARD:-}"
   [ -z "$keep_clip" ] && keep_clip=$(sed -n 's/^PP_KEEP_ON_CLIPBOARD=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
   if [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
-    (printf '%s' "$text" | wl-copy --sensitive --type text/plain) >/dev/null 2>&1 &
+    # Copied only once the daemon has typed or pasted the take: its paste
+    # owns the clipboard (copy, paste, restore) until then, and a second
+    # writer in the middle of that could make the paste come out empty or
+    # put back the wrong thing.
+    (clip_after_delivery "$text") </dev/null >/dev/null 2>&1 &
   fi
   # History line (+ swaps/review flag, desktop notification when a dictation
   # needs a second look). Timings make "polishing felt slow" diagnosable:

@@ -323,3 +323,28 @@ def test_same_target_returns_text_and_studio_records_daemon_result(tmp_path, box
         time.sleep(.02)
     row = json.loads(hist.read_text())
     assert (row["take_id"], row["mode"], row["outcome"]) == (take, "terminal", "clipboard_only")
+
+
+def test_the_dictation_is_copied_only_after_the_daemon_delivered_it(tmp_path, box):
+    """The daemon's paste owns the clipboard (copy, paste, restore) until its
+    output is done; Shuush's own copy waits for that, never racing it."""
+    rt = tmp_path / "rt/voxtype"
+    (tmp_path / "config/voxtype/postprocess.env").write_text(
+        "PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\nPP_ORDER=offline\n")
+    run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
+    take = (rt / "take_id").read_text()
+    d = rt / "takes" / take
+    (d / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (d / "privacy").write_text("known:atspi")
+    (d / "claimed").touch()
+    (rt / "state").write_text("transcribing")
+    result = run(dict(box, VOXTYPE_TAKE_ID=take), LIBEXEC / "voxtype-postprocess.sh", text="Use the example.")
+    assert result.stdout == "Use the example."
+    copied = tmp_path / "home/copied"
+    time.sleep(0.4)
+    assert not copied.exists()          # still delivering
+    (rt / "state").write_text("idle")
+    deadline = time.monotonic() + 3
+    while not copied.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert copied.read_text() == "Use the example."
