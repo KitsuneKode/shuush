@@ -570,3 +570,19 @@ def test_parakeet_exports_confirmed_aliases_with_local_history(tmp_path, monkeyp
     assert result["aliases"] == 2
     assert aliases == ["kalliko\tKaliko", "keera\tKira"]
     assert (conf / "parakeet-vocabulary.txt").read_text().splitlines()[2] == "Kaliko"
+
+
+@pytest.mark.parametrize("field", [
+    "Ask Priya. Ask Raoul to review the pull request.",
+    "Ask Kafka. Ask Raoul to review the pull request.",
+    "Ask Priya about Grafana. Ask Raoul to review the pull request.",
+    "Ask Raoul to review the pull request. Later, ask Kafka folks.",
+])
+def test_edit_watch_reads_the_edit_where_the_text_was_delivered(field, tmp_path, monkeypatch):
+    """A word the dictation shares with earlier text in the field ("Ask")
+    must not move the compared span there and pair "Rahul" with other words."""
+    *_, ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
+    raw = "ask rahul to review the pull request"
+    clean = "Ask Rahul to review the pull request."
+    assert ew.find_hunks(raw, clean, field) == [("rahul", "Raoul")]
+    assert ew.find_hunks(raw, clean, "Something else entirely here") is None

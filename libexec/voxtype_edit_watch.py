@@ -98,6 +98,43 @@ def name_like(
     return False
 
 
+def span_ops(ck: list[str], fk: list[str]) -> tuple[list[tuple], int] | None:
+    """The dictation's opcodes against the field, anchored where it was
+    delivered: on the longest run of words the two share, then outward from
+    it, nearest words first. A word the dictation shares with other text in
+    the field ("Ask Priya. Ask Raoul to ...") never pulls the span there.
+    Field text before or after the dictation is left out. (ops, words
+    matched), or None when the dictation is not in the field."""
+    whole = difflib.SequenceMatcher(a=ck, b=fk, autojunk=False)
+    m = whole.find_longest_match(0, len(ck), 0, len(fk))
+    if not m.size:
+        return None
+    left = difflib.SequenceMatcher(a=ck[:m.a][::-1], b=fk[:m.b][::-1], autojunk=False).get_opcodes()
+    if left and left[-1][0] == "insert":
+        left = left[:-1]
+    ops = [(op, m.a - i2, m.a - i1, m.b - j2, m.b - j1) for op, i1, i2, j1, j2 in reversed(left)]
+    ops.append(("equal", m.a, m.a + m.size, m.b, m.b + m.size))
+    ea, eb = m.a + m.size, m.b + m.size
+    right = difflib.SequenceMatcher(a=ck[ea:], b=fk[eb:], autojunk=False).get_opcodes()
+    if right and right[-1][0] == "insert":
+        right = right[:-1]
+    ops += [(op, i1 + ea, i2 + ea, j1 + eb, j2 + eb) for op, i1, i2, j1, j2 in right]
+    return ops, sum(i2 - i1 for op, i1, i2, _, _ in ops if op == "equal")
+
+
+def _found(ck: list[str], fk: list[str]) -> list[tuple] | None:
+    got = span_ops(ck, fk)
+    if got is None:
+        return None
+    ops, matched = got
+    if len(ck) == 2:
+        if matched < 1 or len(fk) > 10:
+            return None
+    elif matched < MIN_FOUND * len(ck):
+        return None
+    return ops
+
+
 def find_hunks(raw: str, clean: str, field: str) -> list[tuple[str, str]] | None:
     """(heard, meant) pairs the user changed, [] when the text is there unchanged,
     None when the dictated text is not in the field (sent, deleted, scrolled away)."""
@@ -108,23 +145,15 @@ def find_hunks(raw: str, clean: str, field: str) -> list[tuple[str, str]] | None
     rk, _rc = tokens(raw)
     if len(ck) < 2 or not fk:
         return None
-    sm = difflib.SequenceMatcher(a=ck, b=fk, autojunk=False)
-    blocks = [b for b in sm.get_matching_blocks() if b.size]
-    matched = sum(b.size for b in blocks)
-    if len(ck) == 2:
-        if matched < 1 or len(fk) > 10:
-            return None
-    elif matched < MIN_FOUND * len(ck):
+    ops = _found(ck, fk)
+    if ops is None:
         return None
-    lo = blocks[0].b - blocks[0].a
-    hi = blocks[-1].b + blocks[-1].size + (len(ck) - blocks[-1].a - blocks[-1].size)
-    lo, hi = max(0, lo), min(len(fk), hi)
-    region_k, region_c = fk[lo:hi], fc[lo:hi]
+    region_c = fc
     common = learn._common_words()
     vocab = learn._vocab_map(include_scoped=True)
     hunks: list[tuple[str, str]] = []
     changed = 0
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=ck, b=region_k, autojunk=False).get_opcodes():
+    for op, i1, i2, j1, j2 in ops:
         if op == "equal":
             continue
         changed += max(i2 - i1, j2 - j1)
@@ -162,21 +191,13 @@ def find_reverts(
     rk, _rc = tokens(raw)
     if len(ck) < 2 or not fk:
         return []
-    sm = difflib.SequenceMatcher(a=ck, b=fk, autojunk=False)
-    blocks = [b for b in sm.get_matching_blocks() if b.size]
-    matched = sum(b.size for b in blocks)
-    if len(ck) == 2:
-        if matched < 1 or len(fk) > 10:
-            return []
-    elif matched < MIN_FOUND * len(ck):
+    ops = _found(ck, fk)
+    if ops is None:
         return []
-    lo = blocks[0].b - blocks[0].a
-    hi = blocks[-1].b + blocks[-1].size + (len(ck) - blocks[-1].a - blocks[-1].size)
-    lo, hi = max(0, lo), min(len(fk), hi)
-    region_k, region_c = fk[lo:hi], fc[lo:hi]
+    region_c = fc
     rule_map = {(learn.norm(h), learn.norm(m)): (learn.norm(h), m) for h, m in applied_rules if h and m}
     reverts: list[tuple[str, str]] = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=ck, b=region_k, autojunk=False).get_opcodes():
+    for op, i1, i2, j1, j2 in ops:
         if op != "replace" or i2 - i1 > MAX_HUNK_WORDS or j2 - j1 > MAX_HUNK_WORDS:
             continue
         clean_span = learn.norm(" ".join(ck[i1:i2]))
