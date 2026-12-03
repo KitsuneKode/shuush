@@ -355,3 +355,23 @@ def test_the_dictation_is_copied_only_after_the_daemon_delivered_it(tmp_path, bo
     while not copied.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert copied.read_text() == "Use the example."
+
+
+@pytest.mark.parametrize("provider", ["groq", "local", "offline"])
+@pytest.mark.parametrize("profile", ["default", "terminal"])
+def test_spoken_punctuation_reaches_cleanup_and_delivery(tmp_path, box, cloud, provider, profile):
+    """The daemon's spoken_punctuation is off on purpose; Shuush turns the words
+    into marks before any provider sees the take, and the offline path too."""
+    url, calls = cloud
+    (tmp_path / "config/voxtype/postprocess.env").write_text(
+        f"PP_ORDER={provider}\nPP_GROQ_PROXY={url}\nPP_LOCAL_URL={url}\nPP_STREAM=0\n"
+        "PP_SCREEN_CONTEXT=0\nPP_TERMINAL_COMMANDS=0\n")
+    raw = "Check the trial period comma open a new tab comma and try again period"
+    result = run(box, LIBEXEC / "voxtype-postprocess.sh", profile, text=raw)
+    want = "Check the trial period, open a new tab, and try again."
+    assert result.stdout == want
+    if provider != "offline":
+        assert len(calls) == 1
+        assert f"<dictation>{want}</dictation>" in json.loads(calls[0])["messages"][-1]["content"]
+    else:
+        assert not calls
