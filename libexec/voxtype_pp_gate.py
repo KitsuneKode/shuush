@@ -106,7 +106,7 @@ NEGATIONS = frozenset(
 )
 FIRST_PERSON = frozenset("i me my mine myself im ive ill id lemme gimme".split())
 _RESERVED_TAG_RE = re.compile(
-    r"<(/?(?:dictation|previous|app|hints|screen|draft|field|style|selection|clipboard|clipboard_terms|now|instruction|memory)\b)",
+    r"<(/?(?:dictation|previous|app|hints|screen|draft|field|style|selection|clipboard|clipboard_terms|now|instruction|memory|vocabulary|destination|speaker)\b)",
     re.I,
 )
 _ONES_VAL = {
@@ -2008,6 +2008,51 @@ def read_term_file(path: str | None, *, reject_passwords: bool = True) -> list[s
             and redact(term) == term and (not reject_passwords or not looks_like_password(term))]
 
 
+def prompt_vocabulary(terms: list[str], heard: str, limit: int = 25) -> str:
+    """The vocabulary terms this take may have said, exact first, then sound-alikes.
+
+    The whole list stays with the local gate (``finish``); a provider sees at most
+    ``limit`` terms in the user message, so the system prompt never changes.
+    """
+    from voxtype_learn import _phonetic_key
+
+    words = [t.key for t in tokens(heard)]
+    spans = {"".join(words[i:i + width]) for width in range(1, 5)
+             for i in range(len(words) - width + 1)}
+    sounds = {_phonetic_key(span) for span in spans if len(span) >= 4} - {""}
+    by_len: dict[int, list[str]] = {}
+    for sound in sounds:
+        by_len.setdefault(len(sound), []).append(sound)
+    exact, similar, near = [], [], []
+    for term in terms:
+        if not 2 <= len(term) <= 64 or redact(term) != term:
+            continue
+        key = "".join(t.key for t in tokens(term))
+        if key in spans:
+            exact.append(term)
+            continue
+        if len(key) < 4:
+            continue
+        sound = _phonetic_key(key)
+        if sound in sounds:
+            similar.append(term)
+            continue
+        # One letter off in a short name ("grog"/"Groq"), two in a longer one.
+        cutoff = 0.74 if len(sound) <= 5 else 0.8
+        matcher = difflib.SequenceMatcher(None, b=sound, autojunk=False)
+        for size in range(len(sound) - 2, len(sound) + 3):
+            if any(_close(matcher, other, cutoff) for other in by_len.get(size, ())):
+                near.append(term)
+                break
+    return neutralize_tags(", ".join(list(dict.fromkeys(exact + similar + near))[:limit]))
+
+
+def _close(matcher: difflib.SequenceMatcher, other: str, cutoff: float) -> bool:
+    matcher.set_seq1(other)
+    return (other[:1] == matcher.b[:1] and matcher.real_quick_ratio() >= cutoff
+            and matcher.quick_ratio() >= cutoff and matcher.ratio() >= cutoff)
+
+
 def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     """Run all pre-LLM deterministic steps in a single Python invocation.
 
@@ -2144,7 +2189,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "heard": heard,
         "hard": hard,
         "hard_framed": neutralize_tags(hard),
-        "vocab": ", ".join(vocab_terms(mode=mode, cls=cls, min_alnum=1)) if req.get("include_vocab") else "",
+        "vocab": prompt_vocabulary(vocab_terms(mode=mode, cls=cls, min_alnum=1), hard)
+        if req.get("include_vocab") else "",
         "memory": memory,
         "title_pair": title_pair,
         "app": neutralize_tags(app_str),

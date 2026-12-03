@@ -835,7 +835,7 @@ def test_live_osd_poll_fallback_without_inotifywait(tmp_path: Path) -> None:
 def test_cloud_request_carries_hints_previous_take_and_vocabulary(tmp_path: Path) -> None:
     """The learned mishearings are how an accent fix reaches a cloud model."""
     p, msg, _, _ = _run_pp_script(
-        LIBEXEC / "voxtype-postprocess.sh", tmp_path, "did clawed fix the codecs release",
+        LIBEXEC / "voxtype-postprocess.sh", tmp_path, "did clawed fix the way bar release",
         target_win={"address": "0x1", "class": "zen", "title": "Docs", "pid": 10},
         screen_ctx={"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
         extra_env={"VOXTYPE_CONTEXT": "we moved the build to friday",
@@ -848,7 +848,36 @@ def test_cloud_request_carries_hints_previous_take_and_vocabulary(tmp_path: Path
         user = request[-1]["content"]
         assert "<hints>" in user and "Claude" in user
         assert "<previous>we moved the build to friday</previous>" in user
-    assert "Spell these exactly: Hyprland, Waybar, Next.js." in cloud[0]["content"]
-    assert "<vocabulary>Hyprland, Waybar, Next.js</vocabulary>" in local[-1]["content"]
+    # Only the terms this take may have said, and never in the system message.
+    assert all("Waybar" not in req[0]["content"] for req in (cloud, local))
+    assert all("<vocabulary>Waybar</vocabulary>" in req[-1]["content"] for req in (cloud, local))
+    assert all("Hyprland" not in req[-1]["content"] for req in (cloud, local))
     prefix = json.loads((LIBEXEC / "shuush_local_prefix.json").read_text())
     assert local[:len(prefix)] == prefix
+
+
+def test_cloud_prefix_is_the_same_bytes_on_every_take(tmp_path: Path) -> None:
+    """A provider's prompt cache keeps the system message and shared examples."""
+    prefixes = []
+    for i, raw in enumerate(["um ship the hyper land config", "please check the grog quota tomorrow"]):
+        box = tmp_path / str(i)
+        box.mkdir()
+        p, msg, _, _ = _run_pp_script(
+            LIBEXEC / "voxtype-postprocess.sh", box, raw,
+            target_win={"address": "0x1", "class": "zen", "title": "Docs", "pid": 10},
+            screen_ctx={"password": False, "private": False, "known": "atspi", "draft": "", "screen": ""},
+        )
+        assert p.returncode == 0
+        request = json.loads(msg)
+        prefixes.append(request[:11])
+        assert "<dictation>" in request[-1]["content"]
+    assert prefixes[0] == prefixes[1]
+
+
+def test_prompt_vocabulary_keeps_terms_the_take_may_have_said() -> None:
+    import voxtype_pp_gate as gate
+    terms = ["Waybar", "Hyprland", "Groq", "GitHub", "Cerebras", "Parakeet"]
+    said = gate.prompt_vocabulary(terms, "fix the way bar with grog and hyper land on get hub")
+    assert said.split(", ") == ["Waybar", "Hyprland", "Groq", "GitHub"]
+    assert gate.prompt_vocabulary(terms, "bring the papers to the meeting tomorrow") == ""
+    assert gate.prompt_vocabulary(terms * 3, "way bar grog " * 40, limit=1) == "Waybar"
