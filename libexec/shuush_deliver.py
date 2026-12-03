@@ -1251,7 +1251,8 @@ class DeliveryServer:
     def _purge_private_capture(self, job: TakeJob) -> None:
         if not job.capture_dir:
             return
-        for name in ("take_selection", "take_screen_ctx.json", "take_clip_start", "take_clip", "command_selection", "recovered.txt"):
+        for name in ("take_selection", "take_screen_ctx.json", "take_clip_start", "take_clip", "command_selection",
+                     "context-vocabulary.json", "recovered.txt"):
             (job.capture_dir / name).unlink(missing_ok=True)
 
     def _finalize_cancelled(self, job: TakeJob, rt: Path) -> None:

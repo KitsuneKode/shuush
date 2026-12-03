@@ -1711,7 +1711,7 @@ def field_hint(heard: str, field: str) -> str:
     return f'"{wrong}" -> {spelling}'
 
 
-def read_terminal_terms(path: str | None) -> list[str]:
+def read_term_file(path: str | None, *, reject_passwords: bool = True) -> list[str]:
     if not path:
         return []
     try:
@@ -1722,7 +1722,7 @@ def read_terminal_terms(path: str | None) -> list[str]:
     if not isinstance(terms, list):
         return []
     return [term for term in terms[:128] if isinstance(term, str) and 2 <= len(term) <= 64
-            and redact(term) == term and not looks_like_password(term)]
+            and redact(term) == term and (not reject_passwords or not looks_like_password(term))]
 
 
 def prepare_payload(req: dict, clipboard_reader=None) -> dict:
@@ -1837,9 +1837,12 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         memory = context(CONF / "memory.md", stripped, mode, cls, style)
         spellings = next((line.removeprefix("Spellings: ") for line in memory.splitlines()
                           if line.startswith("Spellings: ")), "")
-        terminal_terms = read_terminal_terms(req.get("terminal_path")) if mode == "terminal" else []
+        terminal_terms = read_term_file(req.get("terminal_path")) if mode == "terminal" else []
         glossary = [norm_phrase(term).replace(" ", "") for term in [*spellings.split("; "), *terminal_terms]]
         screen_terms = " ".join(filter(None, [screen_terms, *glossary]))
+    names = fmt.names_from(window_title(title) if app_ctx else "", join_before or "") if style else []
+    if mode != "command" and app_ctx and screen_ctx and not req.get("replay"):
+        names += read_term_file(req.get("context_vocab_path"), reject_passwords=False)
     return {
         "private_why": "",
         "stripped": stripped,
@@ -1865,10 +1868,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "style_shots": style_spec.get("shots", []),
         # A style with the model off is typed from these steps alone.
         "model": style_spec.get("model", True),
-        # Names in the window title and the field, kept capitalised after the
-        # model (local only: they never go into the request on their own).
-        "names": ",".join(fmt.names_from(window_title(title) if app_ctx else "", join_before or ""))
-        if style else "",
+        # Name casing is applied locally after model validation.
+        "names": ",".join(dict.fromkeys(names)),
         "field": field_str,
         # PP_SMART_JOIN=0: the text is typed as it is, wherever the cursor is.
         "join": join_before is not None and fmt._env_flag("PP_SMART_JOIN"),
@@ -1882,12 +1883,14 @@ def last_touch(text: str, heard: str, fallback: bool = False) -> str:
     (PP_JOIN=1), the join into it. Both are no-ops without their variables."""
     style = os.environ.get("PP_STYLE", "")
     join_on = os.environ.get("PP_JOIN") == "1"
-    if not style and not join_on:
+    names = [n for n in os.environ.get("PP_NAMES", "").split(",") if n]
+    if not style and not join_on and not names:
         return text
     import shuush_format as fmt
     if style:
-        names = [n for n in os.environ.get("PP_NAMES", "").split(",") if n]
         text = fmt.post_llm(text, heard, style, fallback=fallback, names=names)
+    elif names and not fmt.is_command(heard):
+        text = fmt.recase_names(text, names)
     if join_on:
         text = fmt.join(text, os.environ.get("PP_JOIN_BEFORE", ""), os.environ.get("PP_JOIN_AFTER", ""),
                         vocab_terms(mode=os.environ.get("PP_MODE") or None,

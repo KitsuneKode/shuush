@@ -507,7 +507,7 @@ emit() {
     printf '%s %s %s %s\n' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "$VIA" "$TAKE" "${POOL_NOTE:--}" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
   fi
   if [ "$VIA" = private ]; then
-    rm -f "$CAPTURE"/take_{selection,screen_ctx.json,clip_start,clip} "$CAPTURE/command_selection"
+    rm -f "$CAPTURE"/take_{selection,screen_ctx.json,clip_start,clip} "$CAPTURE/command_selection" "$CAPTURE/context-vocabulary.json"
     exit 0
   fi
   [ -z "${text//[[:space:]]/}" ] && exit 0
@@ -757,6 +757,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   PPX_SEL="$SEL_RAW" PPX_CLIP="$CLIP_RAW" PPX_CARET="$BEFORE_CARET" jq -nc \
   --arg mode "$MODE" --arg cls "$cls" --arg profile "$PROFILE_SAVED" --arg field "$FIELD_PATH" \
   --arg terminal_path "${CAPTURE:+$CAPTURE/terminal-vocabulary.json}" \
+  --arg context_vocab_path "${CAPTURE:+$CAPTURE/context-vocabulary.json}" \
   --argjson app_ctx "$([ "${PP_APP_CONTEXT:-1}" = 1 ] && echo true || echo false)" \
   --argjson screen_ctx "$([ "${PP_SCREEN_CONTEXT:-1}" = 1 ] && echo true || echo false)" \
   --argjson private_guard "$([ "${PP_PRIVATE_GUARD:-1}" = 1 ] && echo true || echo false)" \
@@ -765,7 +766,8 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   '{raw:$ENV.PPX_RAW, mode:$mode, cls:$cls, title:$ENV.PPX_TITLE, screen_raw:$ENV.PPX_SCREEN,
     draft_raw:$ENV.PPX_DRAFT, sel_raw:$ENV.PPX_SEL, clip_raw:$ENV.PPX_CLIP, app_ctx:$app_ctx, screen_ctx:$screen_ctx,
     private_guard:$private_guard, atspi_password:$atspi_password,
-    profile:$profile, field_path:$field, terminal_path:$terminal_path, before_caret:$ENV.PPX_CARET, include_vocab:true, replay:$replay}' \
+    profile:$profile, field_path:$field, terminal_path:$terminal_path, context_vocab_path:$context_vocab_path,
+    before_caret:$ENV.PPX_CARET, include_vocab:true, replay:$replay}' \
   | python3 -I "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
   select(length == 1) | .[0] | select((.private_why | type == "string") and
     (.private_why != "" or .empty == true or (.snippet | type == "string") or

@@ -228,7 +228,7 @@ start() {  # [profile]
     # all run in the background while you speak, so stop->type pays 0 ms for them.
     (
         [ ! -e "$dir/pp_private" ] || exit 0
-        trap 'if [ -e "$dir/pp_private" ]; then rm -f "$dir"/take_{selection,clip,clip_start,screen_ctx.json} "$dir/command_selection"; fi' EXIT
+        trap 'if [ -e "$dir/pp_private" ]; then rm -f "$dir"/take_{selection,clip,clip_start,screen_ctx.json} "$dir/command_selection" "$dir/context-vocabulary.json"; fi' EXIT
         sc_on=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
         w_cls=$(jq -r '.class // empty' <<< "$win")
         w_title=$(jq -r '.title // empty' <<< "$win")
@@ -319,6 +319,9 @@ start() {  # [profile]
                 fi ;;
         esac
         printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
+        if [ "${sc_on:-1}" = 1 ]; then
+            python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" --capture-context
+        fi
     ) 9>&- >/dev/null 2>&1 &
     profile="${1:-}"
     if [ -z "$profile" ]; then
@@ -361,30 +364,25 @@ start() {  # [profile]
     if [ "${PP_SPECULATIVE:-$(sed -n 's/^PP_SPECULATIVE=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)}" = 1 ]; then
         ( exec python3 -I "$SCRIPT_DIR/shuush_speed.py" spawn "$take" "$dir" ) 9>&- </dev/null >/dev/null 2>&1 &
     fi
-    # The terminal profile's recognition vocabulary ([profiles.terminal.vocabulary] terms_file):
-    # this shell's command, script and file names. Written before the take starts, since the
-    # daemon reloads it at a take's start when it changed; [] when no shell is found.
-    if [ "$profile" = terminal ]; then
-        tpid=$(jq -r '.pid // 0' <<< "$win" 2>/dev/null)
-        term_args=("${tpid:-0}")
-        if [ "$is_kitty" = 1 ]; then term_args+=(--pane "$k_child" "$k_pty"); fi
-        if [ ! -e "$dir/pp_private" ]; then
-            timeout 0.2 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" --terms "${term_args[@]}" > "$dir/terminal-vocabulary.json" 2>/dev/null
-        fi
-        [ -s "$dir/terminal-vocabulary.json" ] || printf '[]' > "$dir/terminal-vocabulary.json"
-        cp "$dir/terminal-vocabulary.json" "$rt/terminal-vocabulary.json.tmp" \
-            && mv -f "$rt/terminal-vocabulary.json.tmp" "$rt/terminal-vocabulary.json"
+    # Publish the local vocabulary before voxtype snapshots the recording profile.
+    local vocab_args=() vocab_profile="" handoff=0
+    if [ "$(delivery_mode)" = shuush ] && cap handoff; then
+        handoff=1
+        vocab_args+=(--handoff)
     fi
+    if [ "$is_kitty" = 1 ]; then vocab_args+=(--pane-pid "$k_child" --tty "$k_pty"); fi
+    vocab_profile=$(python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" --config "$CONF/config.toml" \
+        --profile="$profile" "${vocab_args[@]}" 2>/dev/null) || { vocab_profile=""; rm -f "$rt/terminal-vocabulary.json"; }
     # Keep stopped/cancelled captures out of the runtime directory long term.
     find "$rt/takes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf -- {} + 9>&- </dev/null >/dev/null 2>&1 &
     # In PP_DELIVERY=shuush mode, avoid --profile so stock voxtype uses
     # [output.post_process] (where fallback_on_empty = false and trim = false
     # apply; stock profiles hardcode fallback_on_empty = true). The profile is
     # already recorded in target_profile for voxtype-postprocess.sh.
-    if [ "$(delivery_mode)" = shuush ] && cap handoff; then
-        exec voxtype record start
+    if [ -n "$vocab_profile" ]; then
+        exec voxtype record start --profile "$vocab_profile"
     fi
-    if [ -n "$profile" ]; then
+    if [ "$handoff" = 0 ] && [ -n "$profile" ]; then
         exec voxtype record start --profile "$profile"
     fi
     exec voxtype record start

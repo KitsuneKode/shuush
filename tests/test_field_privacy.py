@@ -258,6 +258,66 @@ def _settled(take_dir, want_file=None):
     raise AssertionError("the toggle's probe never answered")
 
 
+def test_take_vocabulary_uses_the_field_and_screen_for_an_unclassified_app(tmp_path, box):
+    rt = tmp_path / "rt/voxtype"
+    terms_file = rt / "terminal-vocabulary.json"
+    conf = tmp_path / "config/voxtype"
+    (conf / "config.toml").write_text(f'[profiles.default.vocabulary]\nterms_file = "{terms_file}"\n')
+    (conf / "postprocess.env").write_text("PP_SCREEN_CONTEXT=1\nPP_KEEP_ON_CLIPBOARD=0\n")
+    (conf / "vocabulary.txt").write_text("OwnerSpelling\n")
+    (conf / "corrections.tsv").write_text("pack it\tPacketKit\tuser\t1\n")
+    (tmp_path / "home/window").write_text(json.dumps({"address": "0x5", "pid": 10, "class": "writing-app"}))
+    scripts, _ = _toggle_box(tmp_path, box, {
+        "password": False, "private": False, "known": "atspi", "draft": "Load PacketKitConfig.",
+        "screen": "AsterVale @build_team switch-node settings.toml", "before_caret": "HiddenFieldData",
+    }, delay=0.03)
+    run(box, scripts / "voxtype-toggle.sh", "hold")
+    take = rt / "takes" / (rt / "current_capture").read_text()
+    assert _settled(take, "context-vocabulary.json") == "known:atspi"
+    context_file = take / "context-vocabulary.json"
+    context = json.loads(context_file.read_text())
+    assert {"PacketKitConfig", "AsterVale", "@build_team", "switch-node", "settings.toml"} <= set(context)
+    assert "HiddenFieldData" not in context
+    assert context_file.stat().st_mode & 0o777 == 0o600
+    assert set(json.loads(terms_file.read_text())) == {"OwnerSpelling", "PacketKit"}
+    assert terms_file.stat().st_mode & 0o777 == 0o600
+
+    scripts.joinpath("voxtype_screen_ctx.py").write_text('print(\'{"password":true,"private":true}\')\n')
+    run(box, scripts / "voxtype-toggle.sh", "hold")
+    private = rt / "takes" / (rt / "current_capture").read_text()
+    assert _settled(private) == "private"
+    assert not (private / "context-vocabulary.json").exists()
+    assert json.loads(terms_file.read_text()) == []
+
+
+def test_take_vocabulary_bounds_and_deduplicates_context_terms(monkeypatch):
+    import shuush_take_vocab as vocab
+
+    monkeypatch.setattr(vocab.learn, "_common_words", lambda: {"profile", "rune"})
+    names = " ".join(f"AsterVale{i}" for i in range(30))
+    terms = vocab.context_terms("AsterVale0 Rune Profile build_cache @devlead Rémi build.py", names)
+    assert len(terms) == 24
+    assert terms.count("AsterVale0") == 1
+    assert {"build_cache", "@devlead", "Rémi", "build.py"} <= set(terms)
+    assert not {"Rune", "Profile"}.intersection(terms)
+    assert vocab.merge_terms(["PipeWire"], ["pipe-wire"], ["Pipe Wire", "@devlead"]) == ["PipeWire", "@devlead"]
+
+
+def test_context_vocabulary_recases_only_the_identical_token(tmp_path, monkeypatch):
+    import voxtype_pp_gate as gate
+
+    context_file = tmp_path / "context-vocabulary.json"
+    context_file.write_text(json.dumps(["HiveMind", "AsterVale", "@DevLead", "BuildCache.toml"]))
+    heard = "A hive mind, astray, astervale, @devlead, buildcache.toml and `astervale`."
+    prepared = gate.prepare_payload({"raw": heard, "app_ctx": True, "screen_ctx": True,
+                                     "styles": False, "context_vocab_path": str(context_file)})
+    monkeypatch.setenv("PP_NAMES", prepared["names"])
+    monkeypatch.delenv("PP_STYLE", raising=False)
+    assert gate.last_touch(heard, heard) == (
+        "A hive mind, astray, AsterVale, @DevLead, BuildCache.toml and `astervale`."
+    )
+
+
 @pytest.mark.parametrize("verb", ["hold", "command"])
 def test_known_field_captures_only_after_the_probe(tmp_path, box, verb):
     scripts, log = _toggle_box(tmp_path, box, {"password": False, "private": False, "known": "atspi"})
@@ -636,7 +696,7 @@ def test_kitty_context_uses_record_start_pane_after_focus_moves(tmp_path, box, m
             assert _settled(take, "take_screen_ctx.json") == "known:terminal"
             assert (take / "kitty_pane").read_text() == "17"
             assert pane_query.read_text().splitlines() == ["ls", "id:17"]
-            terms = json.loads((take / "terminal-vocabulary.json").read_text())
+            terms = json.loads((runtime / "terminal-vocabulary.json").read_text())
             assert {"focused-kit", "testcommand"} <= set(terms)
             assert {"other-split", "othercommand"}.isdisjoint(terms)
             screen = json.loads((take / "take_screen_ctx.json").read_text())["screen"]

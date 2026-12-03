@@ -1383,13 +1383,13 @@ def restore_breaks(text: str, heard: str) -> str:
 
 
 def recase_names(text: str, names: list[str]) -> str:
-    """Names from the window title and the field ("Ishaan Verma - WhatsApp")
-    keep their capitals even in a lowercase chat message. Ordinary English
-    words among them ("Inbox", "Review") are left alone."""
+    """Restore spelling case for an exact token outside literals and paths."""
     common = _common()
     for name in names:
-        if len(name) >= 3 and name[0].isupper() and name.lower() not in common and name.lower() not in _JOIN_LOWER:
-            text = re.sub(r"(?<![\w'’])" + re.escape(name.lower()) + r"(?![\w'’])", name, text)
+        lower = name.lower()
+        if len(name) >= 3 and lower != name and lower not in common and lower not in _JOIN_LOWER:
+            pat = re.compile(r"(?<![\w'’@./-])" + re.escape(lower) + r"(?![\w'’@/-]|\.\w)")
+            text = outside_literals(lambda part: pat.sub(lambda _: name, part), text)
     return text
 
 
