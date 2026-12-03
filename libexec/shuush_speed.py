@@ -10,7 +10,7 @@
    land on in practice, and the length cap keeps the rest rare.
 
 2. Speculative cleanup while the speaker is still talking (PP_SPECULATIVE=1,
-   off by default). `speculate` follows the live words of one take and, as
+   off by default). `speculate` follows one take's words and, as
    finished sentences pile up, runs them through voxtype-postprocess.sh in
    worker mode (the same prompt, context, gate and privacy checks as the
    take itself), one segment at a time, each with the text cleaned so far as
@@ -18,6 +18,17 @@
    with those segments: segments whose words the final pass did not change
    are reused, and only the rest (the tail) goes to the model, with the
    reused text as its <draft>. All reused: no model call at stop.
+
+   The words come from the fork's finished clauses (takes/<id>/clauses.txt,
+   final-pass text, every line but the last) when the daemon writes them, and
+   from the live preview otherwise (PP_SPEC_SOURCE=auto|clauses|live). From
+   clauses, a group goes to the model once it ends a sentence (10 words or
+   more) or reaches PP_SPEC_GROUP_WORDS (25); a sentence the clauses leave
+   open waits for the next group. The last line counts once it is
+   PP_SPEC_CLAUSE_SETTLE_MS (3500) old while the take still records: the
+   fork decodes it again only when the take ends within 3 s of it. At stop
+   a group is reused only inside the clause lines that are, exactly, the
+   start of the transcript; any other difference cleans from there on.
 
    Never for a private take, command mode, a take that turns private, or a
    take with spoken layout (lists, tables, new lines): those need the whole
@@ -317,8 +328,10 @@ def load_state(take_dir: Path) -> dict:
 def save_state(take_dir: Path, state: dict) -> None:
     d = spec_dir(take_dir)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = d / f".state.{os.getpid()}"
-    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    tmp = d / f".state.{os.getpid()}.{threading.get_ident()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(state, ensure_ascii=False))
     os.replace(tmp, d / "state.json")
 
 
@@ -350,11 +363,12 @@ def live_segments(segments: list[dict]) -> list[dict]:
     return [s for s in segments if s.get("status") in ("pending", "done")]
 
 
-def plan(final_raw: str, segments: list[dict]) -> dict:
+def plan(final_raw: str, segments: list[dict], limit: int | None = None) -> dict:
     """Which cleaned segments the final transcript can reuse, and the rest.
 
     A completed prefix is reusable only while every settled segment still
     matches. A revision in any of it sends the whole take to cleanup.
+    `limit`: no segment reaches past this many transcript words.
     """
     tokens = [(m.group(0).lower(), m.start())
               for m in _KEY.finditer(final_raw.replace("’", "'"))]
@@ -366,6 +380,8 @@ def plan(final_raw: str, segments: list[dict]) -> dict:
         k = seg.get("keys") or []
         if seg.get("status") != "done" or not k or not (seg.get("clean") or "").strip():
             break
+        if limit is not None and pos + len(k) > limit:
+            break   # past the clause lines that match the transcript exactly
         if words[pos:pos + len(k)] != k or (seg.get("last") and pos + len(k) != len(words)):
             reused.clear()
             pos = 0
@@ -404,14 +420,32 @@ def plan(final_raw: str, segments: list[dict]) -> dict:
     }
 
 
-def wait_for_pending(take_dir: Path, final_raw: str, wait_ms: int) -> dict:
+def _matching(final_raw: str, lines: list[str]):
+    """The joined clause lines that are, exactly, the start of the transcript."""
+    final = " ".join(final_raw.split())
+    for n in range(1, len(lines) + 1):
+        joined = " ".join(" ".join(lines[:n]).split())
+        if not (final == joined or final.startswith(joined + " ")):
+            return
+        yield joined
+
+
+def clause_prefix_words(final_raw: str, lines: list[str]) -> int:
+    """How many transcript words the matching clause lines cover."""
+    last = ""
+    for last in _matching(final_raw, lines):
+        pass
+    return len(keys(last))
+
+
+def wait_for_pending(take_dir: Path, final_raw: str, wait_ms: int, limit: int | None = None) -> dict:
     """Read the record; when the next segment the transcript needs is still
     with the model, wait for it (up to wait_ms) rather than ask again."""
     deadline = mono_ms() + max(0, wait_ms)
     while True:
         state = load_state(take_dir)
         segs = live_segments(state.get("segments") or [])
-        p = plan(final_raw, segs)
+        p = plan(final_raw, segs, limit)
         nxt = segs[p["reused"]] if p["reused"] < len(segs) else None
         if not nxt or nxt.get("status") != "pending" or mono_ms() >= deadline or state.get("stopped") == "private":
             return p
@@ -430,7 +464,16 @@ def stitch(take_dir: Path, final_raw: str, mode: str = "default", cls: str = "")
     state = load_state(take_dir)
     if state.get("stopped") in ("private", "layout"):
         return None
-    p = wait_for_pending(take_dir, final_raw, setting_int("PP_SPEC_WAIT_MS", 80))
+    limit = None
+    if state.get("source") == "clauses":
+        # A clause decoded again (new terms), a replacement across a clause
+        # boundary, a skipped final pass: only the lines before it stand.
+        lines = [x for x in state.get("clauses") or [] if isinstance(x, str)]
+        limit = clause_prefix_words(final_raw, lines)
+        if limit < len(keys(" ".join(lines))):
+            print(f"{time.strftime('%T')}  spec  clause lines matching the transcript: "
+                  f"{sum(1 for _ in _matching(final_raw, lines))} of {len(lines)}", file=sys.stderr)
+    p = wait_for_pending(take_dir, final_raw, setting_int("PP_SPEC_WAIT_MS", 80), limit)
     if not p["reused"] or is_private(take_dir):
         return None
     sys.path.insert(0, str(LIBEXEC))
@@ -484,6 +527,11 @@ class Speculator:
         self.pause_ms = setting_int("PP_SPEC_PAUSE_MS", 600)
         self.per_minute = setting_int("PP_SPEC_PER_MINUTE", 3)
         self.min_take = setting_int("PP_SPEC_MIN_TAKE_WORDS", 4)
+        # Words at the live edge that may still change. The fork's clauses
+        # are final text, so a clause-fed speculator holds back none.
+        self.hold_back = HOLD_BACK
+        self.from_clauses = False
+        self.group_words = setting_int("PP_SPEC_GROUP_WORDS", 25)
         self.calls = 0
         self.started: list[int] = []
         self.flushed = False
@@ -560,15 +608,22 @@ class Speculator:
         paused = now - self.changed >= self.pause_ms
         if not recording and pos == 0 and (len(live) < self.min_take or skip_clean(rest)):
             return None
-        end = len(live) if not recording else max(pos, len(live) - HOLD_BACK)
+        end = len(live) if not recording else max(pos, len(live) - self.hold_back)
         n = end - pos
-        if n <= 0 or (recording and n < self.min_words and not (paused and n >= 8)):
+        if self.from_clauses and recording:
+            # Final text: a group is ready at a sentence end or at its size.
+            if n <= 0 or not (n >= self.group_words or (n >= 10 and ends_sentence(text))):
+                return None
+        elif n <= 0 or (recording and n < self.min_words and not (paused and n >= 8)):
             return None
         n = min(n, self.max_words) if recording else n
         end = pos + n
         raw = text[tokens[pos][1]:tokens[end - 1][2]]
         seg = {"raw": raw, "keys": live[pos:end], "clean": "", "status": "pending",
-               "final": not recording, "t0": now, "t1": 0}
+               "final": not recording, "t0": now, "t1": 0,
+               # The clauses closed this group's last sentence, and the
+               # transcript has the same punctuation: keep that sentence.
+               "closed": self.from_clauses and end == len(live) and ends_sentence(text)}
         self.state["segments"].append(seg)
         self.calls += 1
         self.started.append(now)
@@ -618,7 +673,7 @@ class Speculator:
             kept.append((sep, sentence, cursor + first, cursor + last))
             cursor += last + 1
         complete = len(kept) == len(pieces)
-        if not seg.get("final") or not complete:
+        if not (seg.get("final") or seg.get("closed")) or not complete:
             # The last sentence may run on; its words go to the next chunk.
             if complete:
                 kept = kept[:-1]
@@ -630,7 +685,8 @@ class Speculator:
             stop = kept[n + 1][2] if n + 1 < len(kept) else None
             if stop is None:
                 # The kept text ends where the next sentence's words begin.
-                stop = len(chunk) if seg.get("final") and complete else self._next_start(pieces, len(kept), chunk, last + 1)
+                stop = (len(chunk) if (seg.get("final") or seg.get("closed")) and complete
+                        else self._next_start(pieces, len(kept), chunk, last + 1))
             if stop is None or stop <= start:
                 break
             records.append({"raw": "", "keys": chunk[start:stop], "clean": sentence, "sep": sep if n else None,
@@ -792,6 +848,40 @@ def key_released(take_dir: Path) -> bool:
         return False
 
 
+CLAUSES = "clauses.txt"
+
+
+def read_clauses(take_dir: Path) -> list[str] | None:
+    """The take's finished clauses (the fork's takes/<id>/clauses.txt), or
+    None when there is no file. Only whole lines: a last line without its
+    newline was read mid-write and waits for the next look."""
+    try:
+        data = (Path(take_dir) / CLAUSES).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return [line for line in data.split("\n")[:-1] if line.strip()]
+
+
+def clause_text(lines: list[str]) -> str:
+    """What a recording take's clauses say for sure: every line but the last,
+    which the stop may decode again with the words after it."""
+    return " ".join(lines[:-1])
+
+
+def clauses_supported() -> bool:
+    if setting("PP_SPEC_SOURCE", "auto") == "live":
+        return False
+    if setting("PP_SPEC_SOURCE", "auto") == "clauses":
+        return True
+    try:
+        sys.path.insert(0, str(LIBEXEC))
+        import shuush_caps
+
+        return bool(shuush_caps.capabilities().get("caps", {}).get("take_clauses"))
+    except Exception:  # noqa: BLE001 - no answer: the live words, as before
+        return False
+
+
 def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float = 0.05) -> int:
     rt = rt or runtime_dir()
     take_dir = Path(take_dir)
@@ -799,6 +889,14 @@ def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float =
         return 0
     spec = Speculator(take, take_dir, rt)
     spec.background = True
+    from_clauses = clauses_supported()
+    if from_clauses:
+        spec.hold_back = 0
+        spec.from_clauses = True
+        spec.state["source"] = "clauses"
+    clauses_seen = False
+    n_lines, line_at = 0, time.monotonic()
+    settle_s = setting_int("PP_SPEC_CLAUSE_SETTLE_MS", 3500) / 1000
     spec.save()
     since_ns = int(take) if take.isdigit() else 0
     live = rt / "live_text"
@@ -817,17 +915,40 @@ def speculate(take: str, take_dir: Path, rt: Path | None = None, poll_s: float =
                 continue
             started = True
         text = ""
-        try:
-            if live.stat().st_mtime_ns >= since_ns:
-                text = _read(live)
-        except OSError:
-            pass
+        if from_clauses:
+            lines = read_clauses(take_dir)
+            if lines is None and clauses_seen and recording:
+                # The daemon removes a recording take's clauses when it turns
+                # private: nothing cleaned from them may stay.
+                with spec.lock:
+                    spec.stop("private")
+                break
+            if lines is not None:
+                clauses_seen = True
+                if len(lines) != n_lines:
+                    n_lines, line_at = len(lines), time.monotonic()
+                if not (recording and time.monotonic() - line_at >= settle_s):
+                    lines = lines[:-1]
+                text = " ".join(lines)
+                if lines and lines != spec.state.get("clauses"):
+                    # What the stop checks the transcript against.
+                    with spec.lock:
+                        spec.state["clauses"] = lines
+                        spec.save()
+        else:
+            try:
+                if live.stat().st_mtime_ns >= since_ns:
+                    text = _read(live)
+            except OSError:
+                pass
         # The key went up (the toggle marks it before it asks voxtype to
         # stop): look now, not after the release tail; and once more when
-        # the daemon stops, if words came in the tail.
+        # the daemon stops, if words came in the tail. Clauses have no such
+        # look: the take's last words are not in them, and the stop cleans
+        # them with the reused clauses as <draft>.
         if _read(rt / "current_capture") != take:
             break
-        if text and (not recording or key_released(take_dir)):
+        if text and not from_clauses and (not recording or key_released(take_dir)):
             spec.step(text, recording=False)
         if not recording:
             spec.wait(setting_int("PP_SPEC_BUDGET_MS", 4000) / 1000 + 2)

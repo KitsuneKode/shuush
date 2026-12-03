@@ -239,6 +239,147 @@ def test_command_profile_is_never_speculated(tmp_path):
     assert sp.stitch(take, "make it shorter", mode="command") is None
 
 
+# ── Speculating from the fork's finished clauses (takes/<id>/clauses.txt) ──
+
+
+def test_only_whole_clause_lines_are_read(tmp_path):
+    assert sp.read_clauses(tmp_path) is None
+    (tmp_path / "clauses.txt").write_text("First clause.\nSecond cla")
+    assert sp.read_clauses(tmp_path) == ["First clause."]
+    (tmp_path / "clauses.txt").write_text("First clause.\nSecond clause.\n")
+    lines = sp.read_clauses(tmp_path)
+    assert lines == ["First clause.", "Second clause."]
+    # The last line may be decoded again at the stop with the words after it.
+    assert sp.clause_text(lines) == "First clause."
+
+
+def clause_speculator(tmp_path):
+    take = tmp_path / "take"
+    take.mkdir()
+    s = sp.Speculator("1", take, tmp_path, run_segment=fake_segment, clock=lambda: 0)
+    s.from_clauses, s.hold_back = True, 0
+    s.state["source"] = "clauses"
+    return s, take
+
+
+def test_a_clause_group_that_ends_a_sentence_keeps_it(tmp_path):
+    s, _ = clause_speculator(tmp_path)
+    first = " ".join(SENTENCES[:2])
+    s.step(SENTENCES[0][:20], True)          # no sentence end, under 25 words
+    assert s.state["segments"] == []
+    s.step(first, True)
+    done = [g for g in s.state["segments"] if g["status"] == "done"]
+    assert sp.join_clean([g["clean"] for g in done]) == one_shot(first)
+    final = " ".join(SENTENCES[:4])
+    p = sp.plan(final, s.state["segments"])
+    assert p["reused_words"] == len(sp.keys(first))
+    assert sp.join_clean([p["prefix"], one_shot(p["tail"])]) == one_shot(final)
+
+
+def test_an_open_sentence_waits_for_the_next_group(tmp_path):
+    s, _ = clause_speculator(tmp_path)
+    s.group_words = 12
+    text = SENTENCES[0] + " " + " ".join(SENTENCES[1].split()[:4])   # ends mid-sentence
+    s.step(text, True)
+    done = [g for g in s.state["segments"] if g["status"] == "done"]
+    assert [g["clean"] for g in done] == [one_shot(SENTENCES[0])]
+
+
+def clause_state(take, clauses: list, *raws):
+    sp.save_state(take, {"stopped": "", "source": "clauses", "clauses": clauses, "segments": [
+        {"raw": r, "keys": sp.keys(r), "clean": one_shot(r), "status": "done", "t0": 0, "t1": 0} for r in raws]})
+
+
+@pytest.mark.parametrize("final,reused", [
+    (" ".join(SENTENCES[:4]), True),
+    # A clause decoded again with new terms, or punctuated differently.
+    (" ".join(SENTENCES[:4]).replace("login page", "logout page"), False),
+    (" ".join(SENTENCES[:4]).replace("today.", "today,"), False),
+    # Only the second line differs: the group inside the first still stands.
+    (" ".join(SENTENCES[:4]).replace("mobile.", "mobile,"), True),
+    # The streamed text was delivered instead of the final pass.
+    ("so we need to fix the login page today the button does not respond", False),
+])
+def test_reuse_needs_the_clauses_to_be_the_start_of_the_transcript(tmp_path, final, reused):
+    take = tmp_path / "take"
+    take.mkdir()
+    clause_state(take, SENTENCES[:2], SENTENCES[0])
+    assert (sp.stitch(take, final) is not None) == reused
+    assert oct((sp.spec_dir(take) / "state.json").stat().st_mode & 0o777) == "0o600"
+
+
+def test_a_replaced_last_clause_drops_only_the_groups_it_touches(tmp_path):
+    take = tmp_path / "take"
+    take.mkdir()
+    clause_state(take, SENTENCES[:3], SENTENCES[0], " ".join(SENTENCES[1:3]))
+    # The last clause was decoded again with the words after it.
+    final = " ".join(SENTENCES[:3]).replace("when you go back", "when you return") + " Thanks."
+    plan = sp.stitch(take, final)
+    assert plan["reused"] == 1 and plan["prefix"] == one_shot(SENTENCES[0])
+    assert sp.clause_prefix_words("one two three", ["one two", "three four"]) == 2
+    assert sp.clause_prefix_words("one twos", ["one two"]) == 0
+
+
+def test_a_last_clause_counts_once_it_has_settled(tmp_path, monkeypatch):
+    monkeypatch.setenv("PP_SPEC_CLAUSE_SETTLE_MS", "100")
+    rt, take, t = _follow(tmp_path, monkeypatch)
+    (take / "clauses.txt").write_text(SENTENCES[0] + "\n")
+    _wait(lambda: sp.load_state(take).get("clauses") == [SENTENCES[0]])
+    (rt / "state").write_text("transcribing")
+    t.join(5)
+
+
+def _follow(tmp_path, monkeypatch):
+    monkeypatch.setenv("PP_SPEC_SOURCE", "clauses")
+    monkeypatch.setattr(sp.Speculator, "_run_script",
+                        lambda self, seg, draft: (one_shot(seg["raw"]), "groq", False))
+    rt = tmp_path / "rt"
+    take = rt / "takes" / "7"
+    take.mkdir(parents=True)
+    (rt / "state").write_text("recording")
+    (rt / "current_capture").write_text("7")
+    (rt / "live_text").write_text("live preview words that must not be used")
+    t = threading.Thread(target=sp.speculate, args=("7", take, rt), kwargs={"poll_s": 0.01})
+    t.start()
+    return rt, take, t
+
+
+def _wait(cond, s=5.0):
+    end = time.monotonic() + s
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert cond()
+
+
+def test_speculation_follows_the_clauses_and_the_stop_reuses_them(tmp_path, monkeypatch):
+    rt, take, t = _follow(tmp_path, monkeypatch)
+    clauses = take / "clauses.txt"
+    clauses.write_text(SENTENCES[0] + "\n" + SENTENCES[1][:12])          # mid-write
+    clauses.write_text(SENTENCES[0] + "\n" + SENTENCES[1] + "\n")
+    _wait(lambda: any(g["status"] == "done" for g in sp.load_state(take)["segments"]))
+    (rt / "state").write_text("transcribing")
+    t.join(5)
+    state = sp.load_state(take)
+    assert state["clauses"] == [SENTENCES[0]]
+    assert all("preview" not in g.get("raw", "") for g in state["segments"])
+    final = " ".join(SENTENCES[:3])
+    plan = sp.stitch(take, final)
+    assert plan and plan["reused"] >= 1
+    assert sp.join_clean([plan["prefix"], one_shot(plan["tail"])]) == one_shot(final)
+
+
+def test_clauses_removed_mid_take_drop_everything(tmp_path, monkeypatch):
+    rt, take, t = _follow(tmp_path, monkeypatch)
+    (take / "clauses.txt").write_text(SENTENCES[0] + "\n" + SENTENCES[1] + "\n")
+    _wait(lambda: any(g["status"] == "done" for g in sp.load_state(take)["segments"]))
+    (take / "clauses.txt").unlink()   # the take turned private
+    t.join(5)
+    assert not t.is_alive()
+    assert not sp.spec_dir(take).exists()
+    assert sp.stitch(take, " ".join(SENTENCES[:3])) is None
+    (rt / "state").write_text("idle")
+
+
 # ── Skipping clean takes ────────────────────────────────────────────────────
 
 

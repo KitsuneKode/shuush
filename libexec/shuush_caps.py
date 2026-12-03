@@ -88,6 +88,7 @@ CAPS: dict[str, tuple[str, str]] = {
     "take_window": ("key:output.take_window", "the take's text goes to the window it started in, after a focus change too"),
     "take_live": ("mark:take_live.json", "take_live.json: where the running take's words are, numbered by its one writer"),
     "delivered_marker": ("mark:output_done", "output_done marker (the fork's; outcome.json is the stock one)"),
+    "take_clauses": ("mark:clauses.txt", "takes/<id>/clauses.txt: each finished clause, final-pass text, while the take records"),
 }
 
 # Capabilities of the helpers Shuush ships, not of the daemon.
