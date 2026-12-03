@@ -506,23 +506,23 @@ def test_a_long_take_waits_for_a_slow_groq_and_never_tries_the_cpu_model(tmp_pat
     assert out == cleaned and pill[1] == "groq"
 
 
-def test_cloudflare_refusal_skips_transport_and_logs_backup_attempt(tmp_path, take_env, cloud, monkeypatch):
+def test_refused_key_skips_transport_and_logs_backup_attempt(tmp_path, take_env, cloud, monkeypatch):
     url, paths = cloud
     conf = tmp_path / "config/voxtype"
     (conf / "postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="cloudflare groq"\n'
-        f'PP_GROQ_PROXY={url}\nPP_CLOUDFLARE_ACCOUNT_ID={"a" * 32}\n')
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="mistral groq"\n'
+        f'PP_GROQ_PROXY={url}\n')
     with (conf / "secrets.env").open("a") as f:
-        f.write("CLOUDFLARE_API_TOKEN=synthetic_fixture\n")
+        f.write("MISTRAL_API_KEY=synthetic_fixture\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    providers = _load_module("cloudflare_fixture_pool", LIBEXEC / "shuush_providers.py")
-    providers.record("CLOUDFLARE_API_TOKEN", "cloudflare", 401)
-    assert "block cloudflare" in (tmp_path / "state/shuush/providers-pool").read_text()
+    providers = _load_module("refused_fixture_pool", LIBEXEC / "shuush_providers.py")
+    providers.record("MISTRAL_API_KEY", "mistral", 401)
+    assert "block mistral" in (tmp_path / "state/shuush/providers-pool").read_text()
     _, result = run_take(tmp_path, take_env)
     assert result[1] == "groq" and paths == ["/openai/v1/chat/completions"]
     log = (tmp_path / "rt/voxtype/pp.log").read_text()
-    assert "provider=cloudflare" not in log
+    assert "provider=mistral" not in log
     assert "provider=groq route=proxy start_ms=" in log
     assert "provider=groq route=proxy first_byte_s=" in log and "http=200 rc=0" in log
     assert re.search(r"provider=groq gate=(accepted|restored)", log)

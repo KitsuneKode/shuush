@@ -12,14 +12,13 @@ provider's own page before relying on a number here.
 ## The free chain
 
 ```sh
-PP_ORDER="groq cloudflare local"
+PP_ORDER="groq local"
 ```
 
 | # | Provider and model | Free limit | Keeps or trains on your words | Measured here |
 |---|---|---|---|---|
 | 1 | **Groq** free, `qwen/qwen3.8-27b` | 1,000 requests and 200,000 tokens a day: about 60 takes at ~3,000 tokens each | Keeps nothing by default (logs up to 30 days only for abuse or reliability); Zero Data Retention can be turned on | 414 ms typical, 1.1 s slow (349 takes); the model the prompt was tuned on |
-| 2 | **Cloudflare Workers AI** free, `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | 10,000 Neurons a day (resets 00:00 UTC): about 100 takes; `@cf/meta/llama-3.1-8b-instruct-fp8-fast` costs a fifth as much | Does not train on it, and keeps nothing after the answer | not measured (no key; a test would spend the quota) |
-| 3 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
+| 2 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
 
 Groq has a 1.25-second deadline for short dictation, rising to 2.5 seconds for
 long takes. `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
@@ -37,9 +36,7 @@ the gate's rules still remove restarts, false starts, fillers and spelled or
 "no, …" corrections before the words are typed.
 
 Sources: [Groq rate limits](https://console.groq.com/docs/rate-limits),
-[Groq data](https://console.groq.com/docs/your-data),
-[Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/),
-[Workers AI data use](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+[Groq data](https://console.groq.com/docs/your-data).
 
 ### Measured offline
 
@@ -115,11 +112,12 @@ for private dictation.
    cloud comes first.
 2. **Groq** free key as `GROQ_API_KEY` ([keys](https://console.groq.com/keys)).
    Optionally turn on Zero Data Retention under Settings → Data Controls.
-3. **Cloudflare**: on Workers Free, create an API token with Workers AI
-   Read and Edit for your account ([REST API setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
-   Save it as `CLOUDFLARE_API_TOKEN` and put the 32-character account id in
-   `~/.config/voxtype/postprocess.env` as `PP_CLOUDFLARE_ACCOUNT_ID="…"`.
-4. Set `PP_ORDER="groq cloudflare local"` in the same file.
+3. Set `PP_ORDER="groq local"` in `~/.config/voxtype/postprocess.env`.
+
+Cloudflare Workers AI was dropped on 2026-12-03: its key was refused and a
+slow Groq call now goes straight to the local model. A `cloudflare` left in
+`PP_ORDER` is ignored, and a `CLOUDFLARE_API_TOKEN` left in `secrets.env` is
+never read.
 
 ## Adding a key
 
@@ -129,7 +127,7 @@ only. Shuush Studio → Providers → **Add key** writes it for you; by hand:
 ```sh
 f=~/.config/voxtype/secrets.env
 touch "$f" && chmod 600 "$f"
-read -rs -p 'Key: ' k && printf 'CLOUDFLARE_API_TOKEN="%s"\n' "$k" >> "$f"; unset k
+read -rs -p 'Key: ' k && printf 'GROQ_API_KEY2="%s"\n' "$k" >> "$f"; unset k
 ```
 
 `read -s` keeps the key off the screen and out of your shell history. Never
@@ -139,7 +137,6 @@ other programs while it runs).
 | Provider | Name in `secrets.env` | Where to get it |
 |---|---|---|
 | Groq | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
-| Cloudflare | `CLOUDFLARE_API_TOKEN` | [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) |
 | OpenRouter (paid) | `OPENROUTER_API_KEY` | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) |
 | Cerebras (paid) | `CEREBRAS_API_KEY` | [cloud.cerebras.ai](https://cloud.cerebras.ai/) |
 | Mistral (paid) | `MISTRAL_API_KEY` | [console.mistral.ai/api-keys](https://console.mistral.ai/api-keys) |
@@ -179,7 +176,7 @@ namespace (`unshare -rn sh -c 'ip link set lo up; …'`) and add
 A hosted provider:
 
 ```sh
-python3 tests/eval/provider_bench.py cloudflare --n 10 --save
+python3 tests/eval/provider_bench.py mistral --n 10 --save
 ```
 
 It logs each call in `tests/eval/results/calls.log`. It never runs Groq

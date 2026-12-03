@@ -36,7 +36,7 @@ import shuush_eval as ev  # noqa: E402
 SETS = (("clipboard.jsonl", 34), ("selfcorrect-heldout.jsonl", 6))
 MODEL_VAR = {"opencode": "PP_OPENCODE_MODEL", "openrouter": "PP_OPENROUTER_MODELS",
              "cerebras": "PP_CEREBRAS_MODEL", "groq": "PP_GROQ_MODEL", "groq2": "PP_GROQ_MODEL",
-             "mistral": "PP_MISTRAL_MODEL", "cloudflare": "PP_CLOUDFLARE_MODEL", "gemini": "PP_GEMINI_MODEL", "deepinfra": "PP_DEEPINFRA_MODEL"}
+             "mistral": "PP_MISTRAL_MODEL", "gemini": "PP_GEMINI_MODEL", "deepinfra": "PP_DEEPINFRA_MODEL"}
 
 
 def pick_cases(n: int) -> list[dict]:

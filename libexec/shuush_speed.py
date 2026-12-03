@@ -598,7 +598,7 @@ class Speculator:
             return
         segs = self.state["segments"]
         at = next((i for i, x in enumerate(segs) if x is seg), -1)
-        ok = via in ("groq", "groq2", "cerebras", "cloudflare", "openrouter", "opencode", "local", "short") and clean.strip()
+        ok = via in ("groq", "groq2", "cerebras", "openrouter", "opencode", "local", "short") and clean.strip()
         if seg["status"] == "stale" or not ok:
             if not ok and seg["status"] != "stale":
                 # No model answer (or a snippet): the take is left to the stop.

@@ -599,7 +599,6 @@ PROVIDERS: list[dict[str, str]] = [
     {"id": "opencode", "label": "OpenCode", "model": "deepseek-v4.1-flash (credits)", "secret": "OPENCODE_API_KEY"},
     {"id": "cerebras", "label": "Cerebras", "model": "qwen-3.8-27b", "secret": "CEREBRAS_API_KEY"},
     {"id": "mistral", "label": "Mistral", "model": "mistral-small-latest", "secret": "MISTRAL_API_KEY"},
-    {"id": "cloudflare", "label": "Cloudflare Workers AI", "model": "Llama 3.3 70B", "secret": "CLOUDFLARE_API_TOKEN"},
     {"id": "local", "label": "Local Ollama", "model": "qwen3:4b-instruct-2507-q4_K_M", "secret": ""},
 ]
 PROVIDER_BY_ID = {p["id"]: p for p in PROVIDERS}

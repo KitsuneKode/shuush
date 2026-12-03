@@ -387,7 +387,7 @@ log_context() {
     omitted=no_context
   else
     case "$VIA" in
-      local|groq|groq2|cerebras|opencode|mistral|cloudflare|openrouter|*-partial) included=1 ;;
+      local|groq|groq2|cerebras|opencode|mistral|openrouter|*-partial) included=1 ;;
       *) omitted=no_model_output ;;
     esac
   fi
@@ -1137,8 +1137,6 @@ PP_OPENROUTER_PRIVATE=1
 # Mistral's free plan trains on requests unless that is turned off in its
 # console (Admin → Privacy); see docs/providers.md.
 PP_MISTRAL_MODEL="mistral-small-latest"
-PP_CLOUDFLARE_MODEL="@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-PP_CLOUDFLARE_ACCOUNT_ID=""
 # shellcheck source=/dev/null
 [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
 speed_providers
@@ -1216,7 +1214,7 @@ pool_note() {  # [ms] [error body]
 pool_order
 case " $DEFAULT_ORDER " in
   *" local "*) ;;
-  *" groq "*|*" groq2 "*|*" mistral "*|*" cloudflare "*|*" openrouter "*|*" cerebras "*|*" opencode "*)
+  *" groq "*|*" groq2 "*|*" mistral "*|*" openrouter "*|*" cerebras "*|*" opencode "*)
     if [ "$PP_LOCAL_FALLBACK" = 1 ] && [ "$MODE" != command ] && [ "${PP_SPEC_ROLE:-}" != segment ]; then
       PP_ORDER="${PP_ORDER:+$PP_ORDER }local"
     fi
@@ -1503,14 +1501,6 @@ try_opencode()   { guard_private; pool_key_out OPENCODE_API_KEY && return; POOL_
 try_mistral()    { guard_private; pool_key_out MISTRAL_API_KEY && return; POOL_KEY=MISTRAL_API_KEY POOL_PROV=mistral
                    try_compat https://api.mistral.ai/v1/chat/completions "$(secret MISTRAL_API_KEY)" \
                      "$(body_for "$PP_MISTRAL_MODEL")" 3.5; }
-try_cloudflare() {
-    guard_private
-    pool_key_out CLOUDFLARE_API_TOKEN && return
-    [[ "$PP_CLOUDFLARE_ACCOUNT_ID" =~ ^[A-Fa-f0-9]{32}$ ]] || return
-    POOL_KEY=CLOUDFLARE_API_TOKEN POOL_PROV=cloudflare
-    try_compat "https://api.cloudflare.com/client/v4/accounts/$PP_CLOUDFLARE_ACCOUNT_ID/ai/v1/chat/completions" \
-      "$(secret CLOUDFLARE_API_TOKEN)" "$(body_for "$PP_CLOUDFLARE_MODEL")"
-}
 try_openrouter() {
     local first models extra
     guard_private
@@ -1563,7 +1553,6 @@ for provider in $PP_ORDER; do
         cerebras)   try_cerebras ;;
         opencode)   try_opencode ;;
         mistral)    try_mistral ;;
-        cloudflare) try_cloudflare ;;
         openrouter) try_openrouter ;;
         *) continue ;;
     esac
@@ -1574,7 +1563,6 @@ for provider in $PP_ORDER; do
             cerebras) CLEANUP_MODEL="$PP_CEREBRAS_MODEL" ;;
             opencode) CLEANUP_MODEL="$PP_OPENCODE_MODEL" ;;
             mistral) CLEANUP_MODEL="$PP_MISTRAL_MODEL" ;;
-            cloudflare) CLEANUP_MODEL="$PP_CLOUDFLARE_MODEL" ;;
         esac
     fi
     if [ "$STREAMED" = 1 ]; then
