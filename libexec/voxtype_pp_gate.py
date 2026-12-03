@@ -1865,7 +1865,7 @@ def repair_resaid_word(text: str, screen_terms: str, mode: str, cls: str) -> str
 
 _SPAN_WORD = re.compile(r"[A-Za-z0-9]+")
 _JOIN_GAP = re.compile(r"[ \t]+|[._]|[ \t]*-[ \t]*")
-_CONNECTORS = {"dot": ".", "underscore": "_", "dash": "-", "hyphen": "-"}
+_CONNECTORS = {"dot": ".", "point": ".", "underscore": "_", "dash": "-", "hyphen": "-"}
 _DIGIT_KEYS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
                "seven": "7", "eight": "8", "nine": "9"}
 _SENTENCE_START = re.compile(r"(?:^|[.!?]|\n)[\s\"'(\[]*$")
@@ -1932,7 +1932,8 @@ def identifier_edits(text: str, identifiers: list[str]) -> list[tuple[int, int, 
     i = 0
     while i < len(toks):
         took = 0
-        for width in (4, 3, 2, 1):
+        # Up to seven spoken pieces: "v 2 point 3 point 1" is one visible "v2.3.1".
+        for width in (7, 6, 5, 4, 3, 2, 1):
             span = toks[i:i + width]
             if len(span) != width or any(not _JOIN_GAP.fullmatch(text[a[1]:b[0]]) for a, b in zip(span, span[1:])):
                 continue

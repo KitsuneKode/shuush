@@ -852,3 +852,16 @@ def test_closed_class_repairs_the_neighbours_decide_pass(heard, out):
 ])
 def test_repairs_the_neighbours_do_not_decide_are_kept_out(heard, out):
     assert gate.constrain(heard, out, pairs=[]) != out
+
+
+def test_a_spoken_version_takes_its_visible_spelling_and_only_that(tmp_path):
+    """Ported from the phase-1 scratch copy: "point" joins like "dot", over up to
+    seven spoken pieces, and only into a spelling the take's context shows."""
+    terms = tmp_path / "terms.json"
+    terms.write_text('["v2.3.1"]')
+    raw = "Use get user id and user underscore id in readme dot md with v 2 point 3 point 1."
+    prep = _prep(tmp_path, {"before": "getUserId()", "after": ""}, raw=raw, mode="terminal",
+                 screen_raw="user_id", sel_raw="See README.md", terminal_path=str(terms), include_vocab=True)
+    assert prep["hard"] == "Use getUserId and user_id in README.md with v2.3.1."
+    assert gate.recase_identifiers("The point 3 of the plan.", ["v2.3.1"]) == "The point 3 of the plan."
+    assert gate.recase_identifiers("Move to point 2 point 3.", ["v2.3.1"]) == "Move to point 2 point 3."
