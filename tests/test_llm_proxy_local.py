@@ -69,3 +69,36 @@ def test_only_the_two_completion_paths_are_forwarded(proxy):
     for path in ("/openai/v1/models", "/openai/v1/../v1/files", "/openrouter/v1/keys", "/openai/v1/chat/completions/../x"):
         assert post(port, path, {"Content-Type": "application/json"}) == 404
     assert calls == []
+
+
+def test_a_connection_pooled_before_a_suspend_is_not_reused_after_it(monkeypatch):
+    """time.monotonic() stops in suspend; the pool's clock must not."""
+    loader = importlib.machinery.SourceFileLoader("llm_proxy_suspend", str(SRC))
+    spec = importlib.util.spec_from_loader("llm_proxy_suspend", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    opened, closed = [], []
+
+    class Conn:
+        def __init__(self, host, timeout=None):
+            opened.append(self)
+
+        def connect(self):
+            pass
+
+        def close(self):
+            closed.append(self)
+
+    monkeypatch.setattr(mod.http.client, "HTTPSConnection", Conn)
+    now = [1000.0]
+    monkeypatch.setattr(mod, "clock", lambda: now[0])
+    monkeypatch.setattr(mod.time, "monotonic", lambda: 50.0)   # frozen through the suspend
+    up = mod.Upstream()
+    old = Conn("h")
+    up._give(old)
+    now[0] += 10
+    assert up._take() is old            # seconds later: reused
+    up._give(old)
+    now[0] += 3600                      # an hour asleep
+    new = up._take()
+    assert new is not old and old in closed

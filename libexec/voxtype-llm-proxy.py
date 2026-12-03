@@ -59,6 +59,19 @@ MAX_HOLD_S = 900
 POOL = 2                 # idle connections kept per upstream
 
 
+def clock() -> float:
+    """Seconds that keep counting through suspend.
+
+    time.monotonic() stops while the machine sleeps, so a connection pooled
+    just before a suspend looked seconds old on wake and the first take after
+    it went out on a dead socket (and waited out its timeout).
+    """
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return time.time()
+
+
 def _secrets() -> str:
     conf = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
     secrets = conf / "secrets.env"
@@ -151,7 +164,7 @@ class Upstream:
         with self.lock:
             while self.idle and not fresh:
                 conn, used = self.idle.pop()
-                if time.monotonic() - used < IDLE_REFRESH_S * 2:
+                if clock() - used < IDLE_REFRESH_S * 2:
                     return conn
                 conn.close()
         conn = http.client.HTTPSConnection(self.host, timeout=10)
@@ -159,7 +172,7 @@ class Upstream:
         return conn
 
     def _give(self, conn: http.client.HTTPSConnection) -> None:
-        now = time.monotonic()
+        now = clock()
         with self.lock:
             self.last_used = now
             self.idle.append((conn, now))
@@ -291,7 +304,7 @@ class Upstream:
         if not self.keys():
             return
         with self.lock:
-            fresh = any(time.monotonic() - used < IDLE_REFRESH_S for _, used in self.idle)
+            fresh = any(clock() - used < IDLE_REFRESH_S for _, used in self.idle)
         if fresh:
             return
         conn = http.client.HTTPSConnection(self.host, timeout=10)
@@ -301,17 +314,17 @@ class Upstream:
     def hold(self, seconds: float) -> None:
         """Keep a fresh connection for `seconds` (a take in progress)."""
         with self.lock:
-            self.hold_until = max(self.hold_until, time.monotonic() + min(seconds, MAX_HOLD_S))
+            self.hold_until = max(self.hold_until, clock() + min(seconds, MAX_HOLD_S))
             if self.holder and self.holder.is_alive():
                 return
             self.holder = threading.Thread(target=self._hold_loop, daemon=True)
             self.holder.start()
 
     def _hold_loop(self) -> None:
-        while time.monotonic() < self.hold_until:
+        while clock() < self.hold_until:
             time.sleep(5)
             with self.lock:
-                stale = all(time.monotonic() - used >= HOLD_REFRESH_S for _, used in self.idle)
+                stale = all(clock() - used >= HOLD_REFRESH_S for _, used in self.idle)
             if stale:
                 try:
                     conn = http.client.HTTPSConnection(self.host, timeout=10)
