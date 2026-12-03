@@ -276,6 +276,15 @@ def test_a_clause_group_that_ends_a_sentence_keeps_it(tmp_path):
     assert sp.join_clean([p["prefix"], one_shot(p["tail"])]) == one_shot(final)
 
 
+def test_a_clause_group_keeps_its_question_mark(tmp_path):
+    s, _ = clause_speculator(tmp_path)
+    text = " ".join(SENTENCES[2:4])          # ends with "as well?"
+    s.step(text, True)
+    done = [g for g in s.state["segments"] if g["status"] == "done"]
+    assert sp.join_clean([g["clean"] for g in done]) == one_shot(text)
+    assert done[-1]["clean"].endswith("?")
+
+
 def test_an_open_sentence_waits_for_the_next_group(tmp_path):
     s, _ = clause_speculator(tmp_path)
     s.group_words = 12

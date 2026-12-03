@@ -619,6 +619,8 @@ class Speculator:
         n = min(n, self.max_words) if recording else n
         end = pos + n
         raw = text[tokens[pos][1]:tokens[end - 1][2]]
+        if self.from_clauses and end == len(live):
+            raw = text[tokens[pos][1]:].rstrip()   # its "?" or "." is the transcript's too
         seg = {"raw": raw, "keys": live[pos:end], "clean": "", "status": "pending",
                "final": not recording, "t0": now, "t1": 0,
                # The clauses closed this group's last sentence, and the
