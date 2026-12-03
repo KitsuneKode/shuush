@@ -1913,8 +1913,16 @@ def visible_identifiers(*sources: str) -> list[str]:
     return list(found)
 
 
-def identifier_edits(text: str, identifiers: list[str]) -> list[tuple[int, int, str]]:
-    """(start, end, spelling) for each spoken span that is one visible spelling."""
+def identifier_edits(text: str, identifiers: list[str],
+                     ambiguous: list[tuple[str, str]] | None = None) -> list[tuple[int, int, str]]:
+    """(start, end, spelling) for each spoken span that is one visible spelling.
+
+    Ordinary words are never rewritten into a name here: one common word stays
+    ("effect", not Effect), and so do several that would make a capitalised
+    name ("a hive mind" with HiveMind on screen). Those spans go to
+    ``ambiguous`` as (said, spelling), for the model to judge from context.
+    Spelled letters, digits and code identifiers ("get user" -> getUser) still
+    join: ordinary speech does not say them."""
     by_key: dict[str, set[str]] = {}
     by_sound: dict[str, set[str]] = {}
     for term in identifiers:
@@ -1955,6 +1963,12 @@ def identifier_edits(text: str, identifiers: list[str]) -> list[tuple[int, int, 
                 if text[start:end] != term:
                     if width == 1 and _common_word(words[0]):
                         continue
+                    if (width > 1 and not seps and term[:1].isupper() and not any(ch.isdigit() for ch in term)
+                            and all(len(w) >= 3 and _common_word(w) for w in core)):
+                        if ambiguous is not None:
+                            ambiguous.append((text[start:end], term))
+                        took = width
+                        break
                     edits.append((start, end, term))
                 took = width
                 break
@@ -2178,7 +2192,14 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
                                                                   reject_passwords=False)))
         if not fmt.is_command(hard):
             hard = recase_identifiers(hard, identifiers)
-    hints = "; ".join(filter(None, (hint_line(hard, mode=mode, cls=cls), field_hint(hard, field_str))))
+    unsure: list[tuple[str, str]] = []
+    if identifiers and not fmt.is_command(hard):
+        def collect(part: str) -> str:
+            identifier_edits(part, identifiers, unsure)
+            return part
+        fmt.outside_literals(collect, hard)
+    name_hint = "; ".join(f'"{said}" -> {spelling}' for said, spelling in dict.fromkeys(unsure))
+    hints = "; ".join(filter(None, (hint_line(hard, mode=mode, cls=cls), field_hint(hard, field_str), name_hint)))
     short = mode != "command" and is_trivial(hard, hints, title_pair)
     clean = mode != "command" and skip_clean(hard, hints, title_pair, mode)
     has_context = any((field_str, screen_str, draft_str, sel_str, clip_terms))

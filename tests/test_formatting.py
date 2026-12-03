@@ -741,7 +741,10 @@ _VISIBLE = ("Current discussion: Tailwind, PostCSS, DeltaLatch, maxRetries, user
 
 
 @pytest.mark.parametrize("heard,want", [
-    ("the guide uses tail wind and post c s s", "the guide uses Tailwind and PostCSS"),
+    # Two ordinary words that would make a capitalised name stay words: the
+    # model gets them as a hint and judges from context ("tail wind" may be
+    # weather). Spelled letters still join.
+    ("the guide uses tail wind and post c s s", "the guide uses tail wind and PostCSS"),
     ("please pass user i d to get user", "please pass userId to getUser"),
     ("send this to e c two", "send this to EC2"),
     ("keep the d d l in schema dot sql", "keep the DDL in schema.sql"),
@@ -749,7 +752,7 @@ _VISIBLE = ("Current discussion: Tailwind, PostCSS, DeltaLatch, maxRetries, user
     ("tell keevin to use sqlite", "tell Keevin to use SQLite"),
     ("what does the terrafarm provider do", "what does the Terraform provider do"),
     ("put ellie on the afternoon shift", "put Ely on the afternoon shift"),
-    ("call delta latch with max retries", "call DeltaLatch with maxRetries"),
+    ("call delta latch with max retries", "call delta latch with maxRetries"),
 ])
 def test_a_visible_spelling_is_written_as_it_is_written(heard, want):
     ids = gate.visible_identifiers(_VISIBLE)
@@ -769,6 +772,13 @@ def test_ordinary_words_and_literals_keep_their_spelling(heard):
     assert gate.recase_identifiers(heard, ids) == heard
 
 
+def test_ordinary_words_that_would_make_a_name_are_only_a_hint():
+    ids = gate.visible_identifiers(_VISIBLE + ", HiveMind")
+    unsure = []
+    assert gate.identifier_edits("a hive mind and tail wind", ids, unsure) == []
+    assert unsure == [("hive mind", "HiveMind"), ("tail wind", "Tailwind")]
+
+
 def test_a_span_that_could_be_two_spellings_is_left_alone():
     ids = gate.visible_identifiers("userId and UserID")
     assert gate.recase_identifiers("pass user i d", ids) == "pass user i d"
@@ -782,7 +792,9 @@ def test_capitalised_words_that_start_a_sentence_are_not_names():
 def test_the_prepared_take_uses_only_its_own_permitted_context():
     req = {"raw": "tell keevin about delta latch", "app_ctx": True, "screen_ctx": True, "styles": False,
            "screen_raw": "Keevin: is DeltaLatch merged?"}
-    assert gate.prepare_payload(req)["hard"].startswith("tell Keevin about DeltaLatch")
+    prepared = gate.prepare_payload(req)
+    assert prepared["hard"].startswith("tell Keevin about delta latch")
+    assert '"delta latch" -> DeltaLatch' in prepared["hints"]
     assert "keevin" in gate.prepare_payload({**req, "screen_ctx": False})["hard"].lower()
     assert "Keevin" not in gate.prepare_payload({**req, "screen_ctx": False})["hard"]
     assert "Keevin" not in gate.prepare_payload({**req, "app_ctx": False})["hard"]

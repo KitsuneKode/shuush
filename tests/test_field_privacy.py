@@ -402,8 +402,10 @@ def test_context_vocabulary_spells_only_what_was_said(tmp_path, monkeypatch):
                                      "styles": False, "context_vocab_path": str(context_file)})
     monkeypatch.setenv("PP_NAMES", prepared["names"])
     monkeypatch.delenv("PP_STYLE", raising=False)
-    want = "A HiveMind, astray, AsterVale, @DevLead, BuildCache.toml and `astervale`."
-    assert prepared["hard"].startswith("A HiveMind, astray, AsterVale,")
+    want = "A hive mind, astray, AsterVale, @DevLead, BuildCache.toml and `astervale`."
+    # "hive mind" is two ordinary words: a hint for the model, not a rewrite.
+    assert prepared["hard"].startswith("A hive mind, astray, AsterVale,")
+    assert '"hive mind" -> HiveMind' in prepared["hints"]
     assert gate.last_touch(heard, heard) == want
 
 
