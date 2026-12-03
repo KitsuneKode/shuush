@@ -96,6 +96,12 @@ The per-style steps, the model switch and the replacements follow [Hex](https://
 
 To press Enter after a dictation, end it with the word "submit" and set `smart_auto_submit = true` under `[text]` in `config.toml` (a voxtype feature; in `PP_DELIVERY=shuush` mode, use `PP_SMART_AUTO_SUBMIT=1` in `postprocess.env` instead).
 
+## Speed
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PP_DAEMON` | `0` | Run the cleanup's Python steps (the gate's `prepare` and `constrain-finish`, the terminal command check, timing marks, the take's vocabulary at the press, …) in `shuushd.service`, one warm process, instead of starting Python for each. The output is byte-identical; a step runs as a command whenever the service is down, slow or out of date. Needs `shuush-call`, which `./install.sh` builds when `rustc` is installed. `shuush doctor` reports it. See [shuushd.md](shuushd.md). |
+
 ## Shuush delivery (`PP_DELIVERY=shuush`, opt-in)
 
 By default (`PP_DELIVERY=daemon`), `voxtype-postprocess.sh` prints the cleaned text back to `voxtype` and `voxtype` types or pastes it. Setting `PP_DELIVERY=shuush` hands each take to Shuush's ordered delivery service (`shuush-deliver.service`) and returns empty stdout so stock `voxtype` (with `fallback_on_empty = false`) goes idle immediately after recognition.

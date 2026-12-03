@@ -29,7 +29,7 @@ speed_context() {
     && [ -f "$CAPTURE/spec/state.json" ] && [ "$(speed_setting PP_SPECULATIVE 0)" = 1 ] || return 0
   local plan t0
   t0=$(date +%s%3N)
-  plan=$(PPX_RAW="$RAW_ORIG" python3 -I "$SCRIPT_DIR/shuush_speed.py" stitch "$CAPTURE" "$MODE" "${cls:-}" 2>>"$PP_LOG") || return 0
+  plan=$(PPX_RAW="$RAW_ORIG" "${PY[@]}" "$SCRIPT_DIR/shuush_speed.py" stitch "$CAPTURE" "$MODE" "${cls:-}" 2>>"$PP_LOG") || return 0
   local tsv all prefix ctx tail framed reused used
   tsv=$(printf '%s' "$plan" | jq -er '[
     "x" + (if .all then "1" else "0" end), "x" + .prefix, "x" + .context,
@@ -100,7 +100,7 @@ speed_join() {  # in emit: the reused text goes in front of the tail's
   if [ "$SPEC_PRINTED" = 1 ] && [ "$STREAMED" != 1 ]; then
     # The prefix (and a space) is out and the tail did not stream: it goes
     # now, and emit() prints nothing more.
-    { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
+    { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && text=$(printf '%s' "$text" | "${PY[@]}" "$GATE" fallback 2>/dev/null || printf '%s' "$text")
     printf '%s' "$text"
     STREAMED=1
   fi
@@ -114,7 +114,7 @@ speed_join() {  # in emit: the reused text goes in front of the tail's
 speed_field_join() {
   SPEC_JOINED_TEXT="$1"
   if [ "${PP_JOIN:-0}" = 1 ]; then
-    SPEC_JOINED_TEXT=$(printf '%s' "$1" | PP_JOIN=1 PP_STYLE="" python3 -I "$GATE" join-field) || SPEC_JOINED_TEXT="$1"
+    SPEC_JOINED_TEXT=$(printf '%s' "$1" | PP_JOIN=1 PP_STYLE="" "${PY[@]}" "$GATE" join-field) || SPEC_JOINED_TEXT="$1"
     # shellcheck disable=SC2034 # Written here, read by emit().
     JOINED=1
   fi

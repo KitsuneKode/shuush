@@ -11,6 +11,18 @@ PROFILE_ARG=""           # set when voxtype ran a [profiles.*] command (see deli
 case "${1:-default}" in default) ;; *) PROFILE_ARG="$1" ;; esac
 T0=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
 raw=$(cat)
+# shuushd (docs/shuushd.md): with PP_DAEMON=1 each Python step below runs in
+# the warm daemon through shuush-call, which runs the same `python3 -I`
+# command itself whenever the daemon does not answer. Read without a fork.
+if [ -z "${PP_DAEMON:-}" ] && [ -r "$CONF/postprocess.env" ]; then
+  while IFS= read -r _pp_line || [ -n "$_pp_line" ]; do
+    case "$_pp_line" in PP_DAEMON=[01]*|PP_DAEMON=[\"\'][01]*) _pp_line=${_pp_line#PP_DAEMON=}; PP_DAEMON=${_pp_line#[\"\']} PP_DAEMON=${PP_DAEMON:0:1} ;; esac
+  done < "$CONF/postprocess.env"
+fi
+PY=(python3 -I)
+if [ "${PP_DAEMON:-0}" = 1 ] && [ -x "${SHUUSH_CALL:=${SCRIPT_DIR%/*}/bin/shuush-call}" ]; then
+  PY=("$SHUUSH_CALL")
+fi
 RT="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
 mkdir -p "$RT" 2>/dev/null || true
 chmod 700 "$RT" 2>/dev/null || true
@@ -20,7 +32,7 @@ MONO_T0="${PP_MONO_T0:-}"
 T0_WALL=${EPOCHREALTIME//[!0-9]/}; T0_WALL=$(( T0_WALL / 1000 ))
 mark_bg() {  # DIR WALL_MS EVENT...
   local d="$1" w="$2"; shift 2
-  python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$d" "$@" --wall-ms "$w" --take-id "$TAKE" </dev/null >/dev/null 2>&1 &
+  "${PY[@]}" "$SCRIPT_DIR/shuush_timing.py" mark "$d" "$@" --wall-ms "$w" --take-id "$TAKE" </dev/null >/dev/null 2>&1 &
 }
 CLEANUP_FIRST_MS=""
 CLEANUP_LAST_MS=""
@@ -52,7 +64,7 @@ STREAM="${VOXTYPE_STREAM_OUTPUT:-0}"
 # VOXTYPE_STREAM_OUTPUT when it has the feature, and a stock one does not.
 # In PP_DELIVERY=shuush worker mode (PP_ALLOW_STREAM_WITH_TAKE=1), Shuush itself
 # streams and types each chunk so streaming works on stock voxtype too.
-cap() { python3 -I "$SCRIPT_DIR/shuush_caps.py" has "$1" 2>/dev/null; }
+cap() { "${PY[@]}" "$SCRIPT_DIR/shuush_caps.py" has "$1" 2>/dev/null; }
 # 2026-11-17: a short dictation is typed in one piece, after the cleanup
 # (sentence-by-sentence bursts felt jumpy, and undo took it back in pieces).
 # Streaming stays for long ones, where waiting for the whole cleanup would be
@@ -131,7 +143,7 @@ if [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && [ "${PP_NO_HISTORY:-0}" != 1 ]; then
       _prof=$(cat "$CAPTURE/target_profile" 2>/dev/null || true)
       _hargs=(enqueue --take-id "$TAKE" --mode "$MODE" --profile "$_prof" --session-id "$_sid")
       [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] && _hargs+=(--capture-dir "$CAPTURE")
-      [ -n "$MONO_T0" ] || MONO_T0=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$T0_WALL" 2>/dev/null || echo "")
+      [ -n "$MONO_T0" ] || MONO_T0=$("${PY[@]}" "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$T0_WALL" 2>/dev/null || echo "")
       [ -n "$MONO_T0" ] && _hargs+=(--transcript-ready-ms "$MONO_T0")
       [ "$BAD_ID" = 1 ] && _hargs+=(--bad-id)
       [ -n "${VOXTYPE_TAKE_ID:-}" ] && _hargs+=(--tagged)
@@ -358,10 +370,10 @@ pool_after() {
   fi
   if [ -n "$out" ]; then
     [ -n "$CLEANUP_REASON" ] || CLEANUP_REASON=primary_blocked
-    [ -z "$POOL_NOTE" ] || python3 -I "$SCRIPT_DIR/shuush_providers.py" announce "$POOL_NOTE" "$PRIMARY" "${VIA%-partial}" \
+    [ -z "$POOL_NOTE" ] || "${PY[@]}" "$SCRIPT_DIR/shuush_providers.py" announce "$POOL_NOTE" "$PRIMARY" "${VIA%-partial}" \
       </dev/null >/dev/null 2>&1 &
   elif [ "$VIA" = "$PRIMARY" ] && [ -e "${POOL_FILE%/*}/providers-notice" ]; then
-    python3 -I "$SCRIPT_DIR/shuush_providers.py" announce "" "$PRIMARY" "$VIA" \
+    "${PY[@]}" "$SCRIPT_DIR/shuush_providers.py" announce "" "$PRIMARY" "$VIA" \
       </dev/null >/dev/null 2>&1 &
   fi
 }
@@ -418,7 +430,7 @@ emit() {
   speed_join
   if [ "$MODE" != command ] && [ "$VIA" != private ] && [ "$STREAMED" != 1 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] \
      && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ] && said_send "$text" \
-     && verdict=$(printf '%s' "$text" | python3 -I "$SCRIPT_DIR/shuush_spoken_send.py" decide "$CAPTURE" 2>>"$PP_LOG") \
+     && verdict=$(printf '%s' "$text" | "${PY[@]}" "$SCRIPT_DIR/shuush_spoken_send.py" decide "$CAPTURE" 2>>"$PP_LOG") \
      && [ "${verdict%%$'\n'*}" = send ]; then
     text="${verdict#*$'\n'}"
     SPOKEN_SEND=1
@@ -435,10 +447,10 @@ emit() {
     if [ "$CLEANUP_REASON" = terminal_command ]; then
       :
     elif { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && [ "$MODE" != command ]; then
-      text=$(printf '%s' "$text" | python3 -I "$GATE" fallback 2>/dev/null || printf '%s' "$text")
+      text=$(printf '%s' "$text" | "${PY[@]}" "$GATE" fallback 2>/dev/null || printf '%s' "$text")
       [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
     elif [ "$VIA" != snippet ] && [ "$MODE" != command ] && [ "$FINISHED" != 1 ]; then
-      text=$(printf '%s' "$text" | python3 -I "$GATE" finish 2>/dev/null || printf '%s' "$text")
+      text=$(printf '%s' "$text" | "${PY[@]}" "$GATE" finish 2>/dev/null || printf '%s' "$text")
       [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
     fi
     [ "${PP_NO_HISTORY:-0}" = 1 ] || [ "${PP_WORKER_CLEANUP:-0}" = 1 ] || [ "$JOINED" = 1 ] || smart_join
@@ -453,14 +465,14 @@ emit() {
   log_context
   if [ "$VIA" != private ] && [ "$MODE" != command ] && [ -n "$TAKE" ] && [ -f "$RT/state" ] \
      && [ "${PP_SPEC_ROLE:-}" != segment ] && [ "${PP_HISTORY_RETRY:-0}" != 1 ]; then
-    python3 -I "$SCRIPT_DIR/shuush_local_prime.py" "$RT" "$TAKE" </dev/null >/dev/null 2>&1 &
+    SHUUSHD_TIMEOUT_MS=30000 "${PY[@]}" "$SCRIPT_DIR/shuush_local_prime.py" "$RT" "$TAKE" </dev/null >/dev/null 2>&1 &
   fi
   if [ "$VIA" != private ] && [ -z "$CLEANUP_LAST_MS" ]; then
     local wall=${EPOCHREALTIME//[!0-9]/}
     wall=$(( wall / 1000 ))
     if [ "${PP_WORKER_CLEANUP:-0}" = 1 ]; then
       # The delivery worker reads these back (monotonic) from the meta file.
-      CLEANUP_LAST_MS=$(python3 -I "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$wall" 2>/dev/null || echo "")
+      CLEANUP_LAST_MS=$("${PY[@]}" "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$wall" 2>/dev/null || echo "")
       [ -n "$CLEANUP_FIRST_MS" ] || CLEANUP_FIRST_MS="$CLEANUP_LAST_MS"
     fi
     if [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
@@ -805,7 +817,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
     private_guard:$private_guard, atspi_password:$atspi_password,
     profile:$profile, field_path:$field, terminal_path:$terminal_path, context_vocab_path:$context_vocab_path,
     before_caret:$ENV.PPX_CARET, include_vocab:true, replay:$replay}' \
-  | python3 -I "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
+  | "${PY[@]}" "$GATE" prepare 2>/dev/null) && prep_tsv=$(printf '%s' "$PREP_JSON" | jq -ers '
   select(length == 1) | .[0] | select((.private_why | type == "string") and
     (.private_why != "" or .empty == true or (.snippet | type == "string") or
       ([.heard, .hard, .hard_framed] | all(type == "string")))) | [
@@ -909,7 +921,7 @@ speed_context
 # At a terminal's shell, a short take that sounds like an installed command is that command
 # ("New fetch" -> "neofetch"): matched against PATH and the shell's history, never sent anywhere.
 if [ "${PP_HISTORY_RETRY:-0}" != 1 ] && [ "$MODE" = terminal ] && [ "${PP_TERMINAL_COMMANDS:-1}" = 1 ] && [ "$(wc -w <<< "$raw")" -le 4 ] \
-   && cmd=$(printf '%s' "$raw" | python3 -I "$SCRIPT_DIR/shuush_cmdfix.py" "${cls:-}" "${title:-}" 2>>"$PP_LOG"); then
+   && cmd=$(printf '%s' "$raw" | "${PY[@]}" "$SCRIPT_DIR/shuush_cmdfix.py" "${cls:-}" "${title:-}" 2>>"$PP_LOG"); then
   VIA=rules; CLEANUP_REASON=terminal_command; emit "$cmd"
 fi
 # A single word or a numbers-only take has nothing for an LLM to improve (and raw digits sent to one only risk corruption).
@@ -972,7 +984,7 @@ if [ -f "$RT/pp_private" ] && [ $(( $(date +%s) - $(cat "$RT/pp_private" 2>/dev/
   CTX=""
 fi
 if [ -n "${CTX//[[:space:]]/}" ] && [[ "$CTX" == *"<"* ]]; then
-  CTX=$(printf '%s' "$CTX" | python3 -I "$GATE" neutralize 2>/dev/null || printf '%s' "$CTX")
+  CTX=$(printf '%s' "$CTX" | "${PY[@]}" "$GATE" neutralize 2>/dev/null || printf '%s' "$CTX")
 fi
 DICT="<dictation>${RAW_FRAMED:-$raw}</dictation>"
 DICT_LOCAL=""
@@ -1035,7 +1047,7 @@ $DICT"
 $DICT_LOCAL"
 fi
 if [ -n "$PP_SPEAKER_BIO" ]; then
-  speaker=$(printf '%s' "$PP_SPEAKER_BIO" | python3 -I "$GATE" neutralize 2>/dev/null)
+  speaker=$(printf '%s' "$PP_SPEAKER_BIO" | "${PY[@]}" "$GATE" neutralize 2>/dev/null)
   [ -z "$speaker" ] || DICT="<speaker>$speaker</speaker>
 $DICT"
 fi
@@ -1095,7 +1107,7 @@ Output only the resulting text: no preamble, no quotes around it, no markdown fe
 PROMPT
 )
   if [ -n "${SEL//[[:space:]]/}" ] && [[ "$SEL" == *"<"* ]]; then
-    SEL=$(printf '%s' "$SEL" | python3 -I "$GATE" neutralize 2>/dev/null || printf '%s' "$SEL")
+    SEL=$(printf '%s' "$SEL" | "${PY[@]}" "$GATE" neutralize 2>/dev/null || printf '%s' "$SEL")
   fi
   REQ="<instruction>${RAW_FRAMED:-$raw}</instruction>"
   [ -n "$cls" ] && REQ="<app>$cls</app>
@@ -1228,7 +1240,7 @@ pool_note() {  # [ms] [error body]
   [ -n "$POOL_HDR" ] || return 0
   if [ -s "$POOL_HDR" ]; then
     [ -z "${2:-}" ] || printf '%s' "${2:0:2048}" >> "$POOL_HDR"
-    python3 -I "$SCRIPT_DIR/shuush_providers.py" record-file "$POOL_KEY" "$POOL_PROV" "$POOL_HDR" "${1:-}" "$POOL_STAMP" \
+    "${PY[@]}" "$SCRIPT_DIR/shuush_providers.py" record-file "$POOL_KEY" "$POOL_PROV" "$POOL_HDR" "${1:-}" "$POOL_STAMP" \
       </dev/null >/dev/null 2>&1 &
   else
     rm -f "$POOL_HDR"
@@ -1574,7 +1586,7 @@ hedge_accept() {
   # heard words, and that must not win a race the other side could still win.
   out=$o
   sane || return 1
-  gated=$(printf '%s' "$o" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG") || {
+  gated=$(printf '%s' "$o" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG") || {
     printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$2" "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))" >> "$PP_LOG"
     return 1; }
   out=$o
@@ -1737,7 +1749,7 @@ for provider in $PP_ORDER; do
         continue
     fi
     if [ "$STREAMED" != 1 ] && [ -n "$out" ] && [ "$HEDGE_GATED" != 1 ]; then
-        if gated=$(printf '%s' "$out" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG"); then
+        if gated=$(printf '%s' "$out" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG"); then
             if [ -n "$gated" ]; then
                 [ "$gated" = "$out" ] || GATE_VERDICT=restored
                 [ "$gated" != "$out" ] && printf '%(%T)T  gate  restored heard words or spelling\n' -1 >> "$PP_LOG"

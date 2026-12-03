@@ -7,7 +7,7 @@ post_install() {
        shuush wire-config
   3. Enable user services and accessibility context:
        systemctl --user daemon-reload
-       systemctl --user enable --now voxtype.service shuush-llm-proxy.service shuush-live-osd.service
+       systemctl --user enable --now voxtype.service shuush-llm-proxy.service shuush-live-osd.service shuushd.service
        gsettings set org.gnome.desktop.interface toolkit-accessibility true
   4. Verify and open Studio:
        shuush doctor && shuush studio

@@ -72,6 +72,7 @@ test -f "$TMP1/.local/share/applications/shuush-studio.desktop"
 test -f "$TMP1/.config/systemd/user/shuush-llm-proxy.service"
 test -f "$TMP1/.config/systemd/user/shuush-live-osd.service"
 test -f "$TMP1/.config/systemd/user/shuush-deliver.service"
+test -f "$TMP1/.config/systemd/user/shuushd.service"
 test -f "$TMP1/.local/share/shuush/ime/Cargo.lock" && test -f "$TMP1/.local/share/shuush/ime/src/main.rs"
 test ! -e "$TMP1/.local/share/shuush/ime/target"
 { HOME="$TMP1" "$TMP1/.local/bin/shuush" build-ime --dry-run --prefix "$TMP1/out" || true; } \

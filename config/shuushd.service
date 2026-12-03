@@ -1,0 +1,15 @@
+[Unit]
+Description=Shuush warm cleanup steps (shuushd; used when PP_DAEMON=1)
+Documentation=file://@LIBEXEC@/../docs/shuushd.md
+PartOf=voxtype.service
+After=voxtype.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 -I @LIBEXEC@/shuushd.py serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=voxtype.service graphical-session.target

@@ -173,6 +173,12 @@ doctor() {
   if [ "$pp_ime" = shuush ]; then
     check "shuush_ime" 'python3 -I "$LIBEXEC/shuush_caps.py" ime' "shuush-ime input method (PP_IME=shuush)" "shuush build-ime (and a compositor with input-method-v2)"
   fi
+  local sd_json sd_status sd_label sd_hint
+  sd_json="$(python3 -I "$LIBEXEC/shuushd.py" doctor 2>/dev/null || echo '{}')"
+  sd_status="$(jq -r '.status // "warn"' <<<"$sd_json" 2>/dev/null)"
+  sd_label="$(jq -r '.label // "shuushd: no answer from shuushd.py doctor"' <<<"$sd_json" 2>/dev/null)"
+  sd_hint="$(jq -r '.hint // ""' <<<"$sd_json" 2>/dev/null)"
+  check "shuushd" '[ "$sd_status" = ok ]' "$sd_label" "$sd_hint"
   check "llm_ready"    '[ -f "$CONF/secrets.env" ] || curl -fsS --max-time 1 http://127.0.0.1:11434/api/tags' "LLM provider configured (secrets.env or local Ollama)" "open shuush studio -> Settings -> API keys or enable Offline mode"
 
   local deliv_json d_mode d_eff d_worker d_handoff d_foe d_esafe

@@ -78,9 +78,13 @@ if [ "$UNINSTALL" = 1 ]; then
   if [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/shuush/wired.json" ]; then
     echo "Note: config.toml still has the keys 'shuush wire' set; 'shuush unwire' puts them back (run it first next time)."
   fi
+  if command -v systemctl >/dev/null 2>&1 \
+     && [ "$(systemctl --user show -p FragmentPath --value shuushd.service 2>/dev/null)" = "$UNIT_DIR/shuushd.service" ]; then
+    systemctl --user disable --now shuushd.service >/dev/null 2>&1 || true
+  fi
   rm -f "$BIN_DIR/shuush" "$BIN_DIR/shuush-studio" "$BIN_DIR/shuush-ime" "$APP_DIR/shuush-studio.desktop" \
         "$UNIT_DIR/shuush-llm-proxy.service" "$UNIT_DIR/shuush-live-osd.service" \
-        "$UNIT_DIR/shuush-deliver.service"
+        "$UNIT_DIR/shuush-deliver.service" "$UNIT_DIR/shuushd.service"
   rm -rf "$PREFIX"
   echo "Uninstalled shuush from $PREFIX (user config & history in $CONF_DIR preserved)."
   exit 0
@@ -100,12 +104,24 @@ for f in "$SRC/libexec/"*; do
   [ -f "$f" ] || continue
   base="$(basename "$f")"
   case "$base" in
-    *.sh|voxtype-studio.py|voxtype_learn.py|voxtype-review.py|voxtype-llm-proxy.py|voxtype_screen_ctx.py|voxtype_pp_gate.py|shuush-caps|shuush_caps.py|shuush_wire.py|shuush_timing.py|shuush_stats.py|shuush_reliability.py|shuush_do.py|shuush_voice.py|shuush_deliver.py|shuush_vocab_harvest.py|shuush_learn_replay.py)
+    *.sh|voxtype-studio.py|voxtype_learn.py|voxtype-review.py|voxtype-llm-proxy.py|voxtype_screen_ctx.py|voxtype_pp_gate.py|shuush-caps|shuush_caps.py|shuush_wire.py|shuush_timing.py|shuush_stats.py|shuush_reliability.py|shuush_do.py|shuush_voice.py|shuush_deliver.py|shuush_vocab_harvest.py|shuush_learn_replay.py|shuushd.py)
       install -m 0755 "$f" "$PREFIX/libexec/$base" ;;
     *)
       install -m 0644 "$f" "$PREFIX/libexec/$base" ;;
   esac
 done
+
+# shuush-call, the cleanup's client for shuushd (PP_DAEMON=1, docs/shuushd.md):
+# standard library only, so rustc alone builds it in a second. Without it the
+# cleanup runs every step as a command, as before.
+RUSTC=$(command -v rustc || { [ -x "$HOME/.cargo/bin/rustc" ] && echo "$HOME/.cargo/bin/rustc"; } || true)
+if [ -n "$RUSTC" ] && "$RUSTC" --edition 2021 -C opt-level=2 -C strip=symbols -C panic=abort \
+     -o "$PREFIX/bin/shuush-call.new" "$SRC/ime/src/bin/shuush-call.rs" >/dev/null 2>&1; then
+  mv -f "$PREFIX/bin/shuush-call.new" "$PREFIX/bin/shuush-call"
+else
+  rm -f "$PREFIX/bin/shuush-call.new"
+  echo "note: shuush-call not built (needs rustc); with PP_DAEMON=1 each cleanup step still runs as a command"
+fi
 
 # shuush-ime's source, for `shuush build-ime` (optional; built on demand with cargo).
 rm -rf "$PREFIX/ime"
@@ -134,8 +150,17 @@ sed "s|@BIN_DIR@|$BIN_DIR|g" "$SRC/config/shuush-studio.desktop" > "$APP_DIR/shu
 sed "s|@LIBEXEC@|$PREFIX/libexec|g" "$SRC/config/shuush-llm-proxy.service" > "$UNIT_DIR/shuush-llm-proxy.service"
 sed "s|@LIBEXEC@|$PREFIX/libexec|g" "$SRC/config/shuush-live-osd.service" > "$UNIT_DIR/shuush-live-osd.service"
 sed "s|@LIBEXEC@|$PREFIX/libexec|g" "$SRC/config/shuush-deliver.service" > "$UNIT_DIR/shuush-deliver.service"
+sed "s|@LIBEXEC@|$PREFIX/libexec|g" "$SRC/config/shuushd.service" > "$UNIT_DIR/shuushd.service"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+  # The warm steps' service runs whether or not PP_DAEMON=1 uses it; restarted
+  # so it serves the code just installed (a take in flight runs its steps as
+  # commands). Only when this unit is the one the user's manager loads: an
+  # install into a sandbox never touches the running session's services.
+  if [ "$(systemctl --user show -p FragmentPath --value shuushd.service 2>/dev/null)" = "$UNIT_DIR/shuushd.service" ]; then
+    systemctl --user enable shuushd.service >/dev/null 2>&1 || true
+    systemctl --user restart shuushd.service >/dev/null 2>&1 || true
+  fi
 fi
 
 if [ "$WIRE_CONFIG" = 1 ]; then
