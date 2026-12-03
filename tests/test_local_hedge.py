@@ -26,7 +26,7 @@ def _serve(handler):
 @pytest.fixture
 def fakes():
     """A cloud proxy and an Ollama, each with a delay, status and loaded flag the test sets."""
-    state = {"cloud_delay": 0.0, "cloud_status": 200, "local_delay": 0.0, "loaded": True,
+    state = {"cloud_delay": 0.0, "cloud_status": 200, "local_delay": 0.0, "loaded": True, "ps": True,
              "cloud_calls": 0, "local_calls": [], "cloud_text": "Send the report on Monday."}
 
     class Cloud(BaseHTTPRequestHandler):
@@ -48,6 +48,10 @@ def fakes():
 
     class Ollama(BaseHTTPRequestHandler):
         def do_GET(self):
+            if not state["ps"]:
+                self.send_response(404)
+                self.end_headers()
+                return
             models = [{"name": "qwen3:1.7b", "model": "qwen3:1.7b"}] if state["loaded"] else []
             body = json.dumps({"models": models}).encode()
             self.send_response(200)
@@ -59,7 +63,10 @@ def fakes():
             said = re.search(r"<dictation>(.*)</dictation>", req["messages"][-1]["content"], re.S)[1]
             state["local_calls"].append(said)
             time.sleep(state["local_delay"])
+            bad = state.get("local_bad")
             text = said[:1].upper() + said[1:]
+            if state.get("local_reply") or (bad and bad in said):
+                text = state.get("local_reply") or "ok"
             text = text if text.rstrip().endswith((".", "?", "!")) else text.rstrip() + "."
             body = json.dumps({"message": {"content": text}, "done_reason": "stop"}).encode()
             try:
@@ -106,8 +113,11 @@ def test_a_slow_cloud_call_is_hedged_by_the_local_model(tmp_path, take_env, fake
     _configure(tmp_path, fakes)
     out, via, ms, lines = _take(tmp_path, take_env, "send the report on monday")
     assert via == "local" and out.strip() == "Send the report on Monday."
-    assert ms < 1800, ms  # not the cloud's 2 s, nor its 2.5 s cap
     assert len(fakes["local_calls"]) == 1 and lines and "winner=local" in lines[0]
+    # Not the cloud's 2 s, nor its 2.5 s cap: the race ended before the cloud answered.
+    # (The race's own times, not the wall clock, which a loaded machine stretches.)
+    assert "cloud_ms=-" in lines[0]
+    assert int(re.search(r"local_ms=(\d+)", lines[0])[1]) < 1500, (lines[0], ms)
 
 
 def test_a_fast_cloud_answer_cancels_the_hedge(tmp_path, take_env, fakes):
@@ -137,6 +147,14 @@ def test_a_cold_local_model_is_never_waited_for(tmp_path, take_env, fakes):
     assert "local_rc=3" in lines[0]
 
 
+def test_a_server_that_cannot_list_its_models_is_still_asked(tmp_path, take_env, fakes):
+    fakes["ps"] = False
+    fakes["cloud_status"] = 500
+    _configure(tmp_path, fakes)
+    out, via, _, _ = _take(tmp_path, take_env, "send the report on monday")
+    assert via == "local" and out.strip() == "Send the report on Monday."
+
+
 def test_a_long_take_gets_a_chunked_local_fallback(tmp_path, take_env, fakes):
     fakes["cloud_status"] = 500
     _configure(tmp_path, fakes, "PP_LOCAL_MAX_WORDS=16\n")
@@ -164,6 +182,34 @@ def test_a_slow_long_take_keeps_the_chunks_it_missed_as_heard(tmp_path, take_env
     assert via == "local" and out.startswith("We should ship")
     log = (tmp_path / "rt/voxtype/pp.log").read_text()
     assert "winner=local" in log
+
+
+def test_a_bad_local_answer_never_beats_a_slower_cloud_answer(tmp_path, take_env, fakes):
+    fakes["cloud_delay"] = 1.5
+    _configure(tmp_path, fakes, "PP_LOCAL_MAX_WORDS=16\n")
+    said = ("we should ship the build on friday after the review "
+            "the release notes still need a final pass from the team")
+    fakes["cloud_text"] = said[:1].upper() + said[1:] + "."
+    # Every chunk comes back as one word; the gate could rebuild each from the heard words.
+    fakes["local_reply"] = "ok"
+    out, via, _, lines = _take(tmp_path, take_env, said)
+    assert via == "groq" and out.strip() == fakes["cloud_text"]
+    assert fakes["local_calls"] and "winner=groq" in lines[0]
+
+
+def test_a_held_partial_local_answer_is_typed_when_the_cloud_fails(tmp_path, take_env, fakes):
+    fakes["cloud_delay"] = 1.2
+    fakes["cloud_status"] = 500
+    fakes["local_bad"] = "release"  # the middle chunk comes back unusable and stays as heard
+    _configure(tmp_path, fakes, "PP_LOCAL_MAX_WORDS=16\n")
+    said = ("we should ship the build on friday after the review. "
+            "the release notes still need a final pass from the team. "
+            "after that we can tag it and send the link to everyone on the list.")
+    out, via, ms, lines = _take(tmp_path, take_env, said)
+    assert via == "local" and out.startswith("We should ship the build on Friday")
+    assert "release notes still need" in out and "After that we can tag it" in out
+    assert ms >= 1100, ms  # held for the cloud call, not typed at once
+    assert "winner=local" in lines[0]
 
 
 def test_chunks_keep_whole_sentences_and_their_separators():

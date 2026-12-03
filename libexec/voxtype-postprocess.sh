@@ -1546,6 +1546,10 @@ local_helper() {  # dir delay_ms: start the local model (background)
 hedge_accept() {
   local o=$1 gated
   GATE_VERDICT=accepted
+  # The answer as the model gave it: the gate below can rebuild a bad one from the
+  # heard words, and that must not win a race the other side could still win.
+  out=$o
+  sane || return 1
   gated=$(printf '%s' "$o" | PP_HEARD="$raw" python3 -I "$GATE" constrain-finish - 2>>"$PP_LOG") || {
     printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$2" "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))" >> "$PP_LOG"
     return 1; }
@@ -1563,7 +1567,7 @@ kill_tree() {
   kill "$1" 2>/dev/null
 }
 hedged_call() {  # try_<cloud> raced against the local model
-  local hd fin rc g_done="" l_done="" l_rc="" g_ms="" l_ms="" winner="" gmodel="" greason=""
+  local hd fin rc g_done="" l_done="" l_rc="" g_ms="" l_ms="" winner="" gmodel="" greason="" l_held=""
   guard_private
   hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || { "$1"; return; }
   HEDGE_DONE=1
@@ -1601,11 +1605,16 @@ hedged_call() {  # try_<cloud> raced against the local model
         CLEANUP_MODEL=$gmodel
       elif [ -z "$l_done" ]; then
         : > "$hd/go"   # the cloud is out: the local model starts now
+      elif [ -n "$l_held" ] && hedge_accept "$(cat "$hd/local")" local; then
+        winner=local
+        CLEANUP_MODEL=$PP_LOCAL_MODEL
       fi
     else
       l_done=1 l_rc=$rc
       l_ms=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
-      if [ "$rc" = 0 ] && [ -s "$hd/local" ] && hedge_accept "$(cat "$hd/local")" local; then
+      if [ "$rc" = 0 ] && [ -s "$hd/local" ] && [ -e "$hd/partial" ] && [ -z "$g_done" ]; then
+        l_held=1   # part of it as heard: the cloud call, still in time, goes first
+      elif [ "$rc" = 0 ] && [ -s "$hd/local" ] && hedge_accept "$(cat "$hd/local")" local; then
         winner=local
         CLEANUP_MODEL=$PP_LOCAL_MODEL
       fi

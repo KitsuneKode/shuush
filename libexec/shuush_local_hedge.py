@@ -11,7 +11,7 @@ nothing came back in time.
 
 A take longer than ``--max-words`` is cleaned in chunks of whole sentences, so
 a CPU model reads each in time; a chunk the model misses or the gate refuses
-stays as heard. Nothing here leaves this computer, and nothing is logged but
+stays as heard, and ``DIR/partial`` says so. Nothing here leaves this computer, and nothing is logged but
 counts.
 """
 from __future__ import annotations
@@ -74,12 +74,14 @@ def chunks(text: str, max_words: int) -> list[tuple[str, str]]:
 
 
 def loaded(url: str, model: str) -> bool:
+    """False only when the server lists what it has loaded and the model is not
+    there. A server that cannot say is asked anyway: the call has its deadline."""
     try:
         with urllib.request.urlopen(url + "/api/ps", timeout=0.3) as reply:
-            models = json.load(reply).get("models", [])
+            models = json.load(reply)["models"]
         names = {m.get("name") for m in models} | {m.get("model") for m in models}
-    except (OSError, ValueError, urllib.error.URLError):
-        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
     return model in names or (":" not in model and f"{model}:latest" in names)
 
 
@@ -111,13 +113,13 @@ def with_dictation(messages: list, framed: str, drop_context: bool) -> list:
 
 
 def plausible(heard: str, out: str) -> bool:
-    """The bash `sane` check, for one chunk."""
+    """The bash `sane` check, for one chunk; a chunk keeps at least a third of its words."""
     if not out or re.match(r"(?i)^(sure|here( is|'s)|i am (a|an) |i'm (a|an|sorry)|as an ai|i can(no|')t)", out):
         return False
     rw, ow = len(heard.split()), len(out.split())
-    if rw < 6:
-        return ow <= rw + 3
-    return rw * 35 <= ow * 100 <= rw * 130
+    if rw * 35 > ow * 100:
+        return False
+    return ow <= rw + 3 if rw < 6 else ow * 100 <= rw * 130
 
 
 def main(argv: list[str]) -> int:
@@ -156,9 +158,12 @@ def main(argv: list[str]) -> int:
         if len(parts) == 1:
             done[i] = text or None
             break
-        # Each chunk is judged against its own words; the caller gates the whole.
-        kept = gate.constrain(heard, text) if text else ""
-        if kept and plausible(heard, kept) and gate.output_invariants_ok(heard, kept):
+        # Each chunk is judged against its own words, before the gate can rebuild a
+        # bad answer from them; the caller gates the whole.
+        if not plausible(heard, text):
+            continue
+        kept = gate.constrain(heard, text)
+        if kept and gate.output_invariants_ok(heard, kept):
             done[i] = kept
     if not any(done):
         return 4
@@ -169,6 +174,8 @@ def main(argv: list[str]) -> int:
     tmp.write_text(out.rstrip() if len(parts) > 1 else out, encoding="utf-8")
     tmp.replace(d / "local")
     (d / "local.json").write_text(json.dumps(meta))
+    if meta["cleaned"] < meta["chunks"]:
+        (d / "partial").touch()  # part as heard: a cloud answer still on its way is better
     return 0
 
 

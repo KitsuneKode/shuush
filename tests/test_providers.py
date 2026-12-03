@@ -465,9 +465,10 @@ def test_a_leading_line_of_only_punctuation_is_not_typed(tmp_path, take_env, rep
     assert out == "Send the report on Monday."
 
 
-def test_a_long_take_waits_for_a_slow_groq_and_never_tries_the_cpu_model(tmp_path, take_env):
+def test_a_long_take_keeps_a_slow_groq_answer_over_a_failed_local_hedge(tmp_path, take_env):
     """A 70-word take used to give Groq 1.4 s and then a CPU model that could not read the prompt
-    in time, so a Groq answer at 2 s was lost and the take typed raw (2026-12-02)."""
+    in time, so a Groq answer at 2 s was lost and the take typed raw (2026-12-02). Now the local
+    model races Groq in short chunks; when its chunks are refused, Groq's answer still wins."""
     paths = []
     words = ("we should send the report on monday after the review " * 7).split()[:70]
     cleaned = " ".join(words).capitalize() + "."
@@ -502,7 +503,8 @@ def test_a_long_take_waits_for_a_slow_groq_and_never_tries_the_cpu_model(tmp_pat
         finally:
             server.shutdown()
             thread.join()
-    assert paths == ["/openai/v1/chat/completions"]
+    assert paths[0] == "/openai/v1/chat/completions"
+    assert set(paths[1:]) <= {"/api/chat"}  # the hedge's chunks, each refused by the gate
     assert out == cleaned and pill[1] == "groq"
 
 
