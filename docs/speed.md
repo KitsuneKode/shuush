@@ -52,7 +52,25 @@ Ranges are across the three runs, so ±30 ms is noise. The model is faked from t
 
 The gain depends on how often the final pass rewrites what the live text showed, and that is unmeasured. Turn it on for a day and read the `spec  reused …` lines in `$XDG_RUNTIME_DIR/voxtype/pp.log`.
 
-Cost: on long takes, about 4.6 extra calls, each with the full ~2K-token prompt. On Groq's free tier (~8K input tokens a minute per key), dictating continuously can rate-limit the take's own call. The proxy then moves to the next key, which is why speculation is capped at 3 calls a minute.
+**From the fork's finished clauses** (`PP_SPEC_SOURCE=auto|clauses|live`; `auto` uses them when the daemon has the `take_clauses` capability). The fork writes each clause its final pass decoded to `takes/<id>/clauses.txt` (`docs/TAKE-CLAUSES.md` in the fork), so speculation builds on final text instead of the live preview:
+
+- Only whole lines; every line but the last, which counts once it is `PP_SPEC_CLAUSE_SETTLE_MS` (3500) old while the take still records.
+- A group goes to the model at a sentence end (10+ words) or at `PP_SPEC_GROUP_WORDS` (25). A sentence the clauses leave open waits for the next group.
+- The file disappearing mid-take means the take went private: every cleaned group and its files go.
+- At stop a group is reused only inside the clause lines that are, exactly, the start of the transcript. A clause decoded again, a replacement across a boundary or a skipped final pass cleans from there on. `pp.log` gets counts only.
+
+Synthetic replay, stop → text, ms p50 / p90 (`spec-replay/replay.py` in the 2026-12-03 scratch: real speculator and cleanup script, loopback model at 280 ms + 0.46 ms a character, 2.5 words a second, 6 takes a band):
+
+| Take | Off | Clauses, default caps | Clauses, 6 a minute / 12 a take |
+|---|---|---|---|
+| Short (1–2 sentences) | 1352 / 1588 | 1503 / 2022 | 1270 / 1504 |
+| Medium (3–5) | 1271 / 1299 | 1198 / 1238 | 1165 / 1247 |
+| Long (7–11) | 1738 / 2550 | 1528 / 1695 | 1492 / 1624 |
+| Model calls, 18 takes | 18 | 48 | 61 |
+
+The text was the same as without speculation in all 36 takes. The gain is 100–200 ms on long takes for 2.7–3.4 times the calls, so it stays off.
+
+Cost: on long takes, about 4.6 extra calls, each with the full ~2K-token prompt (about 800 tokens since the slim prompt). On Groq's free tier (~8K input tokens a minute per key), dictating continuously can rate-limit the take's own call. The proxy then moves to the next key, which is why speculation is capped at 3 calls a minute.
 
 ### 3. Faster model for short takes (`PP_FAST_MODEL`, unset)
 
@@ -143,6 +161,9 @@ Hex pastes the instant you let go because recognition streams and its default cl
 | `PP_SPEC_WAIT_MS` | `80` | Longest wait at stop for a final chunk cleaning exactly the remaining words |
 | `PP_SPEC_PROVIDER` | `primary` | Use the first configured provider, or set `local` to keep speculative requests off cloud quota |
 | `PP_SPEC_BUDGET_MS` | `4000` | Time limit for one speculative call |
+| `PP_SPEC_SOURCE` | `auto` | `clauses` (the fork's clauses.txt), `live` (the preview), `auto` (clauses when the daemon writes them) |
+| `PP_SPEC_GROUP_WORDS` | `25` | From clauses: words before a group is sent without a sentence end |
+| `PP_SPEC_CLAUSE_SETTLE_MS` | `3500` | From clauses: age at which the last line counts while recording |
 | `PP_FAST_MODEL` / `PP_FAST_MAX_WORDS` | unset / `12` | Faster model for short takes |
 | `PP_STREAM_PASTE` | as `PP_SPECULATIVE` | Shuush's delivery streams long takes as two pastes |
 
