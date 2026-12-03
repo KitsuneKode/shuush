@@ -137,6 +137,13 @@ def test_queued_cleanup_uses_original_target(tmp_path, box, window, private):
     result = run(pp_env, LIBEXEC / "voxtype-postprocess.sh", text="Example")
     assert result.stdout == "" and not (tmp_path / "home/copied").exists()
     assert (initial / "disposition").read_text().strip() == ("private_not_inserted" if private else "recovered")
+    # The queued take is the next take's previous one, though the next is current (#15).
+    final = rt / "pp_final"
+    if private:
+        assert not final.exists()
+    else:
+        assert final.read_text().split("\n", 1)[1] == "Example"
+    assert not (rt / "pp_result").exists() or first not in (rt / "pp_result").read_text()
     recovered = initial / "recovered.txt"
     if private:
         assert not recovered.exists()

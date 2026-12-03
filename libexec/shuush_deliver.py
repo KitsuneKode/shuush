@@ -1331,14 +1331,16 @@ class DeliveryServer:
 
         write_outcome(rt, job.take_id, disposition, chars=len(text), session_id=job.session_id, method=method, private=private)
 
+        # The newest finished take, even while a queued next take records: it is
+        # that take's previous one (takes finish in order).
+        if not private and mode != "command" and text:
+            try:
+                atomic_write_text(rt / "pp_final", f"{int(time.time() * 1000)}\n{text.lstrip(' ')}")
+            except OSError:
+                pass
+        else:
+            (rt / "pp_final").unlink(missing_ok=True)
         if is_current_take(rt, job.take_id):
-            if not private and mode != "command" and text:
-                try:
-                    atomic_write_text(rt / "pp_final", f"{int(time.time() * 1000)}\n{text.lstrip(' ')}")
-                except OSError:
-                    pass
-            else:
-                (rt / "pp_final").unlink(missing_ok=True)
             try:
                 note = str(meta.get("note") or "-")
                 note = note if note in ("backup", "off") else "-"

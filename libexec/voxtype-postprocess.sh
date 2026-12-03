@@ -528,12 +528,15 @@ emit() {
     fi
     [ "$STREAMED" = 1 ] || deliver "$text"
   fi
+  # The newest finished take, for the next take's speculative cleanup: a queued
+  # take finishes while the next one records, and is still its previous take.
+  # The daemon finishes takes in order, so the last one written is the newest.
+  if [ "$VIA" != private ] && [ "$MODE" != command ] && [ -n "$text" ]; then
+    printf '%s\n%s' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "${text# }" > "$RT/pp_final.$$" && mv "$RT/pp_final.$$" "$RT/pp_final"
+  else
+    rm -f "$RT/pp_final"
+  fi
   if current_take; then
-    if [ "$VIA" != private ] && [ "$MODE" != command ] && [ -n "$text" ]; then
-      printf '%s\n%s' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "${text# }" > "$RT/pp_final.$$" && mv "$RT/pp_final.$$" "$RT/pp_final"
-    else
-      rm -f "$RT/pp_final"
-    fi
     printf '%s %s %s %s\n' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))" "$VIA" "$TAKE" "${POOL_NOTE:--}" > "$RT/pp_result.$$" && mv "$RT/pp_result.$$" "$RT/pp_result"
   fi
   if [ "$VIA" = private ]; then
