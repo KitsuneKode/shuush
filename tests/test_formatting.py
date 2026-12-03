@@ -148,6 +148,8 @@ def test_ordinary_words_are_not_entities(heard):
     ("open PR three four three", "open PR 343"),
     ("the release slipped to next march", "the release slipped to next March"),
     ("see you on friday", "see you on Friday"),
+    ("make it two and a half percent", "make it 2.5%"),
+    ("the cache is one and a quarter gigabytes", "the cache is 1.25 GB"),
 ])
 def test_numbers_are_written_as_typed(heard, want):
     assert fmt.numbers(heard) == want
@@ -163,6 +165,8 @@ def test_numbers_are_written_as_typed(heard, want):
     "may I ask a question",
     "give me a second",
     "I spent three hours on it",
+    "it took three and a half hours",
+    "two and a half men",
 ])
 def test_numbers_that_read_as_words_stay(heard):
     assert fmt.numbers(heard) == heard
@@ -183,6 +187,18 @@ def test_ordinal_and_bullet_lists():
         "- Fix the login bug\n- Update the docs"
     assert fmt.lists("two things one the pill flickers and two the history doesn't save") == \
         "two things:\n1. The pill flickers\n2. The history doesn't save"
+
+
+@pytest.mark.parametrize("heard,want", [
+    ("number two remove the duplicate header", "2. Remove the duplicate header"),
+    ("item 3, update the docs", "3. Update the docs"),
+])
+def test_one_item_of_a_list_the_take_continues(heard, want):
+    assert fmt.lists(heard) == want
+
+
+def test_a_number_that_is_not_an_item_stays():
+    assert fmt.lists("number two is my favourite") == "number two is my favourite"
 
 
 @pytest.mark.parametrize("heard", [

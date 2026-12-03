@@ -672,6 +672,12 @@ def numbers(text: str) -> str:
         for words, sym in _CURRENCY:
             t = re.sub(rf"(?i)\b({_QTY})\s+(?:{words})\b(?:\s+and\s+({_RUN}|\d+)\s+cents?\b)?",
                        lambda m, sym=sym: _money(m, sym), t)
+    if num and ws & {"half", "quarter"}:
+        # "two and a half percent" -> 2.5 percent, "one and a quarter GB" -> 1.25 GB:
+        # only before a percent or a measurement unit, so prose keeps its words.
+        t = re.sub(rf"(?i)\b({_RUN}|\d+)\s+and\s+a\s+(half|quarter)\s+"
+                   rf"(?=(?:percent|per\s+cent|{'|'.join(_UNITS)}|{_MEASURE})\b)",
+                   lambda m: _and_a_fraction(m), t)
     if num and ws & {"percent", "per"}:
         # Percent.
         t = re.sub(rf"(?i)\b({_QTY})\s+(?:percent|per\s+cent)\b",
@@ -750,6 +756,16 @@ def _money(m, sym: str) -> str:
     return f"{sym}{v}"
 
 
+_MEASURE = r"km|kg|cores?|threads?|gb|mb|kb|tb|ms|fps|px|pixels?|rem"
+
+
+def _and_a_fraction(m) -> str:
+    whole = m.group(1) if m.group(1).isdigit() else run_value(m.group(1))
+    if whole is None:
+        return m.group(0)
+    return f"{whole}{'.5' if m.group(2).lower() == 'half' else '.25'} "
+
+
 def _unit(m) -> str:
     v = run_value(m.group(1))
     if v is None or _words(m.group(1))[0] in SCALES:
@@ -757,7 +773,7 @@ def _unit(m) -> str:
     unit = m.group(2)
     # "a hundred times", "one of": small counts of things stay words unless
     # they are measurements.
-    measure = re.fullmatch(r"(?i)km|kg|cores?|threads?|gb|mb|kb|tb|ms|fps|px|pixels?|rem|k", unit)
+    measure = re.fullmatch(rf"(?i){_MEASURE}|k", unit)
     if v < 10 and not measure:
         return m.group(0)
     if v < 10 and unit.lower() in ("x",):
@@ -814,6 +830,26 @@ _LIST_NUM = ["one", "two", "three", "four", "five", "six", "seven", "eight", "ni
 _LIST_WORDS = frozenset("number point item step first firstly bullet bullets one".split())
 
 
+# Verbs that start a to-do item: "number two remove the header" is the
+# second item of a list the take continues, not a sentence about a number.
+_ITEM_VERBS = frozenset(
+    "add remove fix update delete make change check move rename test run write use set create refactor replace "
+    "drop keep bump merge revert call send ask tell review clean split wrap handle show hide ship investigate "
+    "document install upgrade migrate deploy rewrite simplify extract implement support log try build "
+    "redesign reduce increase cache retry skip limit sort trim".split())
+
+
+def _lone_item(text: str) -> str:
+    """'number two remove the duplicate header' -> '2. Remove the duplicate header'."""
+    m = re.match(r"(?i)\s*(?:number|item|step)\s+(one|two|three|four|five|six|seven|eight|nine|ten|[1-9])\b"
+                 r"[,.:]?\s+([a-z]+)\b", text)
+    if not m or m.group(2).lower() not in _ITEM_VERBS:
+        return text
+    v = int(m.group(1)) if m.group(1).isdigit() else ONES[m.group(1).lower()]
+    rest = text[m.start(2):]
+    return f"{v}. {rest[0].upper()}{rest[1:]}"
+
+
 def lists(text: str) -> str:
     if "\n" in text or not set(re.findall(r"[a-z]+", text.lower())) & _LIST_WORDS:
         return text
@@ -824,7 +860,7 @@ def lists(text: str) -> str:
     found = _bullet_markers(text)
     if found:
         return _render_list(text, found, numbered=False)
-    return text
+    return _lone_item(text)
 
 
 def _numbered_markers(text: str) -> list[tuple[int, int]]:
