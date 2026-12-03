@@ -45,7 +45,8 @@ PIDFILE = RT / "edit_watch.pid"
 FIELD = RT / "field_text.json"
 LOG = RT / "pp.log"
 # Seconds after the dictation at which the field is read again.
-TICKS = (2, 4, 6, 10, 15, 25, 40, 60, 90, 120, 180, 240, 300)
+# Most fixes come in the first seconds, often before Enter sends the text.
+TICKS = (1.5, 3, 5, 8, 12, 20, 30, 45, 60, 90, 120, 180, 240, 300)
 MAX_HUNK_WORDS = 3
 MAX_HUNKS = 5
 MAX_CHANGED = 0.6
@@ -135,14 +136,49 @@ def _found(ck: list[str], fk: list[str]) -> list[tuple] | None:
     return ops
 
 
-def find_hunks(raw: str, clean: str, field: str) -> list[tuple[str, str]] | None:
+def _one_word(raw: str, ck: list[str], field: str, baseline: str | None) -> list[tuple[str, str]] | None:
+    """A one-word take: anchored on the field as first seen with the word in it.
+
+    Unchanged ([]) while the word stands once in the field; a fix when the
+    only change since that read replaces the word with a name that sounds
+    like it; None when the word is not there and nothing anchors it."""
+    import voxtype_learn as learn
+
+    fk, fc = tokens(field)
+    if baseline is None:
+        return [] if fk.count(ck[0]) == 1 else None
+    bk, _bc = tokens(baseline)
+    if fk == bk:
+        return []
+    if bk.count(ck[0]) != 1:
+        return None
+    at = bk.index(ck[0])
+    ops = [o for o in difflib.SequenceMatcher(a=bk, b=fk, autojunk=False).get_opcodes() if o[0] != "equal"]
+    if len(ops) != 1 or ops[0][0] != "replace" or (ops[0][1], ops[0][2]) != (at, at + 1):
+        return [] if ck[0] in fk else None
+    j1, j2 = ops[0][3], ops[0][4]
+    if j2 - j1 > 2:
+        return []
+    meant = " ".join(fc[j1:j2]).strip(_STRIP)
+    start = j1 == 0 or fc[j1 - 1][-1:] in ".!?"
+    heard = " ".join(learn.heard_for(tokens(raw)[0], ck, 0, 1))
+    if (not name_like(meant, start, common=learn._common_words(), vocab=learn._vocab_map(include_scoped=True))
+            or learn.norm(heard) == learn.norm(meant) or not learn.sounds_alike(heard, meant)):
+        return []
+    return [(heard, meant)]
+
+
+def find_hunks(raw: str, clean: str, field: str, baseline: str | None = None) -> list[tuple[str, str]] | None:
     """(heard, meant) pairs the user changed, [] when the text is there unchanged,
-    None when the dictated text is not in the field (sent, deleted, scrolled away)."""
+    None when the dictated text is not in the field (sent, deleted, scrolled away).
+    `baseline`: the field as first seen with a one-word take in it."""
     import voxtype_learn as learn
 
     ck, _cc = tokens(clean)
     fk, fc = tokens(field)
     rk, _rc = tokens(raw)
+    if len(ck) == 1 and fk:
+        return _one_word(raw, ck, field, baseline)
     if len(ck) < 2 or not fk:
         return None
     ops = _found(ck, fk)
@@ -488,6 +524,7 @@ def watch_field(
     last_reverts: list[tuple[str, str]] = []
     reverts: list[tuple[str, str]] = []
     seen_once = False
+    baseline: str | None = None   # the field as first seen with the take in it
     t0 = time.monotonic()
 
     for tick in ticks:
@@ -510,7 +547,9 @@ def watch_field(
         text = str(field.get("text") or "")
         if gate.private_reason(cls, title, text):
             return {"skipped": "private_prompt"}
-        hunks = find_hunks(raw, clean, text)
+        hunks = find_hunks(raw, clean, text, baseline)
+        if hunks == [] and baseline is None:
+            baseline = text
         if hunks is None:
             if seen_once:
                 # sent or cleared: what was there last is final

@@ -210,6 +210,9 @@ def scope_matches(scope: str, mode: str = "", cls: str = "") -> bool:
     return bool(target and target in c.lower())
 
 
+_OWNER_RULES: set[str] = set()
+
+
 def load_pairs(rewrite: bool = False, mode: str | None = None, cls: str | None = None) -> list[tuple[str, str]]:
     """(heard, meant) from corrections.tsv. `rewrite`: only pairs that may be
     rewritten blindly; a "hint" pair (an English heard word or demoted rule)
@@ -226,6 +229,10 @@ def load_pairs(rewrite: bool = False, mode: str | None = None, cls: str | None =
         if len(f) >= 2 and f[0].strip():
             if rewrite and len(f) >= 3 and f[2].strip() == "hint":
                 continue
+            # A rule the owner typed in is theirs to keep blind; any other
+            # rule of ordinary English words stays a hint (hard_apply).
+            if rewrite and len(f) >= 3 and f[2].strip() == "user":
+                _OWNER_RULES.add(norm_phrase(f[0]))
             scope = f[4].strip() if len(f) >= 5 else ""
             if scope and not scope_matches(scope, mode=cur_mode, cls=cur_cls):
                 continue
@@ -292,6 +299,15 @@ def _unshield(text: str, kept: list[str]) -> str:
     return re.sub("\ue000(\\d+)\ue001", lambda m: kept[int(m.group(1))], text)
 
 
+def english_phrase(heard: str) -> bool:
+    """Every word of `heard` is a common English word (the system dictionary)."""
+    from voxtype_learn import _common_words
+
+    toks = heard.lower().split()
+    common = _common_words()
+    return bool(toks) and all(t in common or t.strip("'") in common for t in toks)
+
+
 def hard_apply(
     text: str,
     pairs: list[tuple[str, str]] | None = None,
@@ -306,7 +322,8 @@ def hard_apply(
     makes it.
     """
     text, kept = _shield(text, vocab_terms(mode=mode, cls=cls) if vocab is None else vocab)
-    rows = list(load_pairs(rewrite=True, mode=mode, cls=cls) if pairs is None else pairs)
+    learned = pairs is None
+    rows = list(load_pairs(rewrite=True, mode=mode, cls=cls) if learned else pairs)
     rows.sort(key=lambda hm: (-len(hm[0].split()), -len(hm[0])))
     low = text.lower()
     for heard, meant in rows:
@@ -314,6 +331,10 @@ def hard_apply(
             continue
         # Compiling a pattern costs ~0.4 ms; most pairs are not in the text.
         if not all(w.lower() in low for w in heard.split()):
+            continue
+        # Ordinary English ("four four", "go c", "next year's") is a hint for
+        # the model, never a blind rewrite: it is often just what was said.
+        if learned and heard not in _OWNER_RULES and english_phrase(heard):
             continue
         parts = [re.escape(w) for w in heard.split()]
         pat = re.compile(r"(?<![A-Za-z0-9])" + r"\s+".join(parts) + r"(?![A-Za-z0-9])", re.I)
@@ -2500,9 +2521,10 @@ def _selftest() -> int:
           lambda s: '"sat cn or" ->' in s and '"sat cn" ->' not in s)
     check("accepted names are applied",
           hard_apply("hyperlan kitty max and the saddle bar toogle was spunning"),
-          lambda s: "Hyprland" in s and "kittymux" in s and "Waybar" in s
-          and "toggle" in s and "spinning" in s
-          and "hyperlan" not in s.lower() and "toogle" not in s.lower())
+          lambda s: "Hyprland" in s and "toggle" in s and "spinning" in s
+          and "hyperlan" not in s.lower() and "toogle" not in s.lower()
+          # Ordinary English stays for the model, as a hint.
+          and "kitty max" in s and "saddle bar" in s)
     check("your becomes you're",
           constrain("make sure your on the latest branch before you rebase",
                     "Make sure you're on the latest branch before you rebase.", pairs=[("your", "you're")]),

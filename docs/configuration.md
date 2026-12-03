@@ -82,6 +82,7 @@ The per-style steps, the model switch and the replacements follow [Hex](https://
 | Setting | Default | What it does |
 |---|---|---|
 | `PP_AUTO_LEARN` | `1` | A mishearing seen twice is learned automatically (with guards against ordinary English words). Seen once, it waits in Studio's **Learning Inbox**. |
+| `PP_SYNC_REPLACEMENTS` | `0` | Also copy learned corrections into `[text] replacements` in voxtype's `config.toml`. Off: the running daemon reads that table only when it starts, and applies it in every app without context, while the cleanup already applies `corrections.tsv` on every take. A rule whose heard words are all ordinary English ("way bar", "four four") is never copied, and outside a fix you typed yourself (`shuush learn fix`) it is a hint for the model, not a blind rewrite. |
 | `PP_WATCH_EDITS` | `1` | For a few minutes after a take, a name you fix by hand in that field counts as a mishearing. Reads the field through AT-SPI, or through an input method (that also covers Electron apps): Shuush's own (`PP_IME=shuush`, below), or the [companion fork](voxtype-fork.md)'s with `read_field = true` or `preedit = true` under `[output]`. |
 
 ## Typing

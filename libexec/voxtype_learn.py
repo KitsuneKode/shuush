@@ -1258,10 +1258,13 @@ def tally(swaps: list[str], screen_terms: str = "", source: str = "auto", scope:
 def sync_replacements() -> int:
     """Sync non-ambiguous global sure-name corrections into config.toml [text] replacements.
 
-    Skips hint-only, demoted, and per-app-scoped rules (global voxtype replacements
-    apply in every app regardless of profile).
+    Off unless PP_SYNC_REPLACEMENTS=1: the running daemon reads [text]
+    replacements only when it starts, and applies them blindly in every app,
+    while the cleanup applies corrections.tsv on every take with its scope and
+    shielding. Skips hint-only, demoted and per-app-scoped rules, and any rule
+    whose heard words are all ordinary English.
     """
-    if not CONFIG_TOML.exists():
+    if not env_flag("PP_SYNC_REPLACEMENTS", False) or not CONFIG_TOML.exists():
         return 0
     text = CONFIG_TOML.read_text(encoding="utf-8", errors="replace")
     common = _common_words()
@@ -1270,7 +1273,7 @@ def sync_replacements() -> int:
         if h in AMBIGUOUS or not h or not meant or src == "hint" or scope:
             continue
         toks = words(h)
-        if len(toks) == 1 and toks[0] in common:
+        if toks and all(t in common for t in toks):
             continue
         learned[h] = meant
     if not learned:

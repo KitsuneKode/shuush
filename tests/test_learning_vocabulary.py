@@ -61,57 +61,64 @@ def _env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
+def _sync_on(conf: Path) -> None:
+    """config.toml replacements are opt-in (PP_SYNC_REPLACEMENTS=1)."""
+    with (conf / "postprocess.env").open("a", encoding="utf-8") as f:
+        f.write("PP_SYNC_REPLACEMENTS=1\n")
+
+
 # ── 1. Provenance, health, demote -> remove lifecycle, and `shuush learn stats` ──
 
 
 def test_provenance_health_and_demote_remove_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     conf, _state, _rt, learn, gate, _ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
     (conf / "config.toml").write_text('[text]\nreplacements = {}\n', encoding="utf-8")
+    _sync_on(conf)
 
     # Seed rules across all provenance sources
     assert learn.remember("box type", "voxtype", "seed") is None
     assert learn.remember("webar", "Waybar", "user") is None
-    assert learn.remember("hyper land", "Hyprland", "edit-watch") is None
+    assert learn.remember("hyper lahnd", "Hyprland", "edit-watch") is None
     assert learn.remember("grog", "Groq", "hint") is None
     learn.sync_replacements()
 
     entries = {e["heard"]: e for e in learn.load_entries()}
     assert entries["box type"]["source_label"] == "seed"
     assert entries["webar"]["source_label"] == "user fix"
-    assert entries["hyper land"]["source_label"] == "edit-watch"
+    assert entries["hyper lahnd"]["source_label"] == "edit-watch"
     assert entries["grog"]["source_label"] == "accepted hint"
-    assert entries["hyper land"]["first_seen"] and entries["hyper land"]["last_seen"]
+    assert entries["hyper lahnd"]["first_seen"] and entries["hyper lahnd"]["last_seen"]
 
     # Record applications
-    learn.record_applied("hyper land", "Hyprland")
-    learn.record_applied("hyper land", "Hyprland")
-    e = {x["heard"]: x for x in learn.load_entries()}["hyper land"]
+    learn.record_applied("hyper lahnd", "Hyprland")
+    learn.record_applied("hyper lahnd", "Hyprland")
+    e = {x["heard"]: x for x in learn.load_entries()}["hyper lahnd"]
     assert e["applied"] == 2 and e["undone"] == 0 and e["last_applied"]
 
     # Active instant rewrite applies in hard_apply and is synced in config.toml
-    assert "Hyprland" in gate.hard_apply("open hyper land now")
-    assert '"hyper land" = "Hyprland"' in (conf / "config.toml").read_text(encoding="utf-8")
+    assert "Hyprland" in gate.hard_apply("open hyper lahnd now")
+    assert '"hyper lahnd" = "Hyprland"' in (conf / "config.toml").read_text(encoding="utf-8")
 
     # Undo #1: recorded, still active
-    assert learn.record_undo("hyper land", "Hyprland") == "recorded"
-    e1 = {x["heard"]: x for x in learn.load_entries()}["hyper land"]
+    assert learn.record_undo("hyper lahnd", "Hyprland") == "recorded"
+    e1 = {x["heard"]: x for x in learn.load_entries()}["hyper lahnd"]
     assert e1["undone"] == 1 and not e1["demoted"]
 
     # Undo #2 (consecutive / high undo rate): demoted to context hint!
-    assert learn.record_undo("hyper land", "Hyprland") == "demoted"
-    e2 = {x["heard"]: x for x in learn.load_entries()}["hyper land"]
+    assert learn.record_undo("hyper lahnd", "Hyprland") == "demoted"
+    e2 = {x["heard"]: x for x in learn.load_entries()}["hyper lahnd"]
     assert e2["demoted"] is True and e2["source"] == "hint" and e2["origin_source"] == "edit-watch"
     # Demoted rule no longer blindly rewrites in hard_apply or config.toml, but remains a context hint
-    assert "hyper land" in gate.hard_apply("open hyper land now")
-    assert '"hyper land"' not in (conf / "config.toml").read_text(encoding="utf-8")
-    assert '"hyper land" -> Hyprland' in gate.hint_line("open hyper land now")
+    assert "hyper lahnd" in gate.hard_apply("open hyper lahnd now")
+    assert '"hyper lahnd"' not in (conf / "config.toml").read_text(encoding="utf-8")
+    assert '"hyper lahnd" -> Hyprland' in gate.hint_line("open hyper lahnd now")
 
     # Undo #3: removed automatically and added to rejected list
-    assert learn.record_undo("hyper land", "Hyprland") == "removed"
-    assert "hyper land" not in learn.load()
-    assert learn.is_rejected("hyper land", "Hyprland")
+    assert learn.record_undo("hyper lahnd", "Hyprland") == "removed"
+    assert "hyper lahnd" not in learn.load()
+    assert learn.is_rejected("hyper lahnd", "Hyprland")
     removed = [r for r in learn.load_entries(include_removed=True) if r["status"] == "removed"]
-    assert len(removed) == 1 and removed[0]["heard"] == "hyper land"
+    assert len(removed) == 1 and removed[0]["heard"] == "hyper lahnd"
 
     # CLI `shuush learn stats --json` and plain text output
     res_json = subprocess.run([str(SHUUSH), "learn", "stats", "--json"], env=_env(tmp_path), capture_output=True, text=True, check=True)
@@ -131,6 +138,7 @@ def test_provenance_health_and_demote_remove_lifecycle(tmp_path: Path, monkeypat
 def test_manual_demote_and_promote_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     conf, _state, _rt, learn, gate, _ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
     (conf / "config.toml").write_text('[text]\nreplacements = {}\n', encoding="utf-8")
+    _sync_on(conf)
     learn.remember("huai", "kuwai", "edit-watch")
     learn.sync_replacements()
     assert '"huai" = "kuwai"' in (conf / "config.toml").read_text(encoding="utf-8")
@@ -431,6 +439,7 @@ def test_vocab_harvest_consent_and_parakeet_limit(tmp_path: Path, monkeypatch: p
 def test_per_app_vocabulary_and_scoped_corrections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     conf, _state, _rt, learn, gate, _ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
     (conf / "config.toml").write_text('[text]\nreplacements = {}\n', encoding="utf-8")
+    _sync_on(conf)
 
     learn.add_vocab_term("Hyprland", scope="")
     learn.add_vocab_term("kittymux", scope="terminal")
@@ -586,3 +595,26 @@ def test_edit_watch_reads_the_edit_where_the_text_was_delivered(field, tmp_path,
     clean = "Ask Rahul to review the pull request."
     assert ew.find_hunks(raw, clean, field) == [("rahul", "Raoul")]
     assert ew.find_hunks(raw, clean, "Something else entirely here") is None
+
+
+def test_ordinary_english_rules_stay_hints_and_config_toml_is_left_alone(tmp_path, monkeypatch):
+    """A learned rule of ordinary words never rewrites blindly; the daemon's
+    config.toml is written only on request (it reads it only at start)."""
+    conf, _state, _rt, learn, gate, _ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
+    (conf / "config.toml").write_text('[text]\nreplacements = {}\n', encoding="utf-8")
+    learn.remember("way bar", "Waybar", "edit-watch")
+    learn.remember("go c", "Ghostty", "seed")
+    learn.remember("four four", "404", "user")
+    learn.remember("spunning", "spinning", "edit-watch")
+    gate._OWNER_RULES.clear()
+    out = gate.hard_apply("the way bar and go c show four four while spunning")
+    assert out == "the way bar and go c show 404 while spinning"
+    hints = gate.hint_line("the way bar and go c show four four")
+    assert "Waybar" in hints and "Ghostty" in hints
+    assert learn.sync_replacements() == 0
+    assert (conf / "config.toml").read_text(encoding="utf-8") == '[text]\nreplacements = {}\n'
+    _sync_on(conf)
+    learn.sync_replacements()
+    toml_text = (conf / "config.toml").read_text(encoding="utf-8")
+    assert '"spunning" = "spinning"' in toml_text
+    assert '"way bar"' not in toml_text and '"go c"' not in toml_text and '"four four"' not in toml_text
