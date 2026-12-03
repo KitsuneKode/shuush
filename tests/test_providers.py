@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import shutil
 import threading
@@ -85,6 +86,52 @@ def test_short_limits_busy_pools_and_refused_keys(pool):
                     '{"usage":{"total_tokens":2100}}', ms=412, now=now + 10)
     assert "blocked" not in k and k["calls"] == 1 and k["tokens"] == 2100 and k["requests_left"] == 990
     assert pool.load()["latency"]["groq"] == [412]
+
+
+def _touch_secrets(tmp_path):
+    """A new secrets.env generation: only its mtime changes."""
+    path = tmp_path / "config/voxtype/secrets.env"
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_auth_refusal_is_latched_until_secrets_env_changes(pool, tmp_path, status):
+    now = time.time()
+    old = pool.secrets_stamp()
+    assert old == str((tmp_path / "config/voxtype/secrets.env").stat().st_mtime_ns)
+    pool.record("GROQ_API_KEY2", "groq2", status, now=now, auth_stamp=old)
+    later = now + 2 * 86400  # the old 30-minute block would be long gone
+    assert pool.key_blocked(pool.load(), "GROQ_API_KEY2", later) == pool.AUTH_BLOCK_UNTIL
+    assert pool.written_block("groq2", later)
+    assert pool.order(["groq2"], later) == ([], ["groq2"])
+    assert {r["id"]: r["reset"] for r in pool.status(["groq2"], later)}["groq2"] == "when secrets.env changes"
+    # A 429 for a refused key does not shorten the latch.
+    pool.record("GROQ_API_KEY2", "groq2", 429, {}, GROQ_TPM, now=later)
+    assert pool.key_blocked(pool.load(), "GROQ_API_KEY2", later + 3600) == pool.AUTH_BLOCK_UNTIL
+
+    _touch_secrets(tmp_path)
+    assert not pool.key_blocked(pool.load(), "GROQ_API_KEY2", later)
+    assert not pool.written_block("groq2", later)
+    assert pool.order(["groq2"], later) == (["groq2"], [])
+    # A refusal that was in flight with the old credentials changes nothing.
+    pool.record("GROQ_API_KEY2", "groq2", status, now=later, auth_stamp=old)
+    assert not pool.key_blocked(pool.load(), "GROQ_API_KEY2", later)
+
+
+def test_an_answer_clears_a_latched_key(pool):
+    now = time.time()
+    pool.record("GROQ_API_KEY2", "groq2", 401, now=now)
+    k = pool.record("GROQ_API_KEY2", "groq2", 200, now=now + 5, auth_stamp=pool.secrets_stamp())
+    assert "blocked" not in k and "auth_stamp" not in k
+    assert not pool.key_blocked(pool.load(), "GROQ_API_KEY2", now + 5)
+
+
+def test_credit_refusals_are_still_retried_after_half_an_hour(pool):
+    now = time.time()
+    k = pool.record("OPENROUTER_API_KEY", "openrouter", 402, now=now)
+    assert k["blocked"] == "credit" and k["until"] == round(now + pool.CREDIT_BLOCK_S)
+    assert "auth_stamp" not in k
 
 
 def test_a_quota_change_is_said_once_and_its_end_too(pool, tmp_path):
@@ -481,3 +528,25 @@ def test_cloudflare_refusal_skips_transport_and_logs_backup_attempt(tmp_path, ta
     assert re.search(r"provider=groq gate=(accepted|restored)", log)
     assert "field_available=0  draft_available=0  context_included=0  reason_omitted=disabled" in log
     assert "Send the report" not in log
+
+
+def test_the_cleanup_skips_a_refused_key_until_secrets_env_changes(tmp_path, take_env, cloud, monkeypatch):
+    url, paths = cloud
+    conf = tmp_path / "config/voxtype"
+    (conf / "postprocess.env").write_text(
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq"\nPP_GROQ_PROXY={url}\n')
+    with (conf / "secrets.env").open("a") as f:
+        f.write("GROQ_API_KEY=synthetic_fixture\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    providers = _load_module("latched_fixture_pool", LIBEXEC / "shuush_providers.py")
+    providers.record("GROQ_API_KEY", "groq", 401)
+    pool_file = (tmp_path / "state/shuush/providers-pool").read_text()
+    assert f"block groq {providers.AUTH_BLOCK_UNTIL} key {providers.secrets_stamp()}" in pool_file
+    _, result = run_take(tmp_path, take_env)
+    assert paths == [] and result[1] == "passthrough"
+    _touch_secrets(tmp_path)
+    # The pool file still has the old line; the cleanup sees it is for old credentials.
+    assert (tmp_path / "state/shuush/providers-pool").read_text() == pool_file
+    _, result = run_take(tmp_path, take_env)
+    assert paths == ["/openai/v1/chat/completions"] and result[1] == "groq"

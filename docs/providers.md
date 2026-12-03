@@ -25,6 +25,10 @@ Groq has a 1.25-second deadline for short dictation, rising to 2.5 seconds for
 long takes. `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
 share this deadline. A reachable proxy that times out or runs out of quota
 hands off to the next provider. A refused proxy connection can retry direct.
+A key the provider refuses (401 or 403) is skipped until `secrets.env`
+changes: the pool notes the file's modification time (it never reads the file
+for this) and tries the key again once that time is different. A key out of
+credit (402) is tried again after half an hour.
 
 The local model is added after the cloud ones on its own
 (`PP_LOCAL_FALLBACK=1`), and the cloud providers leave it

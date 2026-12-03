@@ -8,7 +8,7 @@ today and how long the call took. A provider whose keys are all out is
 skipped until its reset, so a take no longer waits on a 429 it could have
 known about.
 
-    shuush_providers.py record-file KEY PROVIDER HEADERS_FILE [MS]
+    shuush_providers.py record-file KEY PROVIDER HEADERS_FILE [MS] [SECRETS_MTIME]
     shuush_providers.py announce NOTE PRIMARY VIA
     shuush_providers.py status [--json]
     shuush_providers.py refresh            asks OpenRouter what is left (no quota spent)
@@ -80,7 +80,8 @@ BY_ID = {p["id"]: p for p in CATALOG}
 
 SHORT_BLOCK_S = 20        # a minute's limit with no retry hint
 BUSY_BLOCK_S = 60         # a shared free pool that is busy upstream
-REFUSED_BLOCK_S = 1800    # a refused key or no credit: looked at again in half an hour
+CREDIT_BLOCK_S = 1800     # credit may be replenished independently of the key
+AUTH_BLOCK_UNTIL = 253402300799  # use the existing numeric pool protocol for an indefinite block
 DAILY_GUESS_S = 300       # a retry further away than this is a day's quota, not a minute's
 LATENCIES = 40            # recent call times kept per provider
 
@@ -95,6 +96,14 @@ def state_dir() -> Path:
 
 def conf_dir() -> Path:
     return _home("XDG_CONFIG_HOME", ".config") / "voxtype"
+
+
+def secrets_stamp() -> str:
+    """An auth block belongs to the credential file generation that failed."""
+    try:
+        return str((conf_dir() / "secrets.env").stat().st_mtime_ns)
+    except OSError:
+        return "missing"
 
 
 def secret_names() -> list[str]:
@@ -286,7 +295,8 @@ def _block(k: dict, reason: str, until: float) -> None:
 
 
 def record(key: str, provider: str, status: int, headers: dict | None = None,
-           body: str = "", ms: float | None = None, now: float | None = None) -> dict:
+           body: str = "", ms: float | None = None, now: float | None = None,
+           auth_stamp: str | None = None) -> dict:
     """Note one answer from `provider` on the key named `key`."""
     now = time.time() if now is None else now
     h = parse_headers(headers or {}, now)
@@ -295,6 +305,16 @@ def record(key: str, provider: str, status: int, headers: dict | None = None,
         st = load()
         keys = st.setdefault("keys", {})
         k = keys.setdefault(key, {})
+        stamp = secrets_stamp()
+        if auth_stamp is not None and auth_stamp != stamp:
+            return dict(k)  # an in-flight answer for credentials since replaced
+        if k.get("auth_stamp", stamp) != stamp:
+            # secrets.env changed since the key was refused: try it again.
+            k.pop("auth_stamp")
+            if k.get("blocked") == "key":
+                k.pop("blocked", None)
+                k.pop("until", None)
+        latched = "auth_stamp" in k
         if k.get("day") != _day(now):
             k.update(day=_day(now), calls=0, tokens=0, fails=0)
             for f in ("day_tokens_limit", "day_tokens_used", "day_requests_limit", "day_requests_used"):
@@ -308,8 +328,9 @@ def record(key: str, provider: str, status: int, headers: dict | None = None,
         if status == 200:
             k["calls"] = k.get("calls", 0) + 1
             k["tokens"] = k.get("tokens", 0) + b.get("tokens", 0)
-            k.pop("blocked", None)
-            k.pop("until", None)
+            # An answer proves the key works, even while it was latched.
+            for f in ("blocked", "until", "auth_stamp"):
+                k.pop(f, None)
             if h.get("requests_left") == 0 and h.get("requests_reset_at"):
                 _block(k, "quota", h["requests_reset_at"])
             if h.get("tokens_left") == 0 and h.get("tokens_reset_at"):
@@ -328,12 +349,15 @@ def record(key: str, provider: str, status: int, headers: dict | None = None,
                 _block(k, "limited", retry or now + SHORT_BLOCK_S)
         elif status in (401, 403):
             k["fails"] = k.get("fails", 0) + 1
-            _block(k, "key", now + REFUSED_BLOCK_S)
+            _block(k, "key", AUTH_BLOCK_UNTIL)
+            k["auth_stamp"] = stamp
         elif status == 402 or b.get("credit"):
             k["fails"] = k.get("fails", 0) + 1
-            _block(k, "credit", now + REFUSED_BLOCK_S)
+            _block(k, "credit", now + CREDIT_BLOCK_S)
         else:
             k["fails"] = k.get("fails", 0) + 1
+        if latched and status not in (200, 401, 403):
+            _block(k, "key", AUTH_BLOCK_UNTIL)  # a refused key stays refused
         save(st, now)
         return dict(k)
 
@@ -341,6 +365,8 @@ def record(key: str, provider: str, status: int, headers: dict | None = None,
 def key_blocked(st: dict, key: str, now: float) -> float:
     """When the key is usable again (0 when it is now)."""
     k = st.get("keys", {}).get(key) or {}
+    if k.get("blocked") == "key" and "auth_stamp" in k:
+        return float(AUTH_BLOCK_UNTIL) if k["auth_stamp"] == secrets_stamp() else 0.0
     until = float(k.get("until") or 0)
     return until if k.get("blocked") and until > now else 0.0
 
@@ -359,12 +385,18 @@ def provider_block(st: dict, provider: str, now: float, names: list[str] | None 
 
 def pool_lines(st: dict, now: float) -> str:
     names = secret_names()
-    out = [f"key {name} {int(key_blocked(st, name, now))} {st['keys'][name].get('blocked', '')}"
-           for name in sorted(st.get("keys", {})) if key_blocked(st, name, now)]
+    out = []
+    for name, key in sorted(st.get("keys", {}).items()):
+        until = key_blocked(st, name, now)
+        if until:
+            stamp = f" {key['auth_stamp']}" if key.get("blocked") == "key" and "auth_stamp" in key else ""
+            out.append(f"key {name} {int(until)} {key.get('blocked', '')}{stamp}")
     for p in CATALOG:
         until, why = provider_block(st, p["id"], now, names)
         if until:
-            out.append(f"block {p['id']} {int(until)} {why}")
+            auth_stamp = next((st["keys"][key]["auth_stamp"] for key in keys_of(p["id"], names)
+                               if key_blocked(st, key, now) == AUTH_BLOCK_UNTIL), "")
+            out.append(f"block {p['id']} {int(until)} {why}" + (f" {auth_stamp}" if auth_stamp else ""))
     m = measured()
     ranked = sorted((pid for pid in m if pid in BY_ID and m[pid].get("n")),
                     key=lambda pid: (-float(m[pid].get("quality") or 0), float(m[pid].get("p50_ms") or 1e9)))
@@ -395,14 +427,15 @@ def written_block(provider: str, now: float) -> float:
     for ln in lines:
         f = ln.split()
         if len(f) >= 3 and f[0] == "block" and f[1] == provider and f[2].isdigit() and int(f[2]) > now:
-            return float(f[2])
+            if len(f) < 5 or f[4] == secrets_stamp():
+                return float(f[2])
     return 0.0
 
 
 # ── Saying so ────────────────────────────────────────────────────────────
 
 def when(until: float, now: float) -> str:
-    if not until:
+    if not until or until == AUTH_BLOCK_UNTIL:
         return ""
     t = time.localtime(until)
     hm = time.strftime("%H:%M", t)
@@ -516,7 +549,9 @@ def status(pp_order: list[str] | None = None, now: float | None = None) -> list[
         rows.append({
             "id": p["id"], "label": p["label"], "model": p["model"], "in_use": p["id"] in order_,
             "position": order_.index(p["id"]) + 1 if p["id"] in order_ else 0,
-            "state": state, "until": round(until), "reset": when(until, now).removeprefix("until "),
+            "state": state, "until": 0 if until == AUTH_BLOCK_UNTIL else round(until),
+            "reset": ("when secrets.env changes" if until == AUTH_BLOCK_UNTIL
+                      else when(until, now).removeprefix("until ")),
             "left": left, "keys": len(keys), "calls_today": sum(k.get("calls", 0) for k in today),
             "p50_ms": _pct(lat, 0.5), "p95_ms": _pct(lat, 0.95), "live_calls": len(lat),
             "quality": meas.get("quality"), "bench_p50_ms": meas.get("p50_ms"), "measured": meas.get("measured", ""),
@@ -547,6 +582,8 @@ def _secret(name: str) -> str:
 def refresh(now: float | None = None) -> None:
     """OpenRouter says how many free requests are left today (GET /key spends none)."""
     now = time.time() if now is None else now
+    if key_blocked(load(), "OPENROUTER_API_KEY", now) == AUTH_BLOCK_UNTIL:
+        return
     key = _secret("OPENROUTER_API_KEY")
     if not key:
         return
@@ -587,7 +624,7 @@ def main(argv: list[str]) -> int:
             path.unlink(missing_ok=True)
         status_, headers, body = parse_header_file(text)
         ms = float(args[3]) if len(args) > 3 and re.fullmatch(r"\d+(\.\d+)?", args[3]) else None
-        record(args[0], args[1], status_, headers, body, ms)
+        record(args[0], args[1], status_, headers, body, ms, auth_stamp=args[4] if len(args) > 4 else None)
         return 0
     if cmd == "announce" and len(args) == 3:
         announce(args[0], args[1], args[2])

@@ -322,6 +322,18 @@ smart_join() {
 # as heard. Read after the calls: the first take that finds a quota gone
 # already says so.
 POOL_NOTE=""
+POOL_STAMP=""
+# A refused key (401/403) is out until secrets.env changes: its pool line
+# carries the file's mtime then (only stat'ed, never read), and a line for
+# credentials since replaced no longer counts.
+pool_stamp() {
+  [ -n "$POOL_STAMP" ] || POOL_STAMP=$(date -r "$CONF/secrets.env" +%s%N 2>/dev/null || printf missing)
+}
+pool_live() {  # [stamp]
+  [ -n "${1:-}" ] || return 0
+  pool_stamp
+  [ "$1" = "$POOL_STAMP" ]
+}
 pool_after() {
   POOL_NOTE=""
   case "$VIA" in private|snippet|short|skip|"") return 0 ;; esac
@@ -336,11 +348,12 @@ pool_after() {
     *) POOL_NOTE=backup ;;
   esac
   [ "$PRIMARY" != local ] || return 0
-  local kind name until _why now out=""
+  local kind name until _why stamp now out=""
   now=$(date +%s)
   if [ -r "$POOL_FILE" ]; then
-    while read -r kind name until _why; do
-      [ "$kind" = block ] && [ "$name" = "$PRIMARY" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null && out=1
+    while read -r kind name until _why stamp; do
+      [ "$kind" = block ] && [ "$name" = "$PRIMARY" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null \
+        && pool_live "$stamp" && out=1
     done < "$POOL_FILE"
   fi
   if [ -n "$out" ]; then
@@ -1184,9 +1197,10 @@ POOL_SKIPPED=""
 POOL_KEY="" POOL_PROV="" POOL_HDR=""
 pool_order() {
   [ -r "$POOL_FILE" ] || return 0
-  local now=$(( T0 / 1000 )) kind name until _why keep="" p r ranked="" sorted=""
+  local now=$(( T0 / 1000 )) kind name until _why stamp keep="" p r ranked="" sorted=""
   local -A out=()
-  while read -r kind name until _why; do
+  while read -r kind name until _why stamp; do
+    pool_live "$stamp" || continue
     case "$kind" in
       block) [ "${until:-0}" -gt "$now" ] 2>/dev/null && out[$name]=1 ;;
       rank) ranked+=" $name" ;;
@@ -1205,11 +1219,12 @@ pool_order() {
 }
 # Read again at each use: the proxy may have just found the key out.
 pool_key_out() {
-  local kind name until _why now
+  local kind name until _why stamp now
   [ -r "$POOL_FILE" ] || return 1
   now=$(date +%s)
-  while read -r kind name until _why; do
-    [ "$kind" = key ] && [ "$name" = "$1" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null && return 0
+  while read -r kind name until _why stamp; do
+    [ "$kind" = key ] && [ "$name" = "$1" ] && [ "${until:-0}" -gt "$now" ] 2>/dev/null \
+      && pool_live "$stamp" && return 0
   done < "$POOL_FILE"
   return 1
 }
@@ -1217,14 +1232,15 @@ pool_key_out() {
 # to the pool in the background: the take never waits for it.
 pool_hdr() {
   POOL_HDR=""
-  [ -n "$POOL_KEY" ] && [ "$POOL_KEY" != proxy ] && POOL_HDR=$(mktemp "$RT/pool-hdr.XXXXXX" 2>/dev/null)
+  [ -n "$POOL_KEY" ] && [ "$POOL_KEY" != proxy ] && POOL_HDR=$(mktemp "$RT/pool-hdr.XXXXXX" 2>/dev/null) \
+    && pool_stamp  # the credentials this call is made with
   return 0
 }
 pool_note() {  # [ms] [error body]
   [ -n "$POOL_HDR" ] || return 0
   if [ -s "$POOL_HDR" ]; then
     [ -z "${2:-}" ] || printf '%s' "${2:0:2048}" >> "$POOL_HDR"
-    python3 -I "$SCRIPT_DIR/shuush_providers.py" record-file "$POOL_KEY" "$POOL_PROV" "$POOL_HDR" "${1:-}" \
+    python3 -I "$SCRIPT_DIR/shuush_providers.py" record-file "$POOL_KEY" "$POOL_PROV" "$POOL_HDR" "${1:-}" "$POOL_STAMP" \
       </dev/null >/dev/null 2>&1 &
   else
     rm -f "$POOL_HDR"
@@ -1511,14 +1527,14 @@ try_groq2()      { guard_private; pool_key_out GROQ_API_KEY2 && return; POOL_KEY
                    local model="${PP_GROQ_MODEL:-qwen/qwen3.8-27b}"
                    try_compat https://api.groq.com/openai/v1/chat/completions "$(secret GROQ_API_KEY2)" \
                      "$(body_for "$model" "$(groq_reasoning "$model")")" 3; }
-try_cerebras()   { guard_private; POOL_KEY=CEREBRAS_API_KEY POOL_PROV=cerebras
+try_cerebras()   { guard_private; pool_key_out CEREBRAS_API_KEY && return; POOL_KEY=CEREBRAS_API_KEY POOL_PROV=cerebras
                    try_compat https://api.cerebras.ai/v1/chat/completions "$(secret CEREBRAS_API_KEY)" \
                      "$(body_for "$PP_CEREBRAS_MODEL" '{"reasoning_effort":"none"}')"; }
-try_opencode()   { guard_private; POOL_KEY=OPENCODE_API_KEY POOL_PROV=opencode
+try_opencode()   { guard_private; pool_key_out OPENCODE_API_KEY && return; POOL_KEY=OPENCODE_API_KEY POOL_PROV=opencode
                    try_compat "$PP_OPENCODE_URL" "$(secret OPENCODE_API_KEY)" \
                      "$(body_for "$PP_OPENCODE_MODEL")" 4; }
 # Mistral's API is OpenAI-compatible; a small model answers in well under a second.
-try_mistral()    { guard_private; POOL_KEY=MISTRAL_API_KEY POOL_PROV=mistral
+try_mistral()    { guard_private; pool_key_out MISTRAL_API_KEY && return; POOL_KEY=MISTRAL_API_KEY POOL_PROV=mistral
                    try_compat https://api.mistral.ai/v1/chat/completions "$(secret MISTRAL_API_KEY)" \
                      "$(body_for "$PP_MISTRAL_MODEL")" 3.5; }
 try_cloudflare() {

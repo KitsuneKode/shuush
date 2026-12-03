@@ -95,7 +95,7 @@ def openrouter_keys() -> list[str]:
 TOKENS = re.compile(rb'"total_tokens"\s*:\s*(\d+)')
 
 
-def note(name: str, provider: str, status: int, headers, body: bytes, started: float) -> None:
+def note(name: str, provider: str, status: int, headers, body: bytes, started: float, auth_stamp: str | None = None) -> None:
     """Tell the pool what this key's answer said. A successful answer's
     words are never passed on: only its token count."""
     if pool is None or not name:
@@ -107,7 +107,7 @@ def note(name: str, provider: str, status: int, headers, body: bytes, started: f
         text = (body or b"")[:2048].decode("utf-8", "replace")
     try:
         pool.record(name, provider, status, dict(headers.items()) if headers else {}, text,
-                    (time.monotonic() - started) * 1000)
+                    (time.monotonic() - started) * 1000, auth_stamp=auth_stamp)
     except Exception:  # noqa: BLE001 - the pool is advice; forwarding goes on
         pass
 
@@ -209,6 +209,7 @@ class Upstream:
     def request(self, method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         if not self.named():
             return 503, b'{"error":"no_api_key"}'
+        auth_stamp = pool.secrets_stamp() if pool is not None else None
         keys, back = self._rotation()
         if not keys:
             return 429, all_out(back)
@@ -216,8 +217,8 @@ class Upstream:
         for name, key in keys:
             started = time.monotonic()
             status, data, headers = self._send(method, path, body, key)
-            note(name, self.provider, status, headers, data, started)
-            if status != 429:
+            note(name, self.provider, status, headers, data, started, auth_stamp)
+            if status not in (401, 403, 429):
                 return status, data
             self._advance(name)
         return status, data
@@ -242,6 +243,7 @@ class Upstream:
             start(503, "application/json")
             write(b'{"error":"no_api_key"}')
             return
+        auth_stamp = pool.secrets_stamp() if pool is not None else None
         keys, back = self._rotation()
         if not keys:
             start(429, "application/json")
@@ -252,12 +254,12 @@ class Upstream:
             conn, resp = self._open("POST", path, body, key)
             if resp.status != 200:
                 data = resp.read()
-                note(name, self.provider, resp.status, resp.headers, data, started)
+                note(name, self.provider, resp.status, resp.headers, data, started, auth_stamp)
                 if resp.will_close:
                     conn.close()
                 else:
                     self._give(conn)
-                if resp.status == 429 and n + 1 < len(keys):
+                if resp.status in (401, 403, 429) and n + 1 < len(keys):
                     self._advance(name)
                     continue
                 start(resp.status, resp.getheader("Content-Type", "application/json"))
@@ -277,7 +279,7 @@ class Upstream:
                 # mid-body: the connection is half-read, never reuse it.
                 conn.close()
                 raise
-            note(name, self.provider, 200, resp.headers, tail, started)
+            note(name, self.provider, 200, resp.headers, tail, started, auth_stamp)
             if resp.will_close:
                 conn.close()
             else:
