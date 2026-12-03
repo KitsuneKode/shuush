@@ -6,7 +6,10 @@ the compositor is asked a read-only question (`hyprctl version`) for a real
 round trip, then answers with a synthetic window. voxtype, the field probe,
 kitty and the clipboard are fakes: nothing records, nothing reads the desktop.
 
-    python3 tests/bench_keydown.py [--libexec DIR] [-n 30]
+    python3 tests/bench_keydown.py [--libexec DIR] [-n 30] [--daemon]
+
+--daemon runs the toggle's Python steps through shuushd (PP_DAEMON=1, a
+daemon started from the box's copy of libexec, and shuush-call built here).
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import os
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -86,14 +90,33 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--libexec", type=Path, default=ROOT / "libexec")
     ap.add_argument("-n", type=int, default=30)
+    ap.add_argument("--daemon", action="store_true", help="PP_DAEMON=1 with a daemon of its own")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="shuush-keydown-") as d:
         tmp = Path(d)
         env, scripts = box(tmp, a.libexec)
-        press(env, scripts, tmp)  # caches warm (capabilities, Python bytecode)
-        ms = sorted(press(env, scripts, tmp) for _ in range(a.n))
+        daemon = None
+        if a.daemon:
+            # ${SCRIPT_DIR%/*}/bin/shuush-call is the box's bin: where the toggle looks for it.
+            rustc = shutil.which("rustc") or str(Path.home() / ".cargo/bin/rustc")
+            subprocess.run([rustc, "--edition", "2021", "-C", "opt-level=2", "-o", str(tmp / "bin/shuush-call"),
+                            str(ROOT / "ime/src/bin/shuush-call.rs")], check=True, timeout=120)
+            env.update(SHUUSHD_SOCK=str(tmp / "d.sock"))
+            daemon = subprocess.Popen([sys.executable, "-I", str(scripts / "shuushd.py"), "serve"], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10
+            while not (tmp / "d.sock").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            env["PP_DAEMON"] = "1"
+        try:
+            press(env, scripts, tmp)  # caches warm (capabilities, Python bytecode)
+            ms = sorted(press(env, scripts, tmp) for _ in range(a.n))
+        finally:
+            if daemon:
+                daemon.terminate()
+                daemon.wait(10)
     p90 = ms[min(len(ms) - 1, int(len(ms) * 0.9))]
-    print(json.dumps({"libexec": str(a.libexec), "n": len(ms), "p50_ms": round(statistics.median(ms), 1),
+    print(json.dumps({"libexec": str(a.libexec), "daemon": a.daemon, "n": len(ms), "p50_ms": round(statistics.median(ms), 1),
                       "p90_ms": round(p90, 1), "max_ms": round(ms[-1], 1)}))
 
 

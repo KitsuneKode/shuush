@@ -42,6 +42,18 @@ verb="${1:-toggle}"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
 rt="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
 mkdir -p "$rt"
+# shuushd (docs/shuushd.md): with PP_DAEMON=1 the Python steps below run in
+# the warm daemon through shuush-call, which runs the same `python3 -I`
+# command itself whenever the daemon does not answer. Read without a fork.
+if [ -z "${PP_DAEMON:-}" ] && [ -r "$CONF/postprocess.env" ]; then
+    while IFS= read -r _pp_line || [ -n "$_pp_line" ]; do
+        case "$_pp_line" in PP_DAEMON=[01]*|PP_DAEMON=[\"\'][01]*) _pp_line=${_pp_line#PP_DAEMON=}; PP_DAEMON=${_pp_line#[\"\']} PP_DAEMON=${PP_DAEMON:0:1} ;; esac
+    done < "$CONF/postprocess.env"
+fi
+PY=(python3 -I)
+if [ "${PP_DAEMON:-0}" = 1 ] && [ -x "${SHUUSH_CALL:=${SCRIPT_DIR%/*}/bin/shuush-call}" ]; then
+    PY=("$SHUUSH_CALL")
+fi
 # One key event at a time: a press holds this until its `record start` is
 # submitted, so its release (a quick tap, a short hold) always acts on it.
 # Everything started in the background closes fd 9 (9>&-).
@@ -70,7 +82,7 @@ cap() {
             | if any(. == null) then error("unknown") else all end' "$cache" --args "$@" >/dev/null 2>&1
         case $? in 0) return 0 ;; 1) return 1 ;; esac
     fi
-    python3 -I "$SCRIPT_DIR/shuush_caps.py" has "$@" 2>/dev/null
+    "${PY[@]}" "$SCRIPT_DIR/shuush_caps.py" has "$@" </dev/null 2>/dev/null
 }
 
 delivery_mode() {
@@ -88,7 +100,7 @@ mark_timing() {  # event [event ...]
     dir="$rt/takes/$cur"
     [ -d "$dir" ] || return 0
     # In the background, stamped now: the stop is not held up ~50 ms for it.
-    python3 -I "$SCRIPT_DIR/shuush_timing.py" mark "$dir" "$@" --take-id "$cur" --wall-ms "$(( wall / 1000 ))" \
+    "${PY[@]}" "$SCRIPT_DIR/shuush_timing.py" mark "$dir" "$@" --take-id "$cur" --wall-ms "$(( wall / 1000 ))" \
         9>&- </dev/null >/dev/null 2>&1 &
 }
 
@@ -99,7 +111,8 @@ settle_take() {
     local cur
     cur=$(cat "$rt/current_capture" 2>/dev/null || true)
     [[ "$cur" =~ ^[0-9]+$ ]] || return 0
-    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" settle "$cur" ) 9>&- </dev/null >/dev/null 2>&1 &
+    # It waits up to 180 s for the take's receipt: the client waits as long.
+    ( SHUUSHD_TIMEOUT_MS=200000 exec "${PY[@]}" "$SCRIPT_DIR/shuush_reliability.py" settle "$cur" ) 9>&- </dev/null >/dev/null 2>&1 &
 }
 
 # Shuush's own input method (PP_IME=shuush in postprocess.env or the
@@ -111,7 +124,7 @@ ime_bin() {
     local on="${PP_IME:-}"
     [ -n "$on" ] || on=$(sed -n 's/^PP_IME=\([a-z]*\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
     [ "$on" = shuush ] || return 1
-    python3 -I "$SCRIPT_DIR/shuush_caps.py" ime 2>/dev/null
+    "${PY[@]}" "$SCRIPT_DIR/shuush_caps.py" ime </dev/null 2>/dev/null
 }
 
 # Started from here so that it lives only for the take: its parent is a
@@ -288,12 +301,12 @@ start() {  # [profile]
     rm -f "$rt/handsfree"
     # What the last take ended in goes into the reliability ledger before this one
     # overwrites outcome.json (background, no text, no wait).
-    python3 -I "$SCRIPT_DIR/shuush_reliability.py" record 9>&- </dev/null >/dev/null 2>&1 &
+    "${PY[@]}" "$SCRIPT_DIR/shuush_reliability.py" record 9>&- </dev/null >/dev/null 2>&1 &
     printf '%s' "$win" > "$dir/target_window" || exit 1
     # Nothing is read from the screen, the selection or the clipboard, and no
     # live words are shown, until the probe below knows the field.
     set_privacy "$dir" pending || exit 1
-    if [ -e "$rt/sensitive_field" ] && python3 -I "$SCRIPT_DIR/shuush_caps.py" sensitive; then
+    if [ -e "$rt/sensitive_field" ] && "${PY[@]}" "$SCRIPT_DIR/shuush_caps.py" sensitive </dev/null; then
         : > "$dir/pp_private"
         set_privacy "$dir" private
     fi
@@ -312,7 +325,7 @@ start() {  # [profile]
     ln -s "$dir/target_profile" "$dir/profile.link" && mv -Tf "$dir/profile.link" "$rt/target_profile" || exit 1
     printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/current_capture" || exit 1
     # The durable journal's first line for this take (no text, no wait).
-    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
+    ( exec "${PY[@]}" "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
     if cap take_identity; then
         # The cleanup reads this answer back instead of asking again.
         : > "$dir/take_identity"
@@ -360,7 +373,7 @@ start() {  # [profile]
             && printf '[]\n' > "$rt/.terms.$take" && mv -f "$rt/.terms.$take" "$rt/terminal-vocabulary.json"; } 8>"$rt/terms.lock"
         vocab_args=(--profile "$record_profile" --config "$CONF/config.toml")
         [ "$terminal" = 0 ] || vocab_args+=(--terminal)
-        python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" "${vocab_args[@]}" </dev/null >/dev/null 2>&1 &
+        "${PY[@]}" "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" "${vocab_args[@]}" </dev/null >/dev/null 2>&1 &
         [ ! -e "$dir/pp_private" ] || exit 0
         sc_on=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
         # The pane and its PTY, as focused at the press: every later reader
@@ -470,7 +483,7 @@ start() {  # [profile]
         if [ "$is_kitty" = 1 ]; then shell_args+=(--pane "$k_child" "$k_pty"); fi
         if [ "$terminal" = 1 ] && [ "${sc_on:-1}" = 1 ] && [ -n "$ctx" ] \
             && jq -e '(.private == false) and (.password == false)' <<< "$ctx" >/dev/null 2>&1 \
-            && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "${shell_args[@]}" 2>/dev/null) && [ -n "$shtxt" ]; then
+            && shtxt=$(timeout 0.3 "${PY[@]}" "$SCRIPT_DIR/shuush_shell_ctx.py" "${shell_args[@]}" </dev/null 2>/dev/null) && [ -n "$shtxt" ]; then
             ctx=$(jq -c --arg s "$shtxt" '.screen = (if (.screen // "") == "" then $s else .screen + "\n" + $s end)' <<< "$ctx")
         fi
         printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
