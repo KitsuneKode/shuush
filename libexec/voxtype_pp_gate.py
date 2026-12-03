@@ -1683,6 +1683,136 @@ def repair_resaid_word(text: str, screen_terms: str, mode: str, cls: str) -> str
     return fmt.outside_literals(lambda part: _RESAID.sub(resolve, part), text)
 
 
+# ── Exact spellings from the take's own context (2026-12-03) ─────────────
+# A name or identifier the take can see (the field, the screen, a copy, the
+# shell's folder) is written the way it is written there when the speaker
+# says it: "tail wind" -> Tailwind, "user i d" -> userId, "e c two" -> EC2,
+# "sqlite" -> SQLite. Only visible spellings are used, a heard word that is an
+# ordinary English word is never changed on its own, and a spoken span that
+# could be two visible spellings is left alone.
+
+_SPAN_WORD = re.compile(r"[A-Za-z0-9]+")
+_JOIN_GAP = re.compile(r"[ \t]+|[._]|[ \t]*-[ \t]*")
+_CONNECTORS = {"dot": ".", "underscore": "_", "dash": "-", "hyphen": "-"}
+_DIGIT_KEYS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+               "seven": "7", "eight": "8", "nine": "9"}
+_SENTENCE_START = re.compile(r"(?:^|[.!?]|\n)[\s\"'(\[]*$")
+_MAX_IDENTIFIERS = 120
+
+
+def _common_word(word: str) -> bool:
+    import shuush_format as fmt
+    return word.lower() in fmt._common() or word.lower() in STOP
+
+
+def _spelling_key(term: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", term.lower())
+
+
+def _skeleton(word: str) -> str:
+    """Consonants after the first letter: Ely ~ ellie, Terraform ~ terrafarm."""
+    w = word.lower().replace("ph", "f").replace("ck", "k").replace("qu", "kw")
+    w = w.replace("c", "k").replace("q", "k").replace("z", "s")
+    return re.sub(r"(.)\1+", r"\1", w[:1] + re.sub(r"[aeiouyhw]", "", w[1:]))
+
+
+def visible_identifiers(*sources: str) -> list[str]:
+    """Spellings worth keeping exactly, from already redacted take context:
+    identifiers, file names, and capitalised names that are not ordinary
+    words (or are capitalised in the middle of a sentence)."""
+    found: dict[str, None] = {}
+    for text in sources:
+        if not text:
+            continue
+        clean = _EMAIL_RE.sub(" ", _URL_RE.sub(" ", text))
+        for match in _TERM_WORD.finditer(clean):
+            for term in match[0].split("/"):
+                term = term.strip(".'’-")
+                if not 2 <= len(term) <= 48 or _random_looking(term) or term.lower() == "redacted":
+                    continue
+                if _is_identifier(term) or re.fullmatch(r"[\w-]+\.[a-zA-Z][a-zA-Z0-9]{0,7}", term):
+                    found.setdefault(term)
+                elif re.fullmatch(r"[A-Z][a-z]{2,}", term) and term.lower() not in STOP:
+                    mid = not _SENTENCE_START.search(clean[max(0, match.start() - 8):match.start()])
+                    if mid or not _common_word(term):
+                        found.setdefault(term)
+            if len(found) >= _MAX_IDENTIFIERS:
+                return list(found)
+    return list(found)
+
+
+def identifier_edits(text: str, identifiers: list[str]) -> list[tuple[int, int, str]]:
+    """(start, end, spelling) for each spoken span that is one visible spelling."""
+    by_key: dict[str, set[str]] = {}
+    by_sound: dict[str, set[str]] = {}
+    for term in identifiers:
+        key = _spelling_key(term)
+        if len(key) >= 2:
+            by_key.setdefault(key, set()).add(term)
+        if re.fullmatch(r"[A-Z][A-Za-z]{2,}", term):
+            by_sound.setdefault(_skeleton(term), set()).add(term)
+    toks = [(m.start(), m.end(), m[0]) for m in _SPAN_WORD.finditer(text)]
+
+    def alone(start: int, end: int) -> bool:
+        return not (start and text[start - 1] in "'’@/\\$-") and not (end < len(text) and text[end] in "'’@/\\")
+
+    edits = []
+    i = 0
+    while i < len(toks):
+        took = 0
+        for width in (4, 3, 2, 1):
+            span = toks[i:i + width]
+            if len(span) != width or any(not _JOIN_GAP.fullmatch(text[a[1]:b[0]]) for a, b in zip(span, span[1:])):
+                continue
+            start, end = span[0][0], span[-1][1]
+            if not alone(start, end):
+                continue
+            words = [w.lower() for _, _, w in span]
+            core = [w for w in words if w not in _CONNECTORS]
+            seps = {_CONNECTORS[w] for w in words if w in _CONNECTORS}
+            if not core:
+                continue
+            for key in dict.fromkeys(("".join(core), "".join(_DIGIT_KEYS.get(w, w) for w in core))):
+                terms = by_key.get(key, ())
+                if len(terms) != 1:
+                    continue
+                term = next(iter(terms))
+                if any(sep not in term for sep in seps):
+                    continue
+                if text[start:end] != term:
+                    if width == 1 and _common_word(words[0]):
+                        continue
+                    edits.append((start, end, term))
+                took = width
+                break
+            if took:
+                break
+        if not took:
+            start, end, word = toks[i]
+            sounds = by_sound.get(_skeleton(word), set()) if word.isalpha() and len(word) >= 3 else set()
+            if len(sounds) == 1 and alone(start, end) and not _common_word(word):
+                term = next(iter(sounds))
+                if (term[0].lower() == word[0].lower() and abs(len(term) - len(word)) <= 2
+                        and len(_skeleton(term)) >= 2 and term != word):
+                    edits.append((start, end, term))
+            took = 1
+        i += took
+    return edits
+
+
+def recase_identifiers(text: str, identifiers: list[str]) -> str:
+    """Write each visible spelling the take says the way it is written."""
+    if not identifiers:
+        return text
+    import shuush_format as fmt
+
+    def apply(part: str) -> str:
+        for start, end, spelling in reversed(identifier_edits(part, identifiers)):
+            part = part[:start] + spelling + part[end:]
+        return part
+    return fmt.outside_literals(apply, text)
+
+
 def field_hint(heard: str, field: str) -> str:
     """Suggest an exact identifier spelling when its sound match is unambiguous."""
     if not field:
@@ -1692,6 +1822,7 @@ def field_hint(heard: str, field: str) -> str:
     if not identifiers:
         return ""
     words = [t.key for t in tokens(heard)]
+    exact = {term.lower() for term in identifiers}
     matches = set()
     for term in identifiers:
         key = term.lower()
@@ -1701,7 +1832,8 @@ def field_hint(heard: str, field: str) -> str:
                 if len(part) != size or not all(w.isalpha() for w in part):
                     continue
                 joined = "".join(part)
-                if joined == key and size == 1:
+                if joined in exact and (size == 1 or joined != key):
+                    # Said as a visible spelling: recase_identifiers wrote it.
                     continue
                 if joined[0] == key[0] and abs(len(joined) - len(key)) <= 1 and _ratio(joined, key) >= 0.9:
                     matches.add((" ".join(part), term))
@@ -1819,6 +1951,15 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     if mode != "command":
         hard = repair_resaid_word(hard, screen_terms, mode, cls)
     hard = fmt.outside_literals(lambda part: hard_apply(part, mode=mode, cls=cls), hard)
+    identifiers: list[str] = []
+    if mode != "command" and app_ctx and screen_ctx and not req.get("replay"):
+        terminal_terms = read_term_file(req.get("terminal_path")) if mode == "terminal" else []
+        identifiers = visible_identifiers(field_str, draft_str, sel_str, clip_terms, screen_str,
+                                          " ".join(terminal_terms),
+                                          " ".join(read_term_file(req.get("context_vocab_path"),
+                                                                  reject_passwords=False)))
+        if not fmt.is_command(hard):
+            hard = recase_identifiers(hard, identifiers)
     hints = "; ".join(filter(None, (hint_line(hard, mode=mode, cls=cls), field_hint(hard, field_str))))
     short = mode != "command" and is_trivial(hard, hints, title_pair)
     clean = mode != "command" and skip_clean(hard, hints, title_pair, mode)
@@ -1869,7 +2010,7 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         # A style with the model off is typed from these steps alone.
         "model": style_spec.get("model", True),
         # Name casing is applied locally after model validation.
-        "names": ",".join(dict.fromkeys(names)),
+        "names": ",".join(dict.fromkeys(n for n in [*names, *identifiers] if "," not in n)),
         "field": field_str,
         # PP_SMART_JOIN=0: the text is typed as it is, wherever the cursor is.
         "join": join_before is not None and fmt._env_flag("PP_SMART_JOIN"),
@@ -1891,6 +2032,8 @@ def last_touch(text: str, heard: str, fallback: bool = False) -> str:
         text = fmt.post_llm(text, heard, style, fallback=fallback, names=names)
     elif names and not fmt.is_command(heard):
         text = fmt.recase_names(text, names)
+    if names and not fmt.is_command(heard):
+        text = recase_identifiers(text, names)
     if join_on:
         text = fmt.join(text, os.environ.get("PP_JOIN_BEFORE", ""), os.environ.get("PP_JOIN_AFTER", ""),
                         vocab_terms(mode=os.environ.get("PP_MODE") or None,

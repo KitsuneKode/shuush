@@ -345,6 +345,7 @@ def test_field_adds_a_spelling_hint_for_an_unambiguous_identifier(tmp_path, monk
     assert gate.constrain(prepared["hard"], "DecaMap to catch the mismatch") == "DecaMap to catch the mismatch"
     ambiguous = _prep(tmp_path, {"before": "DecaMap and DeckAMap are ready.", "after": ""}, **req)
     assert "DecaMap" not in ambiguous["hints"] and "DeckAMap" not in ambiguous["hints"]
+    assert ambiguous["hard"].startswith("DeckAMap to catch")  # the letters said are one visible spelling
 
 
 def test_private_takes_never_read_the_field(tmp_path):
@@ -731,3 +732,57 @@ def test_prepared_take_terms_ground_vocabulary_memory_and_terminal(monkeypatch, 
     prepared = gate.prepare_payload(dict(req, terminal_path=""))
     monkeypatch.setenv("PP_SCREEN_TERMS", prepared["screen_terms"])
     assert gate.constrain(req["raw"], want, pairs=[]) == "Use cache, WattRelay and tidallforge."
+
+
+# ── Exact spellings from the take's context ──────────────────────────────
+
+_VISIBLE = ("Current discussion: Tailwind, PostCSS, DeltaLatch, maxRetries, userId, getUser, "
+            "fetch_config, config.yaml, EC2, DDL, schema.sql, SQLite, Keevin, Ely, Terraform, IT")
+
+
+@pytest.mark.parametrize("heard,want", [
+    ("the guide uses tail wind and post c s s", "the guide uses Tailwind and PostCSS"),
+    ("please pass user i d to get user", "please pass userId to getUser"),
+    ("send this to e c two", "send this to EC2"),
+    ("keep the d d l in schema dot sql", "keep the DDL in schema.sql"),
+    ("we still need the fetch config function", "we still need the fetch_config function"),
+    ("tell keevin to use sqlite", "tell Keevin to use SQLite"),
+    ("what does the terrafarm provider do", "what does the Terraform provider do"),
+    ("put ellie on the afternoon shift", "put Ely on the afternoon shift"),
+    ("call delta latch with max retries", "call DeltaLatch with maxRetries"),
+])
+def test_a_visible_spelling_is_written_as_it_is_written(heard, want):
+    ids = gate.visible_identifiers(_VISIBLE)
+    assert gate.recase_identifiers(heard, ids) == want
+
+
+@pytest.mark.parametrize("heard", [
+    "it is fine",                       # IT is visible; "it" is a word
+    "the cat clawed the sofa",          # Claude-like sounds are not names
+    "open the tailwind.config.js file", # inside a file name
+    "see `get user` in the docs",       # inside a code span
+    "the user's id",                    # a possessive is not userId
+    "fetch, config",                    # a comma splits the span
+])
+def test_ordinary_words_and_literals_keep_their_spelling(heard):
+    ids = gate.visible_identifiers(_VISIBLE + ", Claude")
+    assert gate.recase_identifiers(heard, ids) == heard
+
+
+def test_a_span_that_could_be_two_spellings_is_left_alone():
+    ids = gate.visible_identifiers("userId and UserID")
+    assert gate.recase_identifiers("pass user i d", ids) == "pass user i d"
+
+
+def test_capitalised_words_that_start_a_sentence_are_not_names():
+    assert gate.visible_identifiers("Current state. Settings\nOpen the file") == []
+    assert gate.visible_identifiers("see the Bloom filter") == ["Bloom"]
+
+
+def test_the_prepared_take_uses_only_its_own_permitted_context():
+    req = {"raw": "tell keevin about delta latch", "app_ctx": True, "screen_ctx": True, "styles": False,
+           "screen_raw": "Keevin: is DeltaLatch merged?"}
+    assert gate.prepare_payload(req)["hard"].startswith("tell Keevin about DeltaLatch")
+    assert "keevin" in gate.prepare_payload({**req, "screen_ctx": False})["hard"].lower()
+    assert "Keevin" not in gate.prepare_payload({**req, "screen_ctx": False})["hard"]
+    assert "Keevin" not in gate.prepare_payload({**req, "app_ctx": False})["hard"]

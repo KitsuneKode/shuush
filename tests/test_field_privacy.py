@@ -392,7 +392,7 @@ def test_take_vocabulary_bounds_and_deduplicates_context_terms(monkeypatch):
     assert vocab.merge_terms(["PipeWire"], ["pipe-wire"], ["Pipe Wire", "@devlead"]) == ["PipeWire", "@devlead"]
 
 
-def test_context_vocabulary_recases_only_the_identical_token(tmp_path, monkeypatch):
+def test_context_vocabulary_spells_only_what_was_said(tmp_path, monkeypatch):
     import voxtype_pp_gate as gate
 
     context_file = tmp_path / "context-vocabulary.json"
@@ -402,9 +402,9 @@ def test_context_vocabulary_recases_only_the_identical_token(tmp_path, monkeypat
                                      "styles": False, "context_vocab_path": str(context_file)})
     monkeypatch.setenv("PP_NAMES", prepared["names"])
     monkeypatch.delenv("PP_STYLE", raising=False)
-    assert gate.last_touch(heard, heard) == (
-        "A hive mind, astray, AsterVale, @DevLead, BuildCache.toml and `astervale`."
-    )
+    want = "A HiveMind, astray, AsterVale, @DevLead, BuildCache.toml and `astervale`."
+    assert prepared["hard"].startswith("A HiveMind, astray, AsterVale,")
+    assert gate.last_touch(heard, heard) == want
 
 
 @pytest.mark.parametrize("verb", ["hold", "command"])
