@@ -877,3 +877,25 @@ def test_a_spoken_version_takes_its_visible_spelling_and_only_that(tmp_path):
     assert prep["hard"] == "Use getUserId and user_id in README.md with v2.3.1."
     assert gate.recase_identifiers("The point 3 of the plan.", ["v2.3.1"]) == "The point 3 of the plan."
     assert gate.recase_identifiers("Move to point 2 point 3.", ["v2.3.1"]) == "Move to point 2 point 3."
+
+
+@pytest.mark.parametrize("out,want", [
+    (": We can ship it or try the beta.", "We can ship it or try the beta."),
+    (".  \n\nI think we should archive this.", "I think we should archive this."),
+    (".env stays as it is.", ".env stays as it is."),
+])
+def test_a_stray_mark_before_the_answer_is_dropped(out, want):
+    assert gate.strip_stray_lead("heard words", out) == want
+    assert gate.strip_stray_lead("... and then", ". and then") == ". and then"
+
+
+def test_an_answer_that_copies_the_style_guide_is_refused():
+    heard = "We need to we need to check the queue."
+    copied = ("Email.  \nGreeting goes on its own line ending with a comma, then a blank line.  \n\n"
+              "We need to check the queue.")
+    assert gate.echoes_style(heard, copied, "email")
+    assert not gate.echoes_style(heard, "We need to check the queue.", "email")
+    assert not gate.echoes_style(heard, copied, "")
+    # Said by the speaker: not a copy.
+    said = "the body in full sentences please"
+    assert not gate.echoes_style(said, "The body in full sentences, please.", "email")

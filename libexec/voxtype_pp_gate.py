@@ -1319,10 +1319,38 @@ def _stitch(raw: str, rw: list[Tok], model: str, mw: list[Tok], pieces: list[tup
     return out
 
 
+_STRAY_LEAD = re.compile(r"\s*[.:;,]+(?:[ \t]*\n\s*|[ \t]+)")
+
+
+def strip_stray_lead(raw: str, model: str) -> str:
+    """A model answer that opens with a lone ":" or "." (an empty greeting
+    line, a label it left out) before the text, when the take does not."""
+    m = _STRAY_LEAD.match(model or "")
+    if m and model[m.end():].strip() and not re.match(r"\s*[.:;,]", raw or ""):
+        return model[m.end():]
+    return model
+
+
+def echoes_style(raw: str, model: str, style: str | None = None) -> bool:
+    """The answer copies five words running from the destination's guide
+    (the <style> block) that the speaker did not say: a small model typed
+    the instructions out in front of the take."""
+    style = os.environ.get("PP_STYLE", "") if style is None else style
+    import shuush_format as fmt
+    guide = [t.key for t in tokens((fmt.STYLES.get(style) or {}).get("guide", ""))]
+    if len(guide) < 5:
+        return False
+    def grams(keys):
+        return {tuple(keys[i:i + 5]) for i in range(len(keys) - 4)}
+    said = grams([t.key for t in tokens(raw)])
+    return bool((grams(guide) & grams([t.key for t in tokens(model)])) - said)
+
+
 def constrain(raw: str, model: str, pairs: list[tuple[str, str]] | None = None) -> str:
     """Model text, with any span that is not a real repair put back."""
     if not (model or "").strip():
         return raw
+    model = strip_stray_lead(raw, model)
     if not (raw or "").strip():
         return model
     import shuush_format as fmt
@@ -2298,14 +2326,20 @@ def main(argv: list[str]) -> int:
         # constrain-check, then finish, in one process: the model's answer
         # passed or not, and when it passed it is typed after finish anyway.
         heard = os.environ.get("PP_HEARD", "") if argv[2] == "-" else argv[2]
-        out = constrain(heard, _read_stdin())
+        model = _read_stdin()
+        if echoes_style(heard, model):
+            return 1
+        out = constrain(heard, model)
         if not output_invariants_ok(heard, out):
             return 1
         sys.stdout.write(last_touch(expand_inline(finish(out)), heard))
     elif cmd == "constrain-check" and len(argv) == 3:
         # "-": the transcript is in PP_HEARD, kept off the command line.
         heard = os.environ.get("PP_HEARD", "") if argv[2] == "-" else argv[2]
-        out = constrain(heard, _read_stdin())
+        model = _read_stdin()
+        if echoes_style(heard, model):
+            return 1
+        out = constrain(heard, model)
         if not output_invariants_ok(heard, out):
             return 1
         sys.stdout.write(out)
