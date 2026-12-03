@@ -18,18 +18,60 @@
 set -u
 set -o pipefail
 umask 077
+
+# When the key event happened, in epoch ms: when the compositor spawned this
+# process, not when it got to run. A press and its release are ordered and
+# timed by these, so a slow start can neither turn a hold into a tap nor run
+# a release before its own press. (Ticks are USER_HZ, 100 on Linux; the
+# uptime and a process's start time count from the same boot clock.)
+spawned_ms() {
+    local stat ticks up now=$(( ${EPOCHREALTIME/./} / 1000 ))
+    if read -r stat < "/proc/$$/stat" 2>/dev/null && read -r up _ < /proc/uptime 2>/dev/null; then
+        stat=${stat##*) }
+        read -r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ticks _ <<< "$stat"
+        up=${up/./}
+        if [[ "$ticks" =~ ^[0-9]+$ ]] && [[ "$up" =~ ^[0-9]+$ ]] && (( up >= ticks && up - ticks < 500 )); then
+            now=$(( now - (up - ticks) * 10 ))
+        fi
+    fi
+    printf '%s' "$now"
+}
+event_ms=$(spawned_ms)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 verb="${1:-toggle}"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
 rt="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
 mkdir -p "$rt"
+# One key event at a time: a press holds this until its `record start` is
+# submitted, so its release (a quick tap, a short hold) always acts on it.
+# Everything started in the background closes fd 9 (9>&-).
+exec 9>"$rt/shuush-start.lock"
+flock 9 || exit 1
 state=$(cat "$rt/state" 2>/dev/null || echo idle)
 now_ms() { date +%s%3N; }
 
 # What the running voxtype can do (shuush-caps: asked of the daemon's own
 # binary, cached until it changes). Anything off falls back to what stock
-# voxtype does.
-cap() { python3 -I "$SCRIPT_DIR/shuush_caps.py" has "$@" 2>/dev/null; }
+# voxtype does. The cached answer is read without Python when it still fits
+# the daemon's binary (same path, size and mtime): a press does not wait the
+# ~60 ms a Python start costs.
+cap() {
+    local bin="${SHUUSH_VOXTYPE_BIN:-}" pid="" cache size mtime
+    cache="${XDG_RUNTIME_DIR:-}/shuush/caps.json"
+    if [ -z "$bin" ] && [ -r "$rt/pid" ]; then
+        read -r pid _ < "$rt/pid" 2>/dev/null || pid=""
+        [[ "$pid" =~ ^[0-9]+$ ]] && bin=$(readlink "/proc/$pid/exe" 2>/dev/null) && bin=${bin% (deleted)}
+    fi
+    if [ -n "$bin" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -r "$cache" ] \
+        && read -r size mtime < <(stat -Lc '%s %.9Y' -- "$bin" 2>/dev/null); then
+        jq -e --arg b "$bin" --argjson size "$size" --arg mtime "${mtime/./}" '
+            .entries[$b] | select(. != null and .size == $size and (.mtime_ns | tostring) == $mtime and .probe_ok)
+            | .caps as $c | [$ARGS.positional[] | $c[.]]
+            | if any(. == null) then error("unknown") else all end' "$cache" --args "$@" >/dev/null 2>&1
+        case $? in 0) return 0 ;; 1) return 1 ;; esac
+    fi
+    python3 -I "$SCRIPT_DIR/shuush_caps.py" has "$@" 2>/dev/null
+}
 
 delivery_mode() {
     local d="${PP_DELIVERY:-}"
@@ -156,39 +198,97 @@ polishing_now() {
 
 active_window_json() {
     if command -v hyprctl >/dev/null 2>&1; then
-        hyprctl activewindow -j 2>/dev/null | jq -c '{address, class, title, pid}' 2>/dev/null && return
+        timeout 0.3 hyprctl activewindow -j 2>/dev/null | jq -c '{address, class, title, pid}' 2>/dev/null && return
     fi
     if command -v niri >/dev/null 2>&1; then
-        niri msg -j focused-window 2>/dev/null | jq -c '{address: (.id|tostring), class: (.app_id // ""), title: (.title // ""), pid: (.pid // 0)}' 2>/dev/null && return
+        timeout 0.3 niri msg -j focused-window 2>/dev/null | jq -c '{address: (.id|tostring), class: (.app_id // ""), title: (.title // ""), pid: (.pid // 0)}' 2>/dev/null && return
     fi
     if command -v swaymsg >/dev/null 2>&1; then
-        swaymsg -t get_tree 2>/dev/null | jq -c '.. | objects | select(.focused? == true) | {address: (.id|tostring), class: (.app_id // .window_properties.class // ""), title: (.name // ""), pid: (.pid // 0)}' 2>/dev/null | head -1 && return
+        timeout 0.3 swaymsg -t get_tree 2>/dev/null | jq -c '.. | objects | select(.focused? == true) | {address: (.id|tostring), class: (.app_id // .window_properties.class // ""), title: (.name // ""), pid: (.pid // 0)}' 2>/dev/null | head -1 && return
     fi
     printf '{}'
 }
 
+# The window the take started in still has focus (its address and process).
+same_window() {  # address pid
+    [ -n "$1" ] || return 1
+    jq -ne --arg a "$1" --arg p "$2" --argjson w "$(active_window_json)" \
+        '$w.address == $a and ($w.pid | tostring) == $p' >/dev/null 2>&1
+}
+
+is_terminal_class() {
+    case "${1,,}" in
+        # Flatpak-style ids too: com.mitchellh.ghostty, org.wezfurlong.wezterm; kuwai's float-term/drop-term.
+        ghostty|*.ghostty|kitty|*.kitty|probe-kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx) return 0 ;;
+    esac
+    return 1
+}
+
+# The cleanup profile that suits the window (class, title).
+profile_for() {
+    local class="${1,,}" title="${2,,}"
+    if is_terminal_class "$class" || [ "$class" = neovide ]; then printf terminal; return; fi
+    case "$class" in
+        # Editors and agent apps: a composer that re-renders on every key, so one paste.
+        cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian) printf agent ;;
+        zapzap|slack|discord|vesktop|webcord|telegram*|whatsapp*|signal*|beeper*|ferdium*|franz*) printf chat ;;
+        zen*|firefox*|librewolf*|chromium*|google-chrome*|brave*|vivaldi*|microsoft-edge*|thorium*)
+            # A browser: the site, from its window title.
+            case "$title" in
+                *chatgpt*|*claude*|*gemini*|*perplexity*|*t3.chat*|*"v0 by vercel"*|*bolt.new*|*lovable*) printf agent ;;
+                *github*|*gitlab*|*linear*|*jira*|*"stack overflow"*|*localhost*|*vercel*|*supabase*|*codepen*) printf terminal ;;
+                *whatsapp*|*slack*|*discord*|*telegram*|*messenger*|*" / x"*|*instagram*|*reddit*) printf chat ;;
+            esac ;;
+    esac
+}
+
+# Everything the take needs before the recorder starts is cheap: the window,
+# its profile, the take's id. Reading the field, the screen, the selection,
+# the clipboard and the shell, and publishing the take's recognition terms,
+# run after `voxtype record start`, in the background, bound to this take's
+# directory and the window and pane focused at the press.
 start() {  # [profile]
-    # Concurrent hotkey processes must publish and submit one start at a time.
-    exec 9>"$rt/shuush-start.lock"
-    flock -n 9 || return 0
     [ ! -e "$rt/start_requested" ] || return 0
-    [ "$(cat "$rt/state" 2>/dev/null || echo idle)" = "$state" ] || return 0
+    local released="" early_tap=0 muted="" mute_pid
+    if [ "$verb" = hold ] && [ -r "$rt/released" ]; then
+        read -r released < "$rt/released" || released=""
+        rm -f "$rt/released"
+    fi
+    if [[ "$released" =~ ^[0-9]+$ ]] && [ "$released" -ge "$event_ms" ]; then
+        # The key came up before this press got to run. A tap still means
+        # hands-free; a hold that is already over records nothing.
+        [ $(( released - event_ms )) -lt "${VOXTYPE_TAP_MS:-300}" ] || exit 0
+        early_tap=1
+    fi
     # A muted microphone records silence: say so instead of starting a take.
-    if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | grep -q MUTED; then
-        msg="Microphone is muted · Ctrl+Alt+M turns it on"
-        qs ipc -p "${KUWAI_SHELL:-$HOME/.local/share/kuwai/shell}" call moment say "$msg" >/dev/null 2>&1 \
-            || notify-send -a Voxtype -t 4000 "$msg" 2>/dev/null
-        exit 0
+    # Asked alongside the compositor, so it costs no time of its own.
+    muted=$(mktemp "$rt/.muted.XXXXXX") || muted=""
+    if [ -n "$muted" ]; then
+        { timeout 0.3 wpctl get-volume @DEFAULT_AUDIO_SOURCE@ > "$muted" 2>/dev/null; } 9>&- &
+        mute_pid=$!
+    fi
+    take="${EPOCHREALTIME/./}000"
+    dir="$rt/takes/$take"
+    mkdir -p "$rt/takes" && mkdir "$dir" || exit 1
+    win=$(active_window_json)
+    [ -n "$win" ] || win='{}'
+    if [ -n "$muted" ]; then
+        wait "$mute_pid" 2>/dev/null
+        local level=""
+        read -r level < "$muted" 2>/dev/null || true
+        rm -f "$muted"
+        if [[ "$level" == *MUTED* ]]; then
+            rm -rf -- "$dir"
+            msg="Microphone is muted · Ctrl+Alt+M turns it on"
+            { qs ipc -p "${KUWAI_SHELL:-$HOME/.local/share/kuwai/shell}" call moment say "$msg" >/dev/null 2>&1 \
+                || notify-send -a Voxtype -t 4000 "$msg" 2>/dev/null; } 9>&-
+            exit 0
+        fi
     fi
     rm -f "$rt/handsfree"
     # What the last take ended in goes into the reliability ledger before this one
     # overwrites outcome.json (background, no text, no wait).
     python3 -I "$SCRIPT_DIR/shuush_reliability.py" record 9>&- </dev/null >/dev/null 2>&1 &
-    take=$(date +%s%N)
-    dir="$rt/takes/$take"
-    mkdir -p "$rt/takes" && mkdir "$dir" || exit 1
-    win=$(active_window_json)
-    [ -n "$win" ] || win='{}'
     printf '%s' "$win" > "$dir/target_window" || exit 1
     # Nothing is read from the screen, the selection or the clipboard, and no
     # live words are shown, until the probe below knows the field.
@@ -197,48 +297,101 @@ start() {  # [profile]
         : > "$dir/pp_private"
         set_privacy "$dir" private
     fi
-    # Snapshot the pane and its PTY before the recorder starts. Every
-    # later reader uses this identity even if another split gains focus.
-    local k_pid k_sock="" k_pane="" k_child="" k_pty="" k_info is_kitty=0
-    if k_pid=$(jq -er 'select((.class // "") | test("(^|[-._])kitty($|[-._])"; "i")) | .pid // 0' <<< "$win" 2>/dev/null); then
-        is_kitty=1
-        k_sock="${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$k_pid"
-        if [[ "$k_pid" =~ ^[1-9][0-9]*$ ]] && [ -S "$k_sock" ]; then
-            k_info=$(timeout 0.2 kitten @ --to "unix:$k_sock" ls --match state:focused 2>/dev/null \
-                | jq -er '[.[].tabs[].windows[]] | if length == 1 then .[0] | [.id, .pid] | @tsv else empty end') || k_info=""
-            IFS=$'\t' read -r k_pane k_child <<< "$k_info"
-            if [[ "$k_pane" =~ ^[0-9]{1,10}$ ]] && [[ "$k_child" =~ ^[1-9][0-9]*$ ]]; then
-                printf '%s' "$k_pane" > "$dir/kitty_pane"
-                k_pty=$(readlink "/proc/$k_child/fd/0" 2>/dev/null) || k_pty=""
-                [[ "$k_pty" =~ ^/dev/pts/[0-9]+$ ]] || k_pty=""
-            else
-                k_pane=""
-            fi
-        fi
-    fi
+    local w_addr="" w_cls="" w_title="" w_pid=0
+    # A non-blank separator: an empty title must not shift the fields.
+    IFS=$'\x1f' read -r w_addr w_cls w_title w_pid < <(jq -r '[.address // "", .class // "", (.title // "" | gsub("[\\n\\r\\u001f]"; " ")), (.pid // 0 | tostring)] | join("\u001f")' <<< "$win" 2>/dev/null) || true
+    [[ "$w_pid" =~ ^[0-9]+$ ]] || w_pid=0
     # Readers of the original flat files include the outline and older HUDs.
     ln -s "$dir/target_window" "$dir/window.link" && mv -Tf "$dir/window.link" "$rt/target_window" || exit 1
-    # A thicker border on that window until the text lands. Color is left alone.
-    "$SCRIPT_DIR/voxtype-outline.sh" on >/dev/null 2>&1 || true
     # The focused field's box, for the pill to sit above it: the last take's
     # is gone before this one's can be read (voxtype_screen_ctx.py writes it).
     rm -f "$rt/field_box.json"
-    # Superwhisper-style context capture at record start: highlighted primary
-    # selection, clipboard baseline hash, AND AT-SPI/kitty screen+draft context
-    # all run in the background while you speak, so stop->type pays 0 ms for them.
+    profile="${1:-}"
+    [ -n "$profile" ] || profile=$(profile_for "$w_cls" "$w_title")
+    printf '%s' "${profile:-default}" > "$dir/target_profile" || exit 1
+    ln -s "$dir/target_profile" "$dir/profile.link" && mv -Tf "$dir/profile.link" "$rt/target_profile" || exit 1
+    printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/current_capture" || exit 1
+    # The durable journal's first line for this take (no text, no wait).
+    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
+    if cap take_identity; then
+        # The cleanup reads this answer back instead of asking again.
+        : > "$dir/take_identity"
+        printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/take_id" || exit 1
+    else
+        rm -f "$rt/take_id"
+    fi
+    # The profile voxtype records with. In PP_DELIVERY=shuush mode a stock
+    # daemon gets none, so it uses [output.post_process] (fallback_on_empty =
+    # false and trim = false apply there; stock profiles hardcode
+    # fallback_on_empty = true); the cleanup reads target_profile instead. A
+    # [profiles.default] (its vocabulary) is used when no other profile is.
+    local record_profile=""
+    if [ -n "$profile" ] && { [ "$(delivery_mode)" != shuush ] || ! cap handoff; }; then
+        record_profile=$profile
+    elif grep -qE '^[[:space:]]*\[profiles\.default[].]' "$CONF/config.toml" 2>/dev/null; then
+        record_profile=default
+    fi
+    if [ "$verb" = hold ]; then
+        printf '%s %s\n' "$event_ms" "$take" > "$rt/hold_start"
+    fi
+    if ! voxtype record start ${record_profile:+--profile "$record_profile"}; then
+        rm -f "$rt/hold_start"
+        exit 1
+    fi
+    # Counts only: how long the press waited for the recorder.
+    printf '%s\n' "$(( ${EPOCHREALTIME/./} / 1000 - event_ms ))" > "$dir/start_ms"
+    if [ "$early_tap" = 1 ]; then
+        rm -f "$rt/hold_start"
+        now_ms > "$rt/handsfree"
+    fi
+
+    local terminal=0 is_kitty=0
+    if is_terminal_class "$w_cls"; then terminal=1; fi
+    [[ "${w_cls,,}" =~ (^|[-._])kitty($|[-._]) ]] && is_kitty=1
+    # Superwhisper-style context capture: highlighted primary selection,
+    # clipboard baseline hash, AT-SPI/kitty screen+draft context and the
+    # take's recognition terms, while you speak, so neither the press nor the
+    # stop waits for them.
     (
+        trap ': > "$dir/context_done"; if [ -e "$dir/pp_private" ]; then rm -f "$dir"/take_{selection,clip,clip_start,screen_ctx.json} "$dir/command_selection" "$dir/context-vocabulary.json" "$dir/terminal-vocabulary.json"; fi' EXIT
+        # A previous take's terms must not bias this one: empty them now
+        # (unless a newer take has started), then publish this take's own.
+        { flock 8 && [ "$(cat "$rt/current_capture" 2>/dev/null)" = "$take" ] \
+            && printf '[]\n' > "$rt/.terms.$take" && mv -f "$rt/.terms.$take" "$rt/terminal-vocabulary.json"; } 8>"$rt/terms.lock"
+        vocab_args=(--profile "$record_profile" --config "$CONF/config.toml")
+        [ "$terminal" = 0 ] || vocab_args+=(--terminal)
+        python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" "${vocab_args[@]}" </dev/null >/dev/null 2>&1 &
         [ ! -e "$dir/pp_private" ] || exit 0
-        trap 'if [ -e "$dir/pp_private" ]; then rm -f "$dir"/take_{selection,clip,clip_start,screen_ctx.json} "$dir/command_selection" "$dir/context-vocabulary.json"; fi' EXIT
         sc_on=$(sed -n 's/^PP_SCREEN_CONTEXT=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-        w_cls=$(jq -r '.class // empty' <<< "$win")
-        w_title=$(jq -r '.title // empty' <<< "$win")
-        w_pid=$(jq -r '.pid // 0' <<< "$win")
+        # The pane and its PTY, as focused at the press: every later reader
+        # uses this identity even if another split gains focus.
+        k_sock="" k_pane="" k_child="" k_pty=""
+        if [ "$is_kitty" = 1 ]; then
+            k_sock="${XDG_RUNTIME_DIR:-/run/user/$UID}/mykitty-$w_pid"
+            if [[ "$w_pid" =~ ^[1-9][0-9]*$ ]] && [ -S "$k_sock" ]; then
+                k_info=$(timeout 0.2 kitten @ --to "unix:$k_sock" ls --match state:focused 2>/dev/null \
+                    | jq -er '[.[].tabs[].windows[]] | if length == 1 then .[0] | [.id, .pid] | @tsv else empty end') || k_info=""
+                IFS=$'\t' read -r k_pane k_child <<< "$k_info"
+                if [[ "$k_pane" =~ ^[0-9]{1,10}$ ]] && [[ "$k_child" =~ ^[1-9][0-9]*$ ]]; then
+                    printf '%s' "$k_pane" > "$dir/kitty_pane"
+                    k_pty=$(readlink "/proc/$k_child/fd/0" 2>/dev/null) || k_pty=""
+                    [[ "$k_pty" =~ ^/dev/pts/[0-9]+$ ]] || k_pty=""
+                    printf '%s\t%s\n' "$k_child" "$k_pty" > "$dir/shell_pane"
+                else
+                    k_pane=""
+                fi
+            fi
+        fi
+        # Focus that moved on since the press: the field is not this take's.
+        if [ -n "$w_addr" ] && ! same_window "$w_addr" "$w_pid"; then
+            [ "$(cat "$dir/privacy" 2>/dev/null)" != pending ] || set_privacy "$dir" "unknown:focus moved"
+            exit 0
+        fi
         # The field first: a password field, a terminal at a no-echo prompt,
         # or a field nobody can tell is private (voxtype_screen_ctx.py).
         args=()
         if [ "${sc_on:-1}" != 1 ] || [ "$is_kitty" = 1 ]; then args+=(--sensitivity-only); fi
         if [ "$is_kitty" = 1 ]; then args+=(--tty "$k_pty"); fi
-        w_addr=$(jq -r '.address // empty' <<< "$win")
         [ -n "$w_addr" ] && args+=(--field-box "$rt/field_box.json" --address "$w_addr")
         ctx=$(timeout 0.45 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" "$w_pid" "$w_cls" "$w_title" "${args[@]}") || ctx=""
         verdict=$(jq -r 'if (.private | type) != "boolean" then "unknown:no answer"
@@ -261,6 +414,10 @@ start() {  # [profile]
                 exit 0 ;;
         esac
         [ ! -e "$dir/pp_private" ] || exit 0
+        if [ -n "$w_addr" ] && ! same_window "$w_addr" "$w_pid"; then
+            set_privacy "$dir" "unknown:focus moved"
+            exit 0
+        fi
         set_privacy "$dir" "$verdict"
         if [ "${1:-}" = command ]; then
             timeout 0.4 wl-paste --primary --no-newline 2>/dev/null | head -c 12000 > "$dir/command_selection"
@@ -311,52 +468,15 @@ start() {  # [profile]
         # names and recent command names, added to an answer the privacy check already gave.
         shell_args=("$w_pid")
         if [ "$is_kitty" = 1 ]; then shell_args+=(--pane "$k_child" "$k_pty"); fi
-        case "$(tr '[:upper:]' '[:lower:]' <<< "$w_cls")" in
-            ghostty|*.ghostty|kitty|*.kitty|probe-kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx)
-                if [ "${sc_on:-1}" = 1 ] && [ -n "$ctx" ] && jq -e '(.private == false) and (.password == false)' <<< "$ctx" >/dev/null 2>&1 \
-                   && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "${shell_args[@]}" 2>/dev/null) && [ -n "$shtxt" ]; then
-                    ctx=$(jq -c --arg s "$shtxt" '.screen = (if (.screen // "") == "" then $s else .screen + "\n" + $s end)' <<< "$ctx")
-                fi ;;
-        esac
-        printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
-        if [ "${sc_on:-1}" = 1 ]; then
-            python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" --capture-context
+        if [ "$terminal" = 1 ] && [ "${sc_on:-1}" = 1 ] && [ -n "$ctx" ] \
+            && jq -e '(.private == false) and (.password == false)' <<< "$ctx" >/dev/null 2>&1 \
+            && shtxt=$(timeout 0.3 python3 -I "$SCRIPT_DIR/shuush_shell_ctx.py" "${shell_args[@]}" 2>/dev/null) && [ -n "$shtxt" ]; then
+            ctx=$(jq -c --arg s "$shtxt" '.screen = (if (.screen // "") == "" then $s else .screen + "\n" + $s end)' <<< "$ctx")
         fi
+        printf '%s' "$ctx" > "$dir/context.tmp" && mv "$dir/context.tmp" "$dir/take_screen_ctx.json"
     ) 9>&- >/dev/null 2>&1 &
-    profile="${1:-}"
-    if [ -z "$profile" ]; then
-        class=$(printf '%s' "$win" | jq -r '.class // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
-        case "$class" in
-            # Flatpak-style ids too: com.mitchellh.ghostty, org.wezfurlong.wezterm; kuwai's float-term/drop-term.
-            ghostty|*.ghostty|kitty|*.kitty|probe-kitty|alacritty|*.alacritty|foot|footclient|*.foot|wezterm|*.wezterm|konsole|*.konsole|xterm|*terminal*|*-term|tilix|*.tilix|terminator|ptyxis|*.ptyxis|kgx|neovide)
-                profile=terminal ;;
-            # Editors and agent apps: a composer that re-renders on every key, so one paste.
-            cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian)
-                profile=agent ;;
-            zapzap|slack|discord|vesktop|webcord|telegram*|whatsapp*|signal*|beeper*|ferdium*|franz*)
-                profile=chat ;;
-            zen*|firefox*|librewolf*|chromium*|google-chrome*|brave*|vivaldi*|microsoft-edge*|thorium*)
-                # A browser: the site, from its window title.
-                title=$(printf '%s' "$win" | jq -r '.title // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
-                case "$title" in
-                    *chatgpt*|*claude*|*gemini*|*perplexity*|*t3.chat*|*"v0 by vercel"*|*bolt.new*|*lovable*) profile=agent ;;
-                    *github*|*gitlab*|*linear*|*jira*|*"stack overflow"*|*localhost*|*vercel*|*supabase*|*codepen*) profile=terminal ;;
-                    *whatsapp*|*slack*|*discord*|*telegram*|*messenger*|*" / x"*|*instagram*|*reddit*) profile=chat ;;
-                esac ;;
-        esac
-    fi
-    printf '%s' "${profile:-default}" > "$dir/target_profile" || exit 1
-    ln -s "$dir/target_profile" "$dir/profile.link" && mv -Tf "$dir/profile.link" "$rt/target_profile" || exit 1
-    printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/current_capture" || exit 1
-    # The durable journal's first line for this take (no text, no wait).
-    ( exec python3 -I "$SCRIPT_DIR/shuush_reliability.py" start "$take" ) 9>&- </dev/null >/dev/null 2>&1 &
-    if cap take_identity; then
-        # The cleanup reads this answer back instead of asking again (~40 ms).
-        : > "$dir/take_identity"
-        printf '%s' "$take" > "$dir/id.tmp" && mv "$dir/id.tmp" "$rt/take_id" || exit 1
-    else
-        rm -f "$rt/take_id"
-    fi
+    # A thicker border on that window until the text lands. Color is left alone.
+    ( "$SCRIPT_DIR/voxtype-outline.sh" on ) 9>&- </dev/null >/dev/null 2>&1 &
     ( start_ime "$take" "$dir"; : ) 9>&- </dev/null >/dev/null 2>&1 &
     ( if cap release_tail_ms; then echo 1; else echo 0; fi > "$dir/native_tail.tmp" \
         && mv "$dir/native_tail.tmp" "$dir/native_tail" ) 9>&- </dev/null >/dev/null 2>&1 &
@@ -364,28 +484,9 @@ start() {  # [profile]
     if [ "${PP_SPECULATIVE:-$(sed -n 's/^PP_SPECULATIVE=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)}" = 1 ]; then
         ( exec python3 -I "$SCRIPT_DIR/shuush_speed.py" spawn "$take" "$dir" ) 9>&- </dev/null >/dev/null 2>&1 &
     fi
-    # Publish the local vocabulary before voxtype snapshots the recording profile.
-    local vocab_args=() vocab_profile="" handoff=0
-    if [ "$(delivery_mode)" = shuush ] && cap handoff; then
-        handoff=1
-        vocab_args+=(--handoff)
-    fi
-    if [ "$is_kitty" = 1 ]; then vocab_args+=(--pane-pid "$k_child" --tty "$k_pty"); fi
-    vocab_profile=$(python3 -I "$SCRIPT_DIR/shuush_take_vocab.py" "$dir" --config "$CONF/config.toml" \
-        --profile="$profile" "${vocab_args[@]}" 2>/dev/null) || { vocab_profile=""; rm -f "$rt/terminal-vocabulary.json"; }
     # Keep stopped/cancelled captures out of the runtime directory long term.
     find "$rt/takes" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +1440 -exec rm -rf -- {} + 9>&- </dev/null >/dev/null 2>&1 &
-    # In PP_DELIVERY=shuush mode, avoid --profile so stock voxtype uses
-    # [output.post_process] (where fallback_on_empty = false and trim = false
-    # apply; stock profiles hardcode fallback_on_empty = true). The profile is
-    # already recorded in target_profile for voxtype-postprocess.sh.
-    if [ -n "$vocab_profile" ]; then
-        exec voxtype record start --profile "$vocab_profile"
-    fi
-    if [ "$handoff" = 0 ] && [ -n "$profile" ]; then
-        exec voxtype record start --profile "$profile"
-    fi
-    exec voxtype record start
+    exit 0
 }
 
 case "$verb" in
@@ -394,7 +495,7 @@ case "$verb" in
             transcribing) polishing_now ;;
             idle|"") start ;;
             *)
-                rm -f "$rt/handsfree"
+                rm -f "$rt/handsfree" "$rt/hold_start"
                 mark_timing key_release daemon_stop
                 settle_take
                 exec voxtype record toggle ;;
@@ -404,12 +505,10 @@ case "$verb" in
         case "$state" in
             idle|"")
                 rm -f "$rt/hold_ignore_release"
-                now_ms > "$rt/hold_start"
                 start ;;
             transcribing)
                 if daemon_supports_queue; then
                     rm -f "$rt/hold_ignore_release"
-                    now_ms > "$rt/hold_start"
                     start
                 else
                     : > "$rt/hold_ignore_release"
@@ -419,7 +518,7 @@ case "$verb" in
                 # Hands-free (or a toggle take): this press ends it, and
                 # its release must not count as a tap.
                 : > "$rt/hold_ignore_release"
-                rm -f "$rt/handsfree"
+                rm -f "$rt/handsfree" "$rt/hold_start"
                 mark_timing key_release daemon_stop
                 settle_take
                 exec voxtype record stop ;;
@@ -433,12 +532,34 @@ case "$verb" in
             rm -f "$rt/hold_ignore_release"
             exit 0
         fi
-        held=$(( $(now_ms) - $(cat "$rt/hold_start" 2>/dev/null || echo 0) ))
+        # The press this release belongs to (its event time and take). The
+        # press held the lock until its start was submitted, so it is here
+        # unless the press had not run yet: then it reads `released`.
+        pressed="" hold_take=""
+        [ -r "$rt/hold_start" ] && read -r pressed hold_take < "$rt/hold_start"
+        if ! [[ "$pressed" =~ ^[0-9]+$ ]] || [ "$event_ms" -lt "$pressed" ]; then
+            printf '%s\n' "$event_ms" > "$rt/released"
+            exit 0
+        fi
+        rm -f "$rt/hold_start"
+        # A take that is no longer the current one is not this release's to stop.
+        if [ -n "$hold_take" ] && [ "$(cat "$rt/current_capture" 2>/dev/null)" != "$hold_take" ]; then
+            exit 0
+        fi
+        held=$(( event_ms - pressed ))
         if [ "$held" -lt "${VOXTYPE_TAP_MS:-300}" ]; then
             # A tap: nothing worth transcribing was said yet, so it means
             # "keep listening". The pill reads handsfree.
             now_ms > "$rt/handsfree"
             exit 0
+        fi
+        # Signals coalesce: a stop sent before the daemon has taken the start
+        # (it removes start_requested then) could be handled while idle.
+        if [ -e "$rt/start_requested" ]; then
+            deadline=$(( $(now_ms) + 10000 ))
+            while [ -e "$rt/start_requested" ] && [ "$(now_ms)" -lt "$deadline" ]; do
+                sleep 0.005
+            done
         fi
         # Short release tail so the last syllable isn't clipped when lifting off F9.
         # Skipped when the daemon has its own adaptive tail (voxtype-fork's
@@ -446,7 +567,6 @@ case "$verb" in
         # its environment variable (VOXTYPE_RELEASE_TAIL_MS is the daemon's; this
         # script's own length is PP_RELEASE_TAIL_MS). A daemon without the
         # feature ignores both, so this script's tail applies.
-        CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
         native_tail=0
         if [ -n "${VOXTYPE_RELEASE_TAIL_MS:-}" ] || grep -qE '^\s*release_tail_ms\s*=' "$CONF/config.toml" 2>/dev/null; then
             # Asked at record start (start), so the release does not wait on the probe.
@@ -462,10 +582,7 @@ case "$verb" in
             tail_ms="${tail_ms:-200}"
             if [ "$tail_ms" -gt 0 ] 2>/dev/null; then
                 mark_timing key_release
-                let_go=$(now_ms)
                 sleep "$(awk -v m="$tail_ms" 'BEGIN{printf "%.3f", m/1000}')"
-                # Cancelled while the tail ran: that take is gone, and a new one isn't ours to stop.
-                [ "$(cat "$rt/cancelled" 2>/dev/null || echo 0)" -ge "$let_go" ] 2>/dev/null && exit 0
                 mark_timing daemon_stop
             else
                 mark_timing key_release daemon_stop
@@ -473,6 +590,8 @@ case "$verb" in
         else
             mark_timing key_release daemon_stop
         fi
+        # Cancelled since the press: that take is gone, and a new one isn't ours to stop.
+        [ "$(cat "$rt/cancelled" 2>/dev/null || echo 0)" -ge "$pressed" ] 2>/dev/null && exit 0
         settle_take
         exec voxtype record stop ;;
 

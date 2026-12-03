@@ -93,11 +93,12 @@ def test_the_command_fix_can_be_turned_off(tmp_path):
 
 def test_the_toggle_takes_flatpak_style_terminal_ids_as_terminals():
     src = (ROOT / "libexec/voxtype-toggle.sh").read_text()
-    case = next(line for line in src.splitlines() if "ghostty|" in line and "profile" not in line)
+    start = src.index("is_terminal_class() {")
+    func = src[start:src.index("\n}\n", start) + 3]
     for pattern in ("*.ghostty", "*.wezterm", "*-term"):
-        assert pattern in case
+        assert pattern in func
     for cls, want in (("com.mitchellh.ghostty", True), ("org.wezfurlong.wezterm", True), ("float-term", True),
-                      ("com.t3tools.t3code", False)):
-        out = subprocess.run(["bash", "-c", f'case "$1" in {case.strip().rstrip(")")}) echo yes ;; *) echo no ;; esac',
-                              "_", cls], capture_output=True, text=True).stdout.strip()
+                      ("Kitty", True), ("com.t3tools.t3code", False)):
+        out = subprocess.run(["bash", "-c", func + 'is_terminal_class "$1" && echo yes || echo no', "_", cls],
+                             capture_output=True, text=True).stdout.strip()
         assert (out == "yes") == want, cls

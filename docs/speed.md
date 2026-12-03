@@ -89,6 +89,37 @@ Still on the path: the caps check for the take id (~38 ms), `prepare` (~35 ms) a
 
 2026-11-30: the take id's answer is left in the take by the toggle at record start (`<take>/take_identity`), and the streaming check is asked only for a take that can still stream (no Shuush take can, in the daemon's delivery). Two Python start-ups (~40 ms each) are gone from every take. Daemon path, the same short take with an instant fake model: the script took 350 ms (p50) before and 230–265 ms after; the live takes' own `pp_ms - llm_ms` since 2026-11-15 was 342 ms (p50, short takes). Left: `prepare` (~55 ms) and `constrain-finish` (~70 ms), most of it Python start-up and imports (~40 ms each).
 
+## Key-down to recording (2026-12-03)
+
+The press used to do everything before `voxtype record start`: the mute
+check, the window, the kitty pane, the border, two Python capability checks
+and the take's vocabulary (which waited up to 120 ms for the field probe and
+ran the shell reader). A release that came during that time ran
+`voxtype record stop` against an idle daemon, and the start that followed was
+left recording.
+
+Now the press takes the window (with the mute check alongside), the profile
+and the take id, reads the capability cache without Python, and submits the
+start. The pane, the field probe, the selection, the clipboard, the shell and
+the recognition terms (`shuush_take_vocab.py`) follow in the background, bound
+to the take's directory and the window and pane focused at the press; focus
+that moved on before the probe makes the field `unknown:focus moved`. Press
+and release take turns on `$XDG_RUNTIME_DIR/voxtype/shuush-start.lock`, and
+each is timed from when the compositor spawned it (`/proc/<pid>/stat`), so a
+50 ms tap during a slow start is still a tap and a short hold always stops its
+own take. A release that runs before its press leaves `released` for the press
+to read.
+
+`tests/bench_keydown.py` (real jq, wpctl and Python; a read-only `hyprctl`
+round trip; fake recorder and probe), 25 presses each:
+
+| | p50 | p90 |
+|---|---|---|
+| Before (9c6e37b) | 271 ms | 302 ms |
+| Now | 35 ms | 54 ms |
+
+Each take writes its own `start_ms` (key event to start submitted, a number only).
+
 ## From Hex (github.com/anomalyco/hex, MIT)
 
 Hex pastes the instant you let go because recognition streams and its default cleanup is deterministic and in process. Its Linux output path (`src/linux/paste.rs`, `src/dictation/modes/output.rs`):

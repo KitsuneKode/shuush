@@ -80,6 +80,8 @@ CAPS: dict[str, tuple[str, str]] = {
     "skip_post_process": ("help:record stop::--no-post-process", "`record stop --no-post-process`: skip the cleanup while it runs"),
     "command_take": ("help:record start::--no-post-process", "a command take: `record start --file --no-post-process`, which can never type"),
     "profile_vocab_reload": ("mark:Profile vocabulary reloaded", "a profile's terms_file read again at a take's start when it changed (its terms first)"),
+    # The fork embeds its common-English guard list with the tiered terms file.
+    "vocab_tiers": ("mark:a able about above across act action actions add", "terms_file entries with an owner/project/screen tier, each with its own capped boost"),
     "take_identity": ("mark:VOXTYPE_TAKE_ID", "postprocessor and terminal outcome identified by take"),
     "sensitive_field": ("mark:sensitive_field", "runtime marker for password and sensitive fields"),
     "take_recovery": ("mark:recovered.txt", "target-loss recovery file in the identified take directory"),

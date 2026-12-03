@@ -258,9 +258,32 @@ def _settled(take_dir, want_file=None):
     raise AssertionError("the toggle's probe never answered")
 
 
-def test_take_vocabulary_uses_the_field_and_screen_for_an_unclassified_app(tmp_path, box):
+def _published(path, until, timeout=5.0):
+    """The terms file once `until(terms)` holds (it is written in the background)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            terms = json.loads(path.read_text())
+            if until(terms):
+                return terms
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} never reached the expected terms")
+
+
+TIERS_MARK = "\n# a able about above across act action actions add\n"
+
+
+@pytest.mark.parametrize("tiers", [False, True])
+def test_take_vocabulary_uses_the_field_and_screen_for_an_unclassified_app(tmp_path, box, tiers):
     rt = tmp_path / "rt/voxtype"
     terms_file = rt / "terminal-vocabulary.json"
+    terms_file.parent.mkdir(parents=True, exist_ok=True)
+    terms_file.write_text('["StaleOtherWindowTerm"]\n')
+    if tiers:
+        with open(box["SHUUSH_VOXTYPE_BIN"], "a") as fake:
+            fake.write(TIERS_MARK)
     conf = tmp_path / "config/voxtype"
     (conf / "config.toml").write_text(f'[profiles.default.vocabulary]\nterms_file = "{terms_file}"\n')
     (conf / "postprocess.env").write_text("PP_SCREEN_CONTEXT=1\nPP_KEEP_ON_CLIPBOARD=0\n")
@@ -272,6 +295,8 @@ def test_take_vocabulary_uses_the_field_and_screen_for_an_unclassified_app(tmp_p
         "screen": "AsterVale @build_team switch-node settings.toml", "before_caret": "HiddenFieldData",
     }, delay=0.03)
     run(box, scripts / "voxtype-toggle.sh", "hold")
+    # voxtype records with the default profile, whose terms file this is.
+    assert (tmp_path / "home/commands").read_text().splitlines()[-1] == "record start --profile default"
     take = rt / "takes" / (rt / "current_capture").read_text()
     assert _settled(take, "context-vocabulary.json") == "known:atspi"
     context_file = take / "context-vocabulary.json"
@@ -279,15 +304,79 @@ def test_take_vocabulary_uses_the_field_and_screen_for_an_unclassified_app(tmp_p
     assert {"PacketKitConfig", "AsterVale", "@build_team", "switch-node", "settings.toml"} <= set(context)
     assert "HiddenFieldData" not in context
     assert context_file.stat().st_mode & 0o777 == 0o600
-    assert set(json.loads(terms_file.read_text())) == {"OwnerSpelling", "PacketKit"}
+    if tiers:
+        terms = _published(terms_file, lambda t: any(isinstance(e, dict) and e["tier"] == "screen" for e in t))
+        by_tier = {}
+        for entry in terms:
+            by_tier.setdefault(entry["tier"], []).append(entry["text"])
+        assert set(by_tier["owner"]) == {"OwnerSpelling", "PacketKit"}
+        assert {"PacketKitConfig", "AsterVale", "switch-node"} <= set(by_tier["screen"])
+        assert "project" not in by_tier and "HiddenFieldData" not in str(terms)
+        assert [e["tier"] for e in terms] == sorted((e["tier"] for e in terms), key=["owner", "project", "screen"].index)
+    else:
+        # A daemon without tiers would give screen names the full boost: none go.
+        terms = _published(terms_file, lambda t: set(t) == {"OwnerSpelling", "PacketKit"})
+    assert "StaleOtherWindowTerm" not in str(terms)
     assert terms_file.stat().st_mode & 0o777 == 0o600
 
     scripts.joinpath("voxtype_screen_ctx.py").write_text('print(\'{"password":true,"private":true}\')\n')
     run(box, scripts / "voxtype-toggle.sh", "hold")
     private = rt / "takes" / (rt / "current_capture").read_text()
     assert _settled(private) == "private"
+    time.sleep(0.3)
     assert not (private / "context-vocabulary.json").exists()
-    assert json.loads(terms_file.read_text()) == []
+    assert _published(terms_file, lambda t: t == []) == []
+
+
+def test_terms_for_an_unknown_field_are_the_owners_only(tmp_path, box):
+    """An app nobody can read (unknown privacy) still gets the owner's own words."""
+    rt = tmp_path / "rt/voxtype"
+    terms_file = rt / "terminal-vocabulary.json"
+    with open(box["SHUUSH_VOXTYPE_BIN"], "a") as fake:
+        fake.write(TIERS_MARK)
+    conf = tmp_path / "config/voxtype"
+    (conf / "config.toml").write_text(f'[profiles.default.vocabulary]\nterms_file = "{terms_file}"\n')
+    (conf / "postprocess.env").write_text("PP_SCREEN_CONTEXT=1\n")
+    (conf / "vocabulary.txt").write_text("OwnerSpelling\n")
+    (tmp_path / "home/window").write_text(json.dumps({"address": "0x5", "pid": 10, "class": "writing-app"}))
+    scripts, _ = _toggle_box(tmp_path, box, {"password": False, "private": True, "why": "no tree",
+                                             "screen": "VisibleName"}, delay=0.03)
+    run(box, scripts / "voxtype-toggle.sh", "hold")
+    take = rt / "takes" / (rt / "current_capture").read_text()
+    assert _settled(take).startswith("unknown:")
+    assert _published(terms_file, lambda t: t) == [{"text": "OwnerSpelling", "tier": "owner"}]
+    time.sleep(0.3)
+    assert "VisibleName" not in terms_file.read_text()
+
+
+def test_a_finished_take_never_writes_over_the_next_ones_terms(tmp_path, monkeypatch):
+    sys.path.insert(0, str(LIBEXEC))
+    import shuush_take_vocab as tv
+    rt = tmp_path / "rt/voxtype"
+    old, new = rt / "takes/1", rt / "takes/2"
+    for d in (old, new):
+        d.mkdir(parents=True)
+        (d / "privacy").write_text("known:atspi")
+    terms = rt / "terminal-vocabulary.json"
+    (rt / "current_capture").write_text("2")
+    assert not tv.Publisher(old, terms, True).publish(["Old"], [], ["OldScreen"])
+    assert not terms.exists()
+    assert tv.Publisher(new, terms, True).publish(["New"], [], [])
+    assert json.loads(terms.read_text()) == [{"text": "New", "tier": "owner"}]
+    (new / "pp_private").touch()
+    assert tv.Publisher(new, terms, True).publish(["New"], [], [])
+    assert json.loads(terms.read_text()) == []
+
+
+def test_tiers_leave_room_for_the_takes_own_names():
+    sys.path.insert(0, str(LIBEXEC))
+    import shuush_take_vocab as tv
+    owner = [f"OwnerTerm{i}" for i in range(80)]
+    tiers = tv.tiered_terms(owner, ["shell-name", "ownerterm1"], ["ScreenName", "shell-name"])
+    assert len(tiers) == tv.MAX_PROFILE_TERMS
+    assert tiers[-2:] == [{"text": "shell-name", "tier": "project"}, {"text": "ScreenName", "tier": "screen"}]
+    assert sum(e["tier"] == "owner" for e in tiers) == tv.MAX_PROFILE_TERMS - 2
+    assert {"text": "OwnerTerm1", "tier": "owner"} in tiers
 
 
 def test_take_vocabulary_bounds_and_deduplicates_context_terms(monkeypatch):
@@ -679,6 +768,9 @@ def test_kitty_context_uses_record_start_pane_after_focus_moves(tmp_path, box, m
         pane_query = tmp_path / "home/pane-query"
         (tmp_path / "home/window").write_text(json.dumps({"address": "0xa", "pid": 4444, "class": "kitty"}))
         (tmp_path / "config/voxtype/postprocess.env").write_text("PP_SCREEN_CONTEXT=1\n")
+        shared = rt / "voxtype/terminal-vocabulary.json"
+        (tmp_path / "config/voxtype/config.toml").write_text(
+            f'[profiles.terminal.vocabulary]\nterms_file = "{shared}"\n')
         fake = tmp_path / "bin/kitten"
         fake.write_text(
             '#!/bin/bash\n'
@@ -696,9 +788,18 @@ def test_kitty_context_uses_record_start_pane_after_focus_moves(tmp_path, box, m
             assert _settled(take, "take_screen_ctx.json") == "known:terminal"
             assert (take / "kitty_pane").read_text() == "17"
             assert pane_query.read_text().splitlines() == ["ls", "id:17"]
-            terms = json.loads((runtime / "terminal-vocabulary.json").read_text())
+            _settled(take, "terminal-vocabulary.json")
+            terms = json.loads((take / "terminal-vocabulary.json").read_text())
             assert {"focused-kit", "testcommand"} <= set(terms)
             assert {"other-split", "othercommand"}.isdisjoint(terms)
+            # The recognizer's file gets the same names (plain strings: the
+            # fake daemon has no tiers).
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and "focused-kit" not in shared.read_text():
+                time.sleep(0.02)
+            published = json.loads(shared.read_text())
+            assert {"focused-kit", "testcommand"} <= set(published)
+            assert {"other-split", "othercommand"}.isdisjoint(published)
             screen = json.loads((take / "take_screen_ctx.json").read_text())["screen"]
             assert "Focused fixture history" in screen and "Other split history" not in screen
     finally:
