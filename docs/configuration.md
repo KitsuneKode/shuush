@@ -90,7 +90,8 @@ The per-style steps, the model switch and the replacements follow [Hex](https://
 | Setting | Default | What it does |
 |---|---|---|
 | `PP_SMART_JOIN` | `1` | Fit a dictation into the text already in the field: a leading space when it continues a line, lowercase when it continues a sentence (names keep their capitals), no closing period when text follows the cursor on the same line, a list item written like the one above. Reads the input method's field text, else the AT-SPI text before the caret. Needs `trim = false` under `[output.post_process]` in `config.toml`. |
-| `PP_KEEP_ON_CLIPBOARD` | `1` | Also put each dictation on the clipboard, so it is never lost. `0` leaves your clipboard alone. |
+| `PP_KEEP_ON_CLIPBOARD` | `1` | Also put each dictation on the clipboard, so it is never lost. The copy waits until the daemon has typed or pasted the take (its paste owns the clipboard until then). `0` leaves your clipboard alone. |
+| `PP_CLIP_WAIT_MS` | 4000 + 15 per character, at most 25000 | How long that copy waits for the daemon's delivery before copying anyway. |
 | `PP_RELEASE_TAIL_MS` | `200` | Keep recording this long after you release push-to-talk, so the last syllable is not clipped. Skipped when the daemon has voxtype-fork's adaptive `release_tail_ms` (`shuush caps has release_tail_ms`) and it is set (in `[audio]` or as `VOXTYPE_RELEASE_TAIL_MS`), which does this natively. A daemon without it ignores both, so the tail applies. |
 
 To press Enter after a dictation, end it with the word "submit" and set `smart_auto_submit = true` under `[text]` in `config.toml` (a voxtype feature; in `PP_DELIVERY=shuush` mode, use `PP_SMART_AUTO_SUBMIT=1` in `postprocess.env` instead).
