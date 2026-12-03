@@ -271,6 +271,15 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
 
     hist = p["state"] / "history.jsonl"
     wait_until(lambda: hist.is_file() and len(hist.read_text().splitlines()) >= 1)
+    # delivery_start is stamped in the background (mark_bg): under load its
+    # Python start can land after everything above.
+    def stamped() -> bool:
+        try:
+            ts = json.loads((take_dir / "timing.json").read_text()).get("timestamps_ms", {})
+        except (OSError, ValueError):
+            return False
+        return all(ev in ts for ev in shuush_timing.EVENTS)
+    wait_until(stamped)
 
     # Verify per-take timing.json has all 7 monotonic timestamps in non-decreasing order.
     timing_doc = json.loads((take_dir / "timing.json").read_text())
