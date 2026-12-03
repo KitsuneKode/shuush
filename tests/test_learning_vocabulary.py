@@ -618,3 +618,40 @@ def test_ordinary_english_rules_stay_hints_and_config_toml_is_left_alone(tmp_pat
     toml_text = (conf / "config.toml").read_text(encoding="utf-8")
     assert '"spunning" = "spinning"' in toml_text
     assert '"way bar"' not in toml_text and '"go c"' not in toml_text and '"four four"' not in toml_text
+
+
+def test_edit_watch_learns_a_fix_to_a_one_word_take(tmp_path, monkeypatch):
+    conf, _state, rt, learn, _gate, ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
+    field_file = rt / "field_text.json"
+    target = {"pid": 1234, "class": "com.t3tools.T3Code", "title": "notes — T3 Code", "address": "0xabc"}
+    stream = [
+        {"before": "Meeting with Priya and Cobalt", "after": ""},
+        {"before": "Meeting with Priya and Kobalt", "after": ""},
+        {"before": "Meeting with Priya and Kobalt", "after": ""},
+    ]
+    step = {"i": 0}
+
+    def fake_reader():
+        idx = min(step["i"], len(stream) - 1)
+        step["i"] += 1
+        field_file.write_text(json.dumps(stream[idx]), encoding="utf-8")
+        return ew.im_field(field_path=field_file, rt=rt)
+
+    res = ew.watch_field("cobalt", "Cobalt", target, rt=rt, field_reader=fake_reader,
+                         active_addr_fn=lambda: "0xabc", ticks=(0, 0, 0), sleep_fn=lambda _s: None,
+                         notify_fn=lambda *a, actions=None, **k: "learn" if actions else "")
+    assert ("cobalt", "Kobalt") in res["accepted_prompt"]
+
+
+@pytest.mark.parametrize("field,baseline,want", [
+    ("Ask Cobalt", None, []),                                      # first look: the word is there
+    ("Cobalt and Cobalt", None, None),                             # not anchored: twice
+    ("Ask Kobalt", "Ask Cobalt", [("cobalt", "Kobalt")]),          # the word, and only it, changed
+    ("Ask Kobalt today", "Ask Cobalt", []),                        # other edits too: not a fix
+    ("Ask Zebra", "Ask Cobalt", []),                               # does not sound like it
+    ("Ask the team", "Ask Cobalt", []),                            # not a name
+    ("", "Ask Cobalt", None),                                      # sent or cleared
+])
+def test_one_word_hunks_are_anchored_on_the_first_look(tmp_path, monkeypatch, field, baseline, want):
+    _conf, _state, _rt, _learn, _gate, ew, _vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
+    assert ew.find_hunks("cobalt", "Cobalt", field, baseline) == want

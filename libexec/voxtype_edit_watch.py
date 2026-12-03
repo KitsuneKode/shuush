@@ -157,7 +157,8 @@ def _one_word(raw: str, ck: list[str], field: str, baseline: str | None) -> list
     if len(ops) != 1 or ops[0][0] != "replace" or (ops[0][1], ops[0][2]) != (at, at + 1):
         return [] if ck[0] in fk else None
     j1, j2 = ops[0][3], ops[0][4]
-    if j2 - j1 > 2:
+    # One word, or a two-word name ("Kuwai Shell"), never a word plus more text.
+    if j2 - j1 > 2 or (j2 - j1 == 2 and not all(w[:1].isupper() for w in fc[j1:j2])):
         return []
     meant = " ".join(fc[j1:j2]).strip(_STRIP)
     start = j1 == 0 or fc[j1 - 1][-1:] in ".!?"
