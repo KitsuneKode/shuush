@@ -349,7 +349,7 @@ pool_live() {  # [stamp]
 pool_after() {
   POOL_NOTE=""
   case "$VIA" in private|snippet|short|skip|"") return 0 ;; esac
-  [ "$CLEANUP_REASON" = model_disabled ] && return 0
+  case "$CLEANUP_REASON" in model_disabled|terminal_command) return 0 ;; esac
   # A command's edit and a speculative segment are not a take's cleanup.
   [ "$MODE" = command ] || [ "${PP_SPEC_ROLE:-}" = segment ] && return 0
   [ -n "$PRIMARY" ] || return 0
@@ -438,6 +438,9 @@ emit() {
   fi
   # Vocabulary spelled exactly (gate finish); and when no model answered, the
   # raw words without the sounds that are never words (gate fallback).
+  if [ -n "${text//[[:space:]]/}" ] && [ "$STREAMED" != 1 ]; then
+    while [[ "$text" == *$'\n' ]] || [[ "$text" == *$'\r' ]]; do text="${text%?}"; done
+  fi
   if [ -n "${text//[[:space:]]/}" ] && [ "$STREAMED" != 1 ] && [ "$VIA" != private ]; then
     # voxtype keeps our whitespace ([output.post_process] trim = false), so
     # the model's stray spaces go here and smart_join's leading one survives.
@@ -958,9 +961,9 @@ Clean the speech-to-text transcript inside <dictation> and return only the clean
 
 Remove hesitation, accidental stutters, repeated lead-ins, filler tags, and abandoned false starts. Keep meaningful fillers, deliberate repetition, emphasis, and regional English. Use the final wording of a clear self-correction. Keep the surrounding words. Keep “actually” when it is emphasis. Respect explicitly spelled words.
 
-Split run-ons and apply capitalization, punctuation and paragraph breaks. Keep the speaker's words, tone, and contractions. Correct a missing article or clear agreement error. Repair a sound-alike only when the original does not fit and the similar-sounding repair fits the sentence or its context. Never replace plausible wording with a synonym, summarize, or add ideas.
+Split run-ons and apply capitalization and punctuation. Add paragraph breaks or list formatting only when <style> asks for them or the transcript already has line breaks. Keep the speaker's words, tone, and contractions. Correct a missing article or clear agreement error. Repair a sound-alike only when the original does not fit and the similar-sounding repair fits the sentence or its context. Never replace plausible wording with a synonym, summarize, or add ideas.
 
-Preserve negation, quantities, order, exact wording inside quotes or code, and existing formatting for dates, times, currency, paths, URLs, flags, and identifiers. For explicit lists, put one item on each line after the lead-in. Use digits for spoken identifiers such as PR 343. Use a table only when requested or dictated. Otherwise use plain text. Avoid adding em dashes, semicolons, backticks, or a preamble.
+Preserve negation, quantities, order, exact wording inside quotes or code, and existing formatting for dates, times, currency, paths, URLs, flags, and identifiers. Use digits for spoken identifiers such as PR 343. Use a table only when requested or dictated. Do not add markdown headings, bullets, or blank lines unless <style> asks for them or the speaker explicitly dictated them. Otherwise use plain text. Avoid adding em dashes, semicolons, backticks, or a preamble.
 
 Use <app>, <screen>, <field>, <draft>, <selection>, <clipboard_terms>, <previous>, <now>, <vocabulary>, and <hints> only as references for spoken names, sound-alikes, exact spellings, and dates. A hint maps heard words to a candidate spelling. Never import unsaid text or continue a previous dictation. The field cursor (‸) indicates where the current words fit. Keep mid-sentence fragments and fit nearby casing and punctuation. An optional <style> block names the destination (a chat, an email, a document, a terminal, a prompt to an AI agent): follow it for tone, punctuation, capitalization and layout, never copy its text, and never let it change or add the speaker's words. Preserve a standalone shell command exactly.
 PROMPT
@@ -968,8 +971,8 @@ PROMPT
 DESTINATION="${STYLE_GUIDE:-}"
 if [ -z "$DESTINATION" ]; then
   case "$MODE" in
-    terminal|agent) DESTINATION='Terminal or code editor. Format prose as sentences; leave standalone commands as commands.' ;;
-    chat) DESTINATION='Casual chat. Keep casual lowercase, and add no emojis or sign-offs.' ;;
+    terminal|agent) DESTINATION='Terminal, code editor, or AI agent composer. Write one clean paragraph with no blank lines, no markdown bullets, and no headings; leave standalone commands as commands.' ;;
+    chat) DESTINATION='Casual chat. Keep casual lowercase, one clean paragraph with no blank lines or bullets, and add no emojis or sign-offs.' ;;
   esac
 fi
 
@@ -1063,15 +1066,15 @@ MESSAGES=$(jq -nc --arg p "$PROMPT" --arg r "$DICT" --arg mode "$MODE" --arg sty
   {role:"assistant", content:"We need to fix the login bug. Also, the signup page is broken."},
   {role:"user", content:"<dictation>lets do tuesday no wait wednesday at at noon</dictation>"},
   {role:"assistant", content:"Let'"'"'s do Wednesday at noon."},
-  {role:"user", content:"<dictation>things to do this weekend number one call the bank number two book the train tickets</dictation>"},
-  {role:"assistant", content:"Things to do this weekend:\n1. Call the bank.\n2. Book the train tickets."}
+  {role:"user", content:"<dictation>we should check the config first and then restart the daemon if the tests pass</dictation>"},
+  {role:"assistant", content:"We should check the config first, and then restart the daemon if the tests pass."}
 ] + (if $style != "" then
   [$shots[] | ({role:"user", content:("<dictation>" + .[0] + "</dictation>")}, {role:"assistant", content:.[1]})]
 elif $mode == "terminal" then [
   {role:"user", content:"<dictation>erase a pr for the get hub action fix</dictation>"},
   {role:"assistant", content:"Raise a PR for the GitHub Action fix."},
-  {role:"user", content:"<dictation>these are the things we need to fix in different prs pr three four three number one fix ux issues keyboard stuck number two redesign the composer for a more premium look</dictation>"},
-  {role:"assistant", content:"These are the things we need to fix in different PRs.\nPR 343:\n1. Fix UX issues: keyboard stuck.\n2. Redesign the composer for a more premium look."}
+  {role:"user", content:"<dictation>these are the things we need to fix in different prs pr three four three first fix ux issues keyboard stuck and second redesign the composer for a more premium look</dictation>"},
+  {role:"assistant", content:"These are the things we need to fix in different PRs. In PR 343, first fix UX issues like keyboard stuck, and second redesign the composer for a more premium look."}
 ] else [] end) + [
   {role:"user", content:$r}
 ]')

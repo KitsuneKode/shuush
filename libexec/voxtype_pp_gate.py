@@ -51,7 +51,7 @@ TSV = CONF / "corrections.tsv"
 
 # Heard forms that are real English. A blind replace breaks the sentence
 # where the word was actually meant ("I went swimming", "next year's plan").
-AMBIGUOUS = frozenset({"swimming", "piers", "codecs", "clawed", "next year's"})
+AMBIGUOUS = frozenset({"swimming", "piers", "codecs", "clawed", "next year's", "shush", "grog"})
 
 # Title tokens that are path clutter, not a name the speaker was reaching for.
 GENERIC = frozenset(
@@ -1541,13 +1541,13 @@ _FALLBACK_COMMON = frozenset(
     "new next night note notes nothing now number off often old once only open order other "
     "our out over own page part pass path people place plan play point post print project "
     "pull push put quick quite read real really right room run same save say see seem send "
-    "set setup shell should show side simple since small some something soon sort sound "
+    "set setup shell should show shush side simple since small some something soon sort sound "
     "start state still stop story study stuff such sure system take talk task tasks tell "
     "test text than that their them then there these they thing things think this those "
     "though thought three through time today together told too tool tools top try turn two "
     "under until update use used user using very want watch way ways week well went were "
     "what when where which while who why will window with without word words work working "
-    "world would write wrong year years your zero pulse".split()
+    "world would write wrong year years your zero pulse grog clawed".split()
 )
 
 
@@ -1569,8 +1569,7 @@ def _common_words() -> set[str]:
                     break
             except OSError:
                 continue
-        if not _COMMON:
-            _COMMON = set(_FALLBACK_COMMON)
+        _COMMON |= _FALLBACK_COMMON
     return _COMMON
 
 

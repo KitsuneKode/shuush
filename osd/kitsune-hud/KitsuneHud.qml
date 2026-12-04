@@ -512,6 +512,9 @@ Item {
         printErrors: false
     }
     FileView {
+        id: ppResultFile
+        blockAllReads: true
+        blockLoading: true
         path: root._runtimeDir + "/voxtype/pp_result"
         watchChanges: true
         printErrors: false
@@ -1023,9 +1026,16 @@ Item {
     // watches, in either order; give the marker a moment before deciding.
     Timer {
         id: exitGrace
-        interval: 80
+        interval: 60
         onTriggered: {
             outcomeFile.reload();
+            ppResultFile.reload();
+            const ppParts = (ppResultFile.text() || "").trim().split(" ");
+            if (ppParts.length >= 3) {
+                root.ppVia = ppParts[1] || "";
+                root.cleanupTake = ppParts[2] || "";
+                root.ppNote = P.cleanupNote(ppParts[3]);
+            }
             let rec = null, raw = "";
             try { rec = JSON.parse(outcomeFile.text()); raw = root.terminalOutcome(rec); } catch (e) {}
             // An older daemon's "ok" may have been a clipboard fallback: no check for it.
@@ -1039,7 +1049,7 @@ Item {
                 root._showNote({ kind: kind, at: Number(rec.at_ms) || Date.now(), take: String(rec.take_id || ""), limit: rec.limit_reached === true });
                 return;
             }
-            root.terminalLabel = raw === "output_complete" ? "Output complete" : root.wasCancelled ? P.line("cancelled") : "";
+            root.terminalLabel = raw === "output_complete" ? P.line("delivered") : root.wasCancelled ? P.line("cancelled") : "";
             if (root.terminalLabel) root.shownText = "";
             root.cancelArmed = false;
             root.confirmed = delivered;
@@ -1060,7 +1070,7 @@ Item {
     // Reduced motion: fade only.
     SequentialAnimation {
         id: exitSeq
-        PauseAnimation { duration: root.note !== null ? 0 : root.deliveredRaw || root.terminalLabel ? root.rawHoldMs : root.confirmed ? root.confirmHoldMs : 0 }
+        PauseAnimation { duration: root.note !== null ? 0 : root.deliveredRaw || root.wasCancelled ? root.rawHoldMs : root.confirmed || root.terminalLabel ? root.confirmHoldMs : 0 }
         ScriptAction { script: { root.wFrom = card.width; card.settled = false; } }
         ParallelAnimation {
             NumberAnimation { target: card; property: "morph"; to: root.reducedMotion ? 1.0 : 0.0; duration: root.reducedMotion ? 0 : 240; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeInOut }

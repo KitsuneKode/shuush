@@ -1114,15 +1114,20 @@ def pre_llm(text: str, steps: list[str] | tuple[str, ...] | None = None,
 
 # ── Destination styles ───────────────────────────────────────────────────
 
+_SINGLE_PARA_STEPS = ("punctuation", "disfluencies", "fillers", "backtrack", "entities", "numbers")
+
 STYLES: dict[str, dict] = {
     "chat": {
         "guide": "A chat message. Keep the speaker's casual tone and their lowercase start (names and I keep "
-                 "their capitals); light punctuation; "
+                 "their capitals); one clean paragraph with no blank lines, markdown bullets, or headings; "
+                 "keep line breaks only if already present in the transcript; light punctuation; "
                  "no greeting or sign-off they did not say; a one-line message ends without a period.",
         "shots": [["yeah that works for me see you at 8", "yeah that works for me, see you at 8"],
                   ["are you free tonight", "are you free tonight?"],
                   ["can we can we move it to uh friday no wait thursday", "can we move it to thursday?"]],
         "final_period": False,
+        "single_paragraph": True,
+        "steps": _SINGLE_PARA_STEPS,
     },
     "email": {
         "guide": "An email. A greeting goes on its own line ending with a comma, then a blank line; the body in "
@@ -1139,25 +1144,31 @@ STYLES: dict[str, dict] = {
     "code": {
         "guide": "A terminal or code editor. Commands, flags, paths and identifiers exactly as written; a "
                  "dictation that is one shell command stays lowercase with no closing period; prose as "
-                 "normal sentences.",
+                 "one clean paragraph with no blank lines, markdown bullets, or headings, keeping line breaks "
+                 "only if already present in the transcript.",
         "shots": [["git checkout -b feat/login", "git checkout -b feat/login"],
                   ["erase a pr for the get hub action fix", "Raise a PR for the GitHub Action fix."]],
         "command_case": True,
+        "single_paragraph": True,
+        "steps": _SINGLE_PARA_STEPS,
     },
     "agent": {
-        "guide": "A prompt to an AI assistant or coding agent. Clear sentences, one request per sentence; a "
-                 "question ends with a question mark; code identifiers, file names and commands verbatim; "
-                 "list items one per line.",
+        "guide": "A prompt to an AI assistant or coding agent. Write one clean paragraph with no blank lines, "
+                 "no markdown bullets, and no headings; keep line breaks only if already present in the "
+                 "transcript. Clear sentences; questions end with a question mark; code identifiers, file "
+                 "names and commands verbatim.",
         "shots": [["can you refactor the use auth hook so it doesn't re render on every key press",
                    "Can you refactor the useAuth hook so it doesn't re-render on every keypress?"],
                   ["so if you so if you see this what do you think we should do i want to install the dmg or "
                    "like run it in my current linux machine",
                    "So if you see this, what do you think we should do? I want to install the DMG or run it in my "
                    "current Linux machine."],
-                  ["these are the things we need to fix in different prs pr three four three number one fix "
-                   "ux issues keyboard stuck number two redesign the composer for a more premium look",
-                   "These are the things we need to fix in different PRs.\nPR 343:\n1. Fix UX issues: keyboard "
-                   "stuck.\n2. Redesign the composer for a more premium look."]],
+                  ["these are the things we need to fix in different prs pr three four three first fix "
+                   "ux issues keyboard stuck and second redesign the composer for a more premium look",
+                   "These are the things we need to fix in different PRs. In PR 343, first fix UX issues like "
+                   "keyboard stuck, and second redesign the composer for a more premium look."]],
+        "single_paragraph": True,
+        "steps": _SINGLE_PARA_STEPS,
     },
     "default": {
         "guide": "A text field: often a prompt to an AI agent, a message or a document. Full sentences; a "
@@ -1170,7 +1181,7 @@ STYLES: dict[str, dict] = {
 _TERMINALS = (r"ghostty|kitty|alacritty|foot|footclient|wezterm|konsole|xterm|.*terminal.*|tilix|terminator|st|urxvt|"
               r"(?:.*[-_])?term|ptyxis|kgx|blackbox|rio|contour|tabby")
 _EDITORS = r"neovide|cursor|code|code-oss|vscodium|zed|dev\.zed.*|jetbrains-.*|sublime_text|gvim|emacs|helix"
-_AGENT_APPS = r"com\.t3tools\.t3code|devin-desktop.*|claude|chatgpt|cursor-agent|warp"
+_AGENT_APPS = r"com\.t3tools\.t3code|t3[-_ ]?code|devin-desktop.*|claude(?:[-_ ]?desktop)?|chatgpt|codex|cursor-agent|warp"
 _CHAT_APPS = (r"zapzap|slack|discord|vesktop|webcord|telegram.*|whatsapp.*|signal.*|beeper.*|ferdium.*|franz.*|"
               r"element|fractal|nheko|teams.*|zulip|mattermost.*|caprine|.*messenger.*")
 _MAIL_APPS = (r"thunderbird|thunderbird-esr|betterbird|geary|evolution|mailspring|kmail|kmail2|claws-mail|evolution-mail|"
@@ -1187,7 +1198,7 @@ _SITE_RULES = [
              r"github|gitlab|linear|jira|reddit|stack overflow|pull request #\d|· issue #\d|merge request !\d"),
     ("code", r"localhost|codepen|codesandbox|stackblitz|replit"),
 ]
-_AGENT_TITLE = r"claude|codex|aider|gemini|opencode|crush|\bamp\b|goose|cursor-agent|✳|copilot"
+_AGENT_TITLE = r"claude|codex|aider|gemini|opencode|crush|\bamp\b|goose|cursor-agent|✳|copilot|t3[- ]?code|devin"
 
 
 def load_style_config(path: Path | None = None) -> dict:
@@ -1277,6 +1288,7 @@ def style_spec(family: str, cfg: dict | None = None) -> dict:
     base = dict(STYLES.get(family, STYLES["default"]))
     base.setdefault("polish", family not in ("chat", "code"))
     base.setdefault("model", True)
+    base.setdefault("single_paragraph", False)
     over = cfg.get(family)
     if isinstance(over, dict):
         if isinstance(over.get("guide"), str) and over["guide"].strip():
@@ -1285,7 +1297,7 @@ def style_spec(family: str, cfg: dict | None = None) -> dict:
         if isinstance(shots, list):
             base["shots"] = [s for s in shots if isinstance(s, list) and len(s) == 2
                              and all(isinstance(x, str) for x in s)][:4]
-        for flag in ("final_period", "command_case", "model", "polish"):
+        for flag in ("final_period", "command_case", "model", "polish", "single_paragraph"):
             if isinstance(over.get(flag), bool):
                 base[flag] = over[flag]
         steps = over.get("steps")
@@ -1411,11 +1423,40 @@ def restore_breaks(text: str, heard: str) -> str:
             continue
         pat = re.compile(r"[ \t]+(" + r"\W+".join(re.escape(w) for w in words) + r")(?![\w'’])", re.I)
         m = pat.search(t, pos)
+        if not m and len(words) > 1 and len(words[0]) >= 4:
+            pat1 = re.compile(r"[ \t]+(" + re.escape(words[0]) + r")(?![\w'’])", re.I)
+            m = pat1.search(t, pos)
         if not m:
             continue
         t = t[:m.start()] + brk + t[m.start(1):]
         pos = m.start() + len(brk)
     return t
+
+
+_MD_HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+")
+_MD_BULLET = re.compile(r"(?m)^[ \t]*[-*•][ \t]+")
+
+
+def enforce_single_paragraph(text: str, heard: str) -> str:
+    """Keep terminals, agent composers and chat messages to one clean paragraph:
+    no blank lines, no stray trailing newline, no unrequested markdown bullets
+    or headings; preserve line breaks only where the speaker dictated them."""
+    t = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    h = (heard or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not t:
+        return t
+    if not _MD_HEADING.search(h):
+        t = _MD_HEADING.sub("", t)
+    if not _MD_BULLET.search(h):
+        t = _MD_BULLET.sub("", t)
+    if "\n" in t:
+        t = re.sub(r"[ \t]*\n+[ \t]*", " ", t)
+        t = re.sub(r"[ \t]{2,}", " ", t).strip(" ")
+        if "\n" in h:
+            t = restore_breaks(t, h)
+    elif "\n" in h:
+        t = restore_breaks(t, h)
+    return t.rstrip("\n")
 
 
 def recase_names(text: str, names: list[str]) -> str:
@@ -1448,7 +1489,11 @@ def post_llm(text: str, heard: str, style: str = "default", cfg: dict | None = N
     spec = style_spec(style, cfg) if style in STYLES or cfg else STYLES.get(style, STYLES["default"])
     if not spec.get("command_case") and is_command(heard) and text.casefold() == heard.casefold():
         return heard
-    t = restore_breaks(restore_entities(text, heard), heard)
+    t = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    if spec.get("single_paragraph"):
+        t = enforce_single_paragraph(restore_entities(t, heard), heard)
+    else:
+        t = restore_breaks(restore_entities(t, heard), heard)
     if names:
         t = recase_names(t, names)
     if fallback:
@@ -1475,7 +1520,7 @@ def post_llm(text: str, heard: str, style: str = "default", cfg: dict | None = N
         last = re.split(r"(?<=[.!?])\s+", s)[-1]
         if s and s[-1].isalnum() and len(last.split()) >= 3 and _QUESTION_START.match(last):
             t = s + "?" + t[len(s):]
-    return t
+    return t.rstrip("\n")
 
 
 _ENTITY = re.compile(r"(?i)(?:https?://)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:https?://|www\.)\S+|"

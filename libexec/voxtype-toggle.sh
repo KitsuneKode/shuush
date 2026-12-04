@@ -243,8 +243,8 @@ profile_for() {
     if is_terminal_class "$class" || [ "$class" = neovide ]; then printf terminal; return; fi
     case "$class" in
         # Editors and agent apps: a composer that re-renders on every key, so one paste.
-        cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|devin-desktop*|jetbrains-*|obsidian) printf agent ;;
-        zapzap|slack|discord|vesktop|webcord|telegram*|whatsapp*|signal*|beeper*|ferdium*|franz*) printf chat ;;
+        cursor|code|code-oss|zed|dev.zed*|com.t3tools.t3code|t3-code|t3code|devin-desktop*|claude|claude-desktop|chatgpt|codex|warp|jetbrains-*|obsidian) printf agent ;;
+        zapzap|slack|discord|vesktop|webcord|telegram*|whatsapp*|signal*|beeper*|ferdium*|franz*|element|fractal|teams*|zulip|mattermost*|caprine|*messenger*) printf chat ;;
         zen*|firefox*|librewolf*|chromium*|google-chrome*|brave*|vivaldi*|microsoft-edge*|thorium*)
             # A browser: the site, from its window title.
             case "$title" in

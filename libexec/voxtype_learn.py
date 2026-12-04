@@ -114,22 +114,23 @@ _DICT_PATHS = (
     "/usr/share/dict/british-english",
 )
 _FALLBACK_COMMON = frozenset(
-    "about after again against all also always another any around back because been before "
-    "being between both build call came change check clean code come could create data day "
-    "different does done down each edit error even every example file files find first fix "
-    "from get give good great group hand have help here high home hooks hosts house how "
-    "idea into just keep know large last left less let life line lines list little live local "
-    "long look made make many may mean might mode more most move much must name need never "
-    "new next night note notes nothing now number off often old once only open order other "
-    "our out over own page part pass path people place plan play point post print project "
-    "pull push put quick quite read real really right room run same save say see seem send "
-    "set setup shell should show side simple since small some something soon sort sound "
-    "start state still stop story study stuff such sure system take talk task tasks tell "
-    "test text than that their them then there these they thing things think this those "
-    "though thought three through time today together told too tool tools top try turn two "
-    "under until update use used user using very want watch way ways week well went were "
-    "what when where which while who why will window with without word words work working "
-    "world would write wrong year years your zero".split()
+    "about after again against all also always another any around back bar because been before "
+    "being between both box branch build call came change check clawed clean clone cloud code "
+    "come commit could create cut data day diff different does done down each echo edit error "
+    "even every example fetch file files find first fix flux fox from get ghost give good great "
+    "grog group hand have head help here high home hooks hosts house how hyper idea into join "
+    "just keep kitty know land large last left less let life line lines list little live llama "
+    "local long look made make many may mean merge might mode more most move much must name need "
+    "never new next night note notes nothing now number off often old once only open order other "
+    "our out over own page part pass paste patch path people ping pipe place plan play point "
+    "post print project pull push put quick quite read real really right room run rust same save "
+    "say see seem send set setup shell should show shush side simple since small some something "
+    "soon sort sound spark split start stash state still stop story study stuff such sure swift "
+    "system tail take talk task tasks tell test text than that their them then there these they "
+    "thing things think this those though thought three through time today together told too "
+    "tool tools top try turn two under until update use used user using very want watch way ways "
+    "week well went were what when where which while who why will window wire with without word "
+    "words work working world would write wrong year years your zero".split()
 )
 
 
@@ -146,7 +147,7 @@ def _common_words() -> set[str]:
                         break
                 except OSError:
                     continue
-        _COMMON = loaded if loaded else set(_FALLBACK_COMMON)
+        _COMMON = loaded | _FALLBACK_COMMON
     return _COMMON
 
 

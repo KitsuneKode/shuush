@@ -37,10 +37,10 @@
   },
   {
     "role": "user",
-    "content": "<dictation>things to do this weekend number one call the bank number two book the train tickets</dictation>"
+    "content": "<dictation>we should check the config first and then restart the daemon if the tests pass</dictation>"
   },
   {
     "role": "assistant",
-    "content": "Things to do this weekend:\n1. Call the bank.\n2. Book the train tickets."
+    "content": "We should check the config first, and then restart the daemon if the tests pass."
   }
 ]

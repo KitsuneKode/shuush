@@ -221,6 +221,10 @@ try:
 except Exception:
     _gate = None                        # then nothing is released ungated (see release)
 try:
+    import shuush_format as _fmt
+except Exception:
+    _fmt = None
+try:
     import shuush_timing as _timing
 except Exception:
     _timing = None
@@ -275,6 +279,36 @@ class Emitter:
         return "".join(self.parts)
 
 
+_MD_HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+")
+_MD_BULLET = re.compile(r"(?m)^[ \t]*[-*•][ \t]+")
+
+
+def _is_single_paragraph_style() -> bool:
+    style = os.environ.get("PP_STYLE", "").strip().lower()
+    if not style:
+        return False
+    if _fmt is not None:
+        try:
+            return bool(_fmt.style_spec(style).get("single_paragraph", False))
+        except Exception:
+            pass
+    return style in ("agent", "code", "chat")
+
+
+def _clean_single_paragraph_chunk(chunk: str, raw: str) -> str:
+    if "\n" in raw:
+        return chunk.rstrip("\r\n")
+    lead_space = bool(chunk and chunk[0].isspace())
+    t = chunk.replace("\r\n", "\n").replace("\r", "\n")
+    t = _MD_HEADING.sub("", t)
+    t = _MD_BULLET.sub("", t)
+    t = re.sub(r"[ \t]*\n+[ \t]*", " ", t)
+    t = re.sub(r"[ \t]{2,}", " ", t).strip()
+    if not t:
+        return ""
+    return (" " + t) if lead_space else t
+
+
 def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> tuple[int, str]:
     first_byte_s = float(os.environ.get("PP_FIRST_BYTE_S", "2.5"))
     idle_s = float(os.environ.get("PP_IDLE_S", "2.0"))
@@ -290,6 +324,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
 
     aligner = Aligner(raw)
     out = Emitter(marker)
+    single_paragraph = _is_single_paragraph_style()
     pending = ""          # generated, not yet released
     in_think = False
     think_tail = ""       # the end of a reasoning block, kept to find "</think>" split across deltas
@@ -308,6 +343,10 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
         # model wrote it; the rest is typed as heard (fall_back).
         if _gate is None:
             return False
+        if single_paragraph:
+            chunk = _clean_single_paragraph_chunk(chunk, raw)
+            if not chunk.strip():
+                return True
         if not out.started:
             head = TAGS.sub("", chunk).lstrip()
             if PREAMBLE.match(head):

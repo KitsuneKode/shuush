@@ -8,6 +8,7 @@ PASS=0
 # Nothing here runs the real voxtype: every probe and `config set` goes to the fake
 # (tests/fixtures/fake-voxtype), and its answers are cached in a throwaway runtime dir.
 export SHUUSH_VOXTYPE_BIN="$ROOT/tests/fixtures/fake-voxtype"
+export SHUUSH_INSTALL_SKIP_TESTS=1
 RTD="$(mktemp -d)"
 export XDG_RUNTIME_DIR="$RTD"
 trap 'rm -rf "$RTD"' EXIT
@@ -201,6 +202,7 @@ HOME="$TMP4" XDG_CONFIG_HOME="$TMP4/.config" XDG_DATA_HOME="$TMP4/.local/share" 
 HOME="$TMP4" XDG_CONFIG_HOME="$TMP4/.config" XDG_DATA_HOME="$TMP4/.local/share" XDG_STATE_HOME="$TMP4/.local/state" \
   "$TMP4/.local/bin/shuush" wire-config >/dev/null
 
+printf '\nPP_SYNC_REPLACEMENTS=1\n' >> "$TMP4/.config/voxtype/postprocess.env"
 HOME="$TMP4" XDG_CONFIG_HOME="$TMP4/.config" XDG_STATE_HOME="$TMP4/.local/state" python3 - "$ROOT" "$TMP4/.config/voxtype/config.toml" <<'PY'
 import importlib.util, pathlib, sys, tomllib
 
@@ -350,7 +352,7 @@ ok "F9 release sleeps PP_RELEASE_TAIL_MS (default 200) unless a daemon that has 
 
 if python3 -m pytest --version >/dev/null 2>&1; then
   echo "=== 10. Pytest Suite (Queue, Single-jq, WPM, Re-clean, Clipboard Snippet, Inotify OSD) ==="
-  python3 -m pytest -q -p no:cacheprovider "$ROOT/tests"
+  env -u SHUUSH_INSTALL_SKIP_TESTS python3 -m pytest -q -p no:cacheprovider "$ROOT/tests"
   ok "Pytest dictation, capabilities, privacy and delivery suites passed"
 fi
 

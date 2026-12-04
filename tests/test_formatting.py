@@ -899,3 +899,153 @@ def test_an_answer_that_copies_the_style_guide_is_refused():
     # Said by the speaker: not a copy.
     said = "the body in full sentences please"
     assert not gate.echoes_style(said, "The body in full sentences, please.", "email")
+
+
+# ── Single-paragraph formatting for terminals, agent composers and chat ──
+
+@pytest.mark.parametrize("cls,title,mode,want", [
+    ("com.t3tools.T3Code", "T3 Code", "agent", "agent"),
+    ("t3-code", "T3 Code", "default", "agent"),
+    ("kitty", "✳ Claude Code", "terminal", "agent"),
+    ("kitty", "codex", "terminal", "agent"),
+    ("kitty", "~/Projects/rice", "terminal", "code"),
+    ("com.mitchellh.ghostty", "~/src", "terminal", "code"),
+    ("Slack", "#eng - Slack", "chat", "chat"),
+    ("discord", "Discord", "chat", "chat"),
+    ("vesktop", "Vesktop", "default", "chat"),
+    ("zapzap", "WhatsApp", "chat", "chat"),
+    ("Claude", "Claude", "default", "agent"),
+])
+def test_agent_terminal_and_chat_apps_resolve_to_single_paragraph_styles(cls, title, mode, want):
+    style = fmt.resolve_style(cls, title, mode, cfg={})
+    assert style == want
+    spec = fmt.style_spec(style, cfg={})
+    assert spec["single_paragraph"] is True
+    assert "lists" not in spec["steps"]
+
+
+@pytest.mark.parametrize("style", ["agent", "code", "chat"])
+def test_single_paragraph_strips_unrequested_blank_lines_bullets_headings_and_trailing_newline(style):
+    heard = "check the build log and restart the server then run the tests"
+    # Model invents headings, bullets, blank lines, and a stray trailing newline.
+    model_out = "## Plan\n\n- Check the build log.\n\n- Restart the server.\n* Then run the tests.\n\n"
+    out = fmt.post_llm(model_out, heard, style, cfg={})
+    assert "\n" not in out
+    assert not out.endswith("\n")
+    assert "##" not in out
+    assert "- " not in out and "* " not in out
+    assert "Check the build log." in out and "Restart the server." in out
+
+
+@pytest.mark.parametrize("style", ["agent", "code", "chat"])
+def test_single_paragraph_keeps_spoken_new_line_and_new_paragraph_only(style):
+    # Explicit spoken "new line" survives, while model-invented extra blank lines do not.
+    raw = "check the build log new line restart the server and run tests"
+    spec = fmt.style_spec(style, cfg={})
+    heard = fmt.pre_llm(raw, spec["steps"])
+    assert heard == "Check the build log\nRestart the server and run tests"
+    model_out = "Check the build log.\n\nRestart the server.\n\nAnd run tests.\n"
+    out = fmt.post_llm(model_out, heard, style, cfg={})
+    assert out == "Check the build log.\nRestart the server. And run tests."
+    assert "\n\n" not in out and not out.endswith("\n")
+
+    # Explicit spoken "new paragraph" keeps its blank line, but no trailing newline.
+    raw2 = "intro done new paragraph now the details"
+    heard2 = fmt.pre_llm(raw2, spec["steps"])
+    model_out2 = "Intro done.\n\nNow the details.\n"
+    out2 = fmt.post_llm(model_out2, heard2, style, cfg={})
+    assert out2 == "Intro done.\n\nNow the details."
+    assert not out2.endswith("\n")
+
+    # Trailing spoken "new line" never leaves a stray trailing newline that submits early.
+    raw3 = "check the build log new line"
+    heard3 = fmt.pre_llm(raw3, spec["steps"])
+    out3 = fmt.post_llm("Check the build log.\n", heard3, style, cfg={})
+    assert not out3.endswith("\n")
+
+
+@pytest.mark.parametrize("style", ["agent", "code", "chat"])
+def test_single_paragraph_does_not_auto_list_ordinals_or_numbers(style):
+    spec = fmt.style_spec(style, cfg={})
+    heard = "first check the build log second restart the server"
+    pre = fmt.pre_llm(heard, spec["steps"])
+    assert "\n" not in pre
+    assert "1." not in pre
+    heard2 = "two things one fix the auth bug and two update the config"
+    pre2 = fmt.pre_llm(heard2, spec["steps"])
+    assert "\n" not in pre2
+
+
+def test_docs_and_email_still_keep_lists_and_paragraph_breaks():
+    assert fmt.style_spec("docs", cfg={})["single_paragraph"] is False
+    assert fmt.style_spec("email", cfg={})["single_paragraph"] is False
+    assert "\n1." in fmt.pre_llm(
+        "two things one fix the auth bug and two update the config",
+        fmt.style_spec("docs", cfg={}).get("steps"),
+    )
+    out = fmt.post_llm("First paragraph.\n\nSecond paragraph.\n", "first paragraph second paragraph", "docs", cfg={})
+    assert out == "First paragraph.\n\nSecond paragraph."
+
+
+def test_stream_mode_collapses_unrequested_newlines_and_bullets_in_agent_style(monkeypatch):
+    import io
+    import voxtype_pp_stream as stream
+
+    monkeypatch.setenv("PP_STYLE", "agent")
+    deltas = ["## Steps\n\n", "- Check the build log.\n", "- Restart the server.\n"]
+    monkeypatch.setattr(
+        stream, "stream_deltas",
+        lambda *a, **k: iter([(d, None, None) for d in deltas] + [("", "stop", None)]),
+    )
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+    code, text = stream.run("http://fake", {}, "check the build log restart the server", "")
+    assert code == stream.EXIT_OK
+    assert "\n" not in text
+    assert "##" not in text and "- " not in text
+    assert not text.endswith("\n")
+
+
+def test_daemon_pipeline_keeps_agent_output_one_paragraph_without_trailing_newline(tmp_path):
+    import http.server
+    import threading
+
+    class FakeModel(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            reply = "Check the build log.\n\n- Restart the server.\n- Run the tests.\n\n"
+            body = json.dumps({"message": {"content": reply}, "done_reason": "stop"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), FakeModel)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        out = _daemon_run(
+            tmp_path,
+            "check the build log restart the server run the tests",
+            {"before": "", "after": ""},
+            env_lines=f'PP_ORDER="local"\nPP_LOCAL_URL="{url}"\nPP_LOCAL_MODEL="test"\n',
+        )
+    finally:
+        srv.shutdown()
+    assert "\n" not in out
+    assert not out.endswith("\n")
+    assert "- " not in out
+    assert "Check the build log." in out and "Restart the server." in out and "Run the tests." in out
+
+
+def test_hard_apply_never_rewrites_ordinary_words_like_shush_or_grog(monkeypatch, tmp_path):
+    table = tmp_path / "corrections.tsv"
+    table.write_text("shush\tshuush\tuser\t3\ngrog\tGroq\tuser\t3\n", encoding="utf-8")
+    monkeypatch.setattr(gate, "TSV", table)
+    monkeypatch.setattr(gate, "VOCAB_FILE", str(tmp_path / "vocabulary.txt"))
+    assert gate.hard_apply("Please shush the baby before the dog wakes up.") == \
+        "Please shush the baby before the dog wakes up."
+    assert gate.hard_apply("Pour a glass of grog.") == "Pour a glass of grog."
