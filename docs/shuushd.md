@@ -1,6 +1,6 @@
 # shuushd: the cleanup's Python steps in one warm process
 
-Status: built, 2026-12-04. Off by default (`PP_DAEMON=0`). The earlier
+Status: built, 2026-12-04. Off by default (`PP_DAEMON=0`); on for the owner since 2026-12-04. The earlier
 proposal (2026-12-03) is summarised at the end, with what changed and why.
 
 ## Why
@@ -155,9 +155,9 @@ the time and the reason (`connect`, `ack`, `stdin`, `timeout`, `stale`,
   answer or `shuush-call` is missing (every step then runs as a command), and
   when more than 5% of at least 20 steps missed. For example:
 
-      ✓ shuushd on: 214 steps served since 95 min ago, 0 missed today, prepare p90 21 ms
-      ✓ shuushd off (PP_DAEMON=0): each cleanup step starts Python (the service runs)
-      ! shuushd is not answering (PP_DAEMON=1; every step runs as a command)
+      [ok]   shuushd on: 23 steps served since 1 min ago, 0 missed today, prepare p90 30.1 ms
+      [ok]   shuushd off (PP_DAEMON=0): each cleanup step starts Python (the service runs)
+      [warn] shuushd is not answering (PP_DAEMON=1; every step runs as a command) — systemctl --user enable --now shuushd.service
 
 - `cat $XDG_RUNTIME_DIR/shuush/shuushd-miss.log`: one line per miss, the time
   and the reason; `shuushd.log` beside it has one counts-only line per step.
