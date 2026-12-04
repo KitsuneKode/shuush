@@ -69,8 +69,15 @@ A step is served only when the result cannot differ from the command's:
 - **The program** must be in the daemon's own libexec (a test's copied scripts,
   another checkout: the command runs).
 - **The interpreter**: the caller's `python3` on its `PATH` must be the daemon's.
-- **The locale** (`LC_ALL`, `LC_CTYPE`, `LANG`) must be the daemon's: Python
-  chose its stdio and file encodings from it at start.
+- **The locale**: Python chose its stdio and file encodings from
+  `LC_ALL` / `LC_CTYPE` / `LANG` at start. A caller with other values is
+  served when its `LC_CTYPE` exists here, has the daemon's codeset and is not
+  C or POSIX: the child sets it as Python's start would and gives stdio the
+  error handler Python would (`strict`, or `surrogateescape` for C.UTF-8).
+  This matters for the press: the toggle comes from the compositor with only
+  `LANG` set, while the service and voxtype run with `LC_ALL=C.UTF-8`. A C,
+  POSIX or missing locale (Python coerces it and turns on UTF-8 mode) runs
+  as a command.
 - **Variables read at import** (the daemon notes every key the warm imports
   read, plus `HOME` and the `XDG_*` directories): a caller with other values
   gets its modules imported again in its own child ("cold"; a test's sandbox).

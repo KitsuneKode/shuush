@@ -332,10 +332,41 @@ def test_a_program_outside_the_daemons_libexec_runs_as_a_command(tmp_path, clien
     assert d.status()["misses"] == {"program": 1}
 
 
-def test_another_locale_runs_as_a_command(tmp_path, client, daemon):
+def _utf8_locale() -> str | None:
+    """A generated UTF-8 locale other than C.UTF-8 (its stdio is strict)."""
+    try:
+        names = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout.split()
+    except OSError:
+        return None
+    return next((n for n in names if n.lower().endswith((".utf8", ".utf-8")) and not n.startswith("C.")), None)
+
+
+def test_another_name_for_a_utf8_locale_is_served_as_the_command_runs(tmp_path, client, daemon):
+    # The daemon runs with LC_ALL=C.UTF-8 (as voxtype does); the toggle comes
+    # from the compositor with only LANG set: stdio is strict there, not surrogateescape.
+    loc = _utf8_locale()
+    if not loc:
+        pytest.skip("no UTF-8 locale besides C.UTF-8 is generated here")
     env = sandbox(tmp_path)
     d = daemon(env)
-    other = dict(env, LANG="en_US.UTF-8")
+    other = {k: v for k, v in env.items() if k != "LC_ALL"}
+    other["LANG"] = loc
+    stdin = "naïve ✓\n".encode()
+    a = via_command(other, LIBEXEC / "shuushd.py", "probe", stdin=stdin)
+    same(a, via_client(client, other, d, LIBEXEC / "shuushd.py", "probe", stdin=stdin))
+    assert json.loads(a.stdout)["stdin_enc"] == ["utf-8", "strict"]
+    also = dict(env, LANG=loc)  # LC_ALL still wins: C.UTF-8 under another LANG
+    same(via_command(also, LIBEXEC / "shuushd.py", "probe"), via_client(client, also, d, LIBEXEC / "shuushd.py", "probe"))
+    assert d.status()["misses"] == {}
+    assert d.status()["served"] == 2
+
+
+@pytest.mark.parametrize("lc", ["C", "POSIX", "xx_YY.UTF-8"])
+def test_a_c_or_unknown_locale_runs_as_a_command(tmp_path, client, daemon, lc):
+    # Python coerces those at start (UTF-8 mode): only the command is that.
+    env = sandbox(tmp_path)
+    d = daemon(env)
+    other = dict(env, LC_ALL=lc)
     same(via_command(other, LIBEXEC / "shuushd.py", "probe"), via_client(client, other, d, LIBEXEC / "shuushd.py", "probe"))
     assert d.status()["misses"] == {"locale": 1}
 

@@ -79,9 +79,13 @@ ENTRIES = {
 # with other values gets its modules imported again in its own child.
 ALWAYS_IMPORT_KEYS = {"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
                       "XDG_CACHE_HOME", "VOXTYPE_SNIPPETS"}
-# Python chose its stdio and file encodings from these at start: a caller
-# with other values is not served (its command runs instead).
+# Python chose its stdio and file encodings from these at start. A caller
+# with other values is served when its LC_CTYPE has the daemon's codeset and
+# is not C or POSIX (the child sets it, and picks stdio's error handler, as
+# Python's start would: stdio_errors); otherwise its command runs.
 LOCALE_KEYS = ("LC_ALL", "LC_CTYPE", "LANG")
+# Locales whose stdio uses surrogateescape (CPython's coercion targets).
+COERCION_TARGETS = ("C.UTF-8", "C.utf8", "UTF-8")
 
 
 def runtime_dir() -> str:
@@ -594,8 +598,6 @@ def child(conn: socket.socket, stats_w: int, stats: Stats) -> None:
     base = os.path.basename(program)
     if os.path.dirname(program) != LIBEXEC or base not in ENTRIES:
         miss("program")
-    if any(env.get(k) != LOCALE_ENV.get(k) for k in LOCALE_KEYS):
-        miss("locale")
     if not same_python(env):
         miss("python")
     try:
@@ -612,6 +614,9 @@ def child(conn: socket.socket, stats_w: int, stats: Stats) -> None:
     os.environ.clear()
     os.environ.update(env)
     time.tzset()
+    in_errors = out_errors = stdio_errors(env)
+    if not in_errors:
+        miss("locale")
     if "tempfile" in sys.modules:
         sys.modules["tempfile"].tempdir = None
     if cold:
@@ -640,13 +645,11 @@ def child(conn: socket.socket, stats_w: int, stats: Stats) -> None:
             os.lseek(mfd, 0, os.SEEK_SET)
         os.dup2(mfd, fd)
         fds.append(mfd)
-    errors = sys.stdout.errors if sys.stdout else "strict"
-    in_errors = sys.stdin.errors if sys.stdin else errors
     enc = sys.stdout.encoding if sys.stdout else "utf-8"
     sys.stdin = sys.__stdin__ = io.TextIOWrapper(io.BufferedReader(io.FileIO(0, "rb", closefd=False)),
                                                  encoding=enc, errors=in_errors, newline="\n")
     sys.stdout = sys.__stdout__ = io.TextIOWrapper(io.BufferedWriter(io.FileIO(1, "wb", closefd=False)),
-                                                   encoding=enc, errors=errors, newline="\n")
+                                                   encoding=enc, errors=out_errors, newline="\n")
     sys.stderr = sys.__stderr__ = io.TextIOWrapper(io.BufferedWriter(io.FileIO(2, "wb", closefd=False)),
                                                    encoding=enc, errors="backslashreplace", newline="\n",
                                                    line_buffering=True)
@@ -701,6 +704,27 @@ def end_with_caller(conn: socket.socket) -> None:
     fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_ASYNC)
     if select.select([fd], [], [], 0)[0]:  # gone before the signal was armed
         gone()
+
+
+def stdio_errors(env: dict[str, str]) -> str | None:
+    """With the caller's environment applied: its LC_CTYPE set as Python's
+    start sets it, and the error handler Python's stdio would then use
+    (CPython config_get_stdio_errors). None when this process cannot be
+    what the command would be: a C or POSIX locale (coercion and UTF-8
+    mode), a locale that does not exist here, another codeset."""
+    import locale
+    if all(env.get(k) == LOCALE_ENV.get(k) for k in LOCALE_KEYS):
+        return sys.stdout.errors if sys.stdout else "strict"
+    if sys.flags.utf8_mode:  # the daemon itself started in a C locale
+        return None
+    try:
+        codeset = locale.nl_langinfo(locale.CODESET)
+        loc = locale.setlocale(locale.LC_CTYPE, "")
+    except (locale.Error, AttributeError):
+        return None
+    if loc in ("C", "POSIX") or locale.nl_langinfo(locale.CODESET) != codeset:
+        return None
+    return "surrogateescape" if loc in COERCION_TARGETS else "strict"
 
 
 def same_python(env: dict[str, str]) -> bool:
