@@ -136,10 +136,11 @@ S1_SYSTEM = (
     "clean the transcript to match those settings and output only the cleaned text."
 )
 
+# Restarts shuush_format's cues do not cover. The cues themselves ("no wait",
+# "sorry, I meant", "actually") are asked of shuush_format.pending_correction,
+# which knows "I mean it" and "it actually works" are not corrections.
 _SELF_CORRECTION_RE = re.compile(
-    r"\b(no,?\s+wait|wait,?\s+no|i\s+mean|actually|scratch\s+that|sorry|"
-    r"or\s+rather|let\s+me\s+rephrase|start\s+over|never\s?mind|"
-    r"make\s+(?:it|that)|correction)\b",
+    r"\b(let\s+me\s+rephrase|start\s+over|never\s?mind)\b",
     re.I,
 )
 _BACKTRACK_RE = re.compile(
@@ -223,6 +224,8 @@ def already_clean(text: str, hints: str = "", title_pair: str = "", mode: str = 
         return False
     if _CUES.search(text) or _TRAILING_SEND_RE.search(text) or ",," in text or " ," in text:
         return False
+    if _pending_correction(text):
+        return False
     sentences = [s.strip() for s in _SENTENCE.findall(text)]
     if "".join(sentences).replace(" ", "") != text.replace(" ", ""):
         return False
@@ -252,6 +255,16 @@ def already_clean(text: str, hints: str = "", title_pair: str = "", mode: str = 
             return False
         total += len(words)
     return 0 < total <= MAX_WORDS
+
+
+def _pending_correction(text: str) -> bool:
+    """A self-correction the rules left as said ("Redis for the queue, I mean
+    NATS"): only a model can tell what it replaces."""
+    if str(LIBEXEC) not in sys.path:
+        sys.path.insert(0, str(LIBEXEC))
+    import shuush_format
+
+    return shuush_format.pending_correction(text)
 
 
 def skip_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
@@ -293,7 +306,7 @@ def route_take(
         return {"tier": "local", "allow_cloud": True, "reason": "hints"}
     if _BACKTRACK_RE.search(src) or _BACKTRACK_RE.search(text):
         return {"tier": "local", "allow_cloud": True, "reason": "backtracking"}
-    if _SELF_CORRECTION_RE.search(src) or _SELF_CORRECTION_RE.search(text):
+    if _SELF_CORRECTION_RE.search(src) or _pending_correction(src) or _pending_correction(text):
         return {"tier": "local", "allow_cloud": True, "reason": "self_correction"}
     if _LIST_CUE_RE.search(src) or _LIST_CUE_RE.search(text) or LAYOUT_CUE.search(src):
         return {"tier": "local", "allow_cloud": True, "reason": "list"}

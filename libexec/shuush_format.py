@@ -233,12 +233,15 @@ def _sym(word: str) -> str:
 # mean") only when what follows lines up with what came before.
 _STRONG = ["no wait", "wait no", "oh wait", "no no wait", "scratch that", "strike that", "or rather",
            "let me rephrase", "no actually", "actually no", "oh no i mean", "no i mean", "no sorry",
-           "sorry no", "no make it", "no make that", "make that", "correction"]
+           "sorry no", "no make it", "no make that", "correction", "sorry i meant", "sorry i mean",
+           "no i meant", "oh sorry i meant", "i meant to say", "i mean to say", "what i meant was"]
 _WEAK = ["i mean", "sorry", "i meant"]
-# "actually" is mostly emphasis ("can you actually check"): it corrects only
-# when what follows says a slot again ("at 3, actually 4", "send it to Rahul,
-# actually to Priya") or is one or two words in place of the last ones.
-_CAUTIOUS = ["actually"]
+# "actually" is mostly emphasis ("can you actually check", "the build actually
+# passed") and "make that" an ordinary verb ("make that work"): they correct
+# only what is said again, a slot ("at 3, actually 4"), a restart ("send it to
+# Rahul, actually send it to Priya") or the same kind of word ("Friday,
+# actually Monday"), never a bare word in place of the last one.
+_CAUTIOUS = ["actually", "make that"]
 _MARK_RE = re.compile(
     r"(?<![\w'])(" + "|".join(re.escape(m).replace(r"\ ", r"[\s,]+") for m in
                               sorted(_STRONG + _WEAK + _CAUTIOUS, key=len, reverse=True)) + r")(?![\w'])[,.]?",
@@ -260,6 +263,20 @@ _FUNCTION = frozenset(
     "i we you they he she my our your their its let's lets do does did can could should would will "
     "not no".split())
 _PREPS = frozenset("at on to in by for with from until till before after around about into".split())
+# "I mean it", "I meant to call", "I meant no harm": the verb, not a cue.
+_MEAN_AFTER = frozenset("it that this what well no business every everything to".split())
+# "there's no wait time", "with no wait": the noun, not a cue.
+_NO_WAIT_BEFORE = frozenset(
+    "there's theres there is was with without zero has have had a be been are were means little".split())
+_NO_WAIT_AFTER = frozenset("time times list lists period periods required needed whatsoever involved".split())
+# "wait no longer", "wait no more than five minutes".
+_WAIT_NO_AFTER = frozenset("longer more further".split())
+# "scratch that off the list", "strike that from the record".
+_SCRATCH_AFTER = frozenset("off out from itch into onto with".split())
+_DETERMINERS = frozenset("the a an my our your their his her its this that these those".split())
+# Said before a slot again, they stand for what it names ("the one from Sneha",
+# "just to Priya").
+_LEAD_IN = frozenset("one ones just only".split())
 
 
 def _toks(s: str) -> list[tuple[str, int, int]]:
@@ -299,18 +316,88 @@ def _sentence_start(s: str, end: int) -> int:
     return m.end() if m else 0
 
 
+def _marker(m: re.Match) -> str:
+    return re.sub(r"[\s,.]+", " ", m.group(1).lower()).strip()
+
+
+def _cue_ok(text: str, m: re.Match) -> bool:
+    """The marker at `m` is the speaker taking words back, not the same
+    words used for what they mean ("I mean it", "no wait time")."""
+    marker = _marker(m)
+    prev, nxt = _prev_word(text, m.start()), _next_word(text, m.end())
+    if marker == "sorry" and (prev in _SORRY_BEFORE or nxt in _SORRY_AFTER):
+        return False
+    if marker.endswith(("i mean", "i meant")) and nxt in _MEAN_AFTER:
+        # "send it to Rahul, I meant to Priya": "to" says the slot again.
+        if nxt != "to" or not re.search(r"(?i)\bto\s+(?:[\w'-]+\s+){0,3}[\w'-]+[\s,.;]*$",
+                                         _clause_before(text, m.start())):
+            return False
+    if marker == "no wait" and (prev in _NO_WAIT_BEFORE or nxt in _NO_WAIT_AFTER):
+        return False
+    if marker == "wait no" and nxt in _WAIT_NO_AFTER:
+        return False
+    if marker in ("scratch that", "strike that") and nxt in _SCRATCH_AFTER:
+        return False
+    if marker == "actually" and prev in _ACTUALLY_BEFORE \
+            and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:m.start()], re.I):
+        return False
+    # "the tax correction applies": only "..., correction, ..." takes words back.
+    if marker == "correction" and not (re.search(r"[,.;:—-]\s*$", text[:m.start()])
+                                       or m.group(0).endswith((",", ".")) or prev in ("no", "sorry", "oh")):
+        return False
+    return True
+
+
+def _clause_before(text: str, end: int) -> str:
+    return text[_sentence_start(text, end):end]
+
+
+def correction_cues(text: str) -> list[tuple[int, int, int, int, str]]:
+    """Each cue that takes words back: (cue start, cue end, start of the
+    clause it corrects, end of what replaces it, marker). Only cues with
+    words on both sides; "I mean it" and "no wait time" are not cues."""
+    cues = []
+    for m in _MARK_RE.finditer(text or ""):
+        if not _cue_ok(text, m):
+            continue
+        start = _sentence_start(text, m.start())
+        if not text[start:m.start()].strip(" ,.;"):
+            if start == 0:
+                continue
+            start = _sentence_start(text, len(text[:start].rstrip(" .!?\n")))
+        nxt = re.search(r"[.!?](?=\s|$)|\n", text[m.end():])
+        end = m.end() + (nxt.start() if nxt else len(text) - m.end())
+        if not text[start:m.start()].strip(" ,.;") or not text[m.end():end].strip(" ,.;"):
+            continue
+        if _marker(m) in _CAUTIOUS and not _cautious_cue(text, m, end):
+            continue
+        cues.append((m.start(), m.end(), start, end, _marker(m)))
+    return cues
+
+
+def _cautious_cue(text: str, m: re.Match, end: int) -> bool:
+    """"Actually" or "make that" taking words back, not used as words ("the
+    build actually passed", "make that work"): set off by a pause, or followed
+    by a value said again ("make that six", "actually it's Milo")."""
+    if re.search(r"[,.;:—-]\s*$", text[:m.start()]) or m.group(0).endswith((",", ".")):
+        return True
+    right = text[m.end():end].strip(" ,").lower()
+    rt = _toks(right)
+    return bool(rt) and (bool(_kind(rt[0][0])) or right.startswith(_RESTART_LEADS))
+
+
+def pending_correction(text: str) -> bool:
+    """A self-correction is still in the text: the rules could not tell what
+    it replaces, so a model has to."""
+    return bool(correction_cues(text))
+
+
 def _backtrack_once(text: str) -> str:
     for m in _MARK_RE.finditer(text):
-        marker = re.sub(r"[\s,.]+", " ", m.group(1).lower()).strip()
+        marker = _marker(m)
         weak = marker in _WEAK
         right_full = text[m.end():]
-        if marker == "sorry":
-            if _prev_word(text, m.start()) in _SORRY_BEFORE or _next_word(text, m.end()) in _SORRY_AFTER:
-                continue
-        if marker in ("i mean", "i meant") and _next_word(text, m.end()) in ("it", "that", "this", "what", "well"):
-            continue
-        if marker == "actually" and _prev_word(text, m.start()) in _ACTUALLY_BEFORE \
-                and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:m.start()], re.I):
+        if not _cue_ok(text, m):
             continue
         # The clause being corrected: back to the sentence start; when the
         # marker opens a sentence ("at 4. No, actually ..."), the one before.
@@ -364,11 +451,13 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
             return None
     # "no, make it ten seconds": the lead-in is the speaker's, not text.
     rl = right.lower()
+    restated = False
     for lead in _RESTART_LEADS:
         if rl.startswith(lead) and len(rt) > len(lead.split()):
             cut = len(lead.split())
             right = right[rt[cut][1]:]
             rt, rk = _toks(right), rk[cut:]
+            restated = True
             break
     # A slot said again: "a meeting at 4 ... let's do it at 3:30" keeps the
     # meeting and changes the time.
@@ -377,6 +466,10 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
             continue
         tail = rk[j + 1:]
         if not tail or len(tail) > 4:
+            break
+        # The words before the slot go, so they must be the speaker's lead-in
+        # ("let's do it at 3:30"), not a new name ("ping Priya about it").
+        if any(k not in _FUNCTION and k not in _LEAD_IN and k not in lk for k in rk[:j]):
             break
         for q in range(len(lk) - 1, max(-1, len(lk) - 6), -1):
             if lk[q] == rk[j] and 0 < len(lk) - q - 1 <= 4 and _kind(lt[q + 1][0]) == _kind(rt[j + 1][0]):
@@ -401,6 +494,15 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
             if len(lk) - p > 9:
                 continue
             return left[:lt[p][1]] + right
+    # "Redis for the queue, sorry, NATS for the queue": the words said again
+    # at the end anchor what the new head words replace.
+    for n in range(min(len(rk) - 1, 6), 1, -1):
+        tail, h = rk[-n:], len(rk) - n
+        if h > 3 or all(k in _FUNCTION for k in tail) or any(k in _FUNCTION for k in rk[:h]):
+            continue
+        for s in range(len(lk) - n, h - 1, -1):
+            if lk[s:s + n] == tail and not any(k in _FUNCTION for k in lk[s - h:s]):
+                return left[:lt[s - h][1]] + right + left[lt[s + n - 1][2]:]
     # The same kind of thing again: a number, a weekday, a month.
     kind = _kind(rt[0][0])
     if kind:
@@ -424,13 +526,35 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
     head = 0
     while head < len(rk) and rk[head] not in _FUNCTION:
         head += 1
-    if cautious and not (head == len(rk) and head <= 2):
+    # "Max, actually it's Milo", "green, actually make it blue": the lead-in
+    # says the value again, so even a cautious cue replaces the last words.
+    if cautious and not (restated and head == len(rk) <= 2):
         return None
     if 1 <= head <= 3 and len(lk) >= head and all(k not in _FUNCTION for k in lk[-head:]):
         if weak and len(rk) > head and marker != "sorry" and head > 2:
             return None
+        if head == len(rk) and not restated and _other_candidate(lk, len(lk) - head):
+            return None
         return left[:lt[len(lk) - head][1]] + right
     return None
+
+
+def _other_candidate(lk: list[str], at: int) -> bool:
+    """A bare replacement could mean another word: in "use Redis for the
+    queue, I mean NATS" it is Redis or the queue. The words before the last
+    one, back over a determiner and a preposition, hold another noun."""
+    i = at - 1
+    # "the design team, I meant marketing": the team, or the design?
+    if i >= 1 and lk[i] not in _FUNCTION and (lk[i - 1] in _DETERMINERS or lk[i - 1] in _PREPS):
+        return True
+    while i >= 0 and lk[i] in _DETERMINERS:
+        i -= 1
+    if i < 0 or lk[i] not in _PREPS:
+        return False
+    i -= 1
+    while i >= 0 and lk[i] in _DETERMINERS:
+        i -= 1
+    return i > 0 and lk[i] not in _FUNCTION and lk[i] not in _PREPS
 
 
 # ── Emails, URLs, paths, flags ───────────────────────────────────────────

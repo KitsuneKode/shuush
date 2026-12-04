@@ -91,7 +91,7 @@ The pill waits for the model, so a typical take is shorter than with Groq. Wheth
 
 ## Found, not fixed
 
-- The rules turn "we should use redis for the queue sorry I meant nats for the queue" into "we should use Redis for the queue" before any model sees it (case `sc-02`; rules alone fail it too). The correction is lost.
+- ~~The rules turn "we should use redis for the queue sorry I meant nats for the queue" into "we should use Redis for the queue" before any model sees it (case `sc-02`; rules alone fail it too). The correction is lost.~~ Fixed on `feat/self-correct` (2026-12-05): "sorry, I meant" is one cue, words said again at the end anchor the change, an ambiguous correction is left for S1-mini, and the gate checks the answer against the readings of the correction. `selfcorrect-cues.jsonl` (40 cases): rules 28 → 40; S1-mini end to end, with `cleanup-hard` `sc-*`, 32 → 45 of 46.
 - S1-mini dropped "um and uh" together with the words around them in one long take (`long-04`: "the formatter stripped the and s"). The gate accepted it.
 
 ## Install (coordinator, while voxtype is idle)

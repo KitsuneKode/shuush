@@ -140,12 +140,41 @@ ORDINALS = frozenset(_ORDINAL_VAL)
 MARKERS = (
     ("no", "wait"),
     ("wait", "no"),
+    ("oh", "wait"),
     ("i", "mean"),
+    ("i", "meant"),
     ("scratch", "that"),
+    ("strike", "that"),
     ("or", "rather"),
     ("let", "me", "rephrase"),
     ("actually",),
 )
+# Cues a cut may end on. "Sorry" and "make that" are ordinary words too, so
+# they count only here, where the new words must follow the cut.
+TAKEBACK = tuple(sorted(MARKERS + (("sorry",), ("make", "that"), ("no", "make", "it")), key=len, reverse=True))
+# Said between the cue and the new words; they go with the cue.
+_TAKEBACK_LEADS = frozenset("make it that its lets say just".split())
+# A cut of these alone ("sorry, I meant") took nothing back.
+_CUE_WORDS = frozenset(w for m in TAKEBACK for w in m) | {"oh", "so", "um", "uh"}
+# Keys around a cue that make it the plain words ("I mean it", "no wait
+# time", "scratch that off", "I'm sorry for"): see shuush_format._cue_ok.
+_NOT_CUE_AFTER = {
+    ("i", "mean"): frozenset("it that this what well no business every everything to".split()),
+    ("i", "meant"): frozenset("it that this what well no business every everything to".split()),
+    ("no", "wait"): frozenset("time times list lists period periods required needed whatsoever involved".split()),
+    ("wait", "no"): frozenset("longer more further".split()),
+    ("scratch", "that"): frozenset("off out from itch into onto with".split()),
+    ("strike", "that"): frozenset("off out from itch into onto with".split()),
+    ("sorry",): frozenset("for about to that but im if".split()),
+}
+_NOT_CUE_BEFORE = {
+    ("no", "wait"): frozenset("theres there is was with without zero has have had a be been are were means little".split()),
+    ("sorry",): frozenset("im am so very really be feel felt was were is are say said not".split()),
+    ("actually",): frozenset(
+        "i we you they he she it is are was were am be been im were youre theyre hes shes its thats "
+        "theres whats can could would should will do does did dont didnt doesnt not never have has had "
+        "ive weve just really so".split()),
+}
 # A leading affix that flips the meaning. "in" + "visible" is not a mishearing
 # the way "de" + "bounce" is. "de" is intentionally not in this list.
 FLIP_PREFIX = ("un", "in", "im", "non", "dis", "ir", "il")
@@ -408,6 +437,34 @@ def _contains_marker(keys: list[str], strict: bool = False) -> bool:
     return False
 
 
+def _takeback_cut(keys: list[str], i1: int, i2: int, strict: bool = False) -> bool:
+    """keys[i1:i2] is what the speaker took back: the abandoned words, then
+    the cue ("Tuesday sorry I meant"). The new words are after the cut, so a
+    cut that ends the take, starts on the cue ("I mean NATS") or is the cue
+    alone (both versions typed) is not one."""
+    span = keys[i1:i2]
+    if i2 >= len(keys) or len(span) < 2:
+        return False
+    for marker in TAKEBACK:
+        if strict and marker == ("actually",):
+            continue
+        n = len(marker)
+        for a in range(len(span) - n, 0, -1):
+            if tuple(span[a:a + n]) != marker:
+                continue
+            after = span[a + n:]
+            # The aligner may keep the first copy of a restart and cut the
+            # second: "ping [Rahul no wait ping] Priya".
+            if after and not (all(k in _TAKEBACK_LEADS for k in after)
+                              or keys[i1 - len(after):i1] == after):
+                continue
+            nxt = after[0] if after else keys[i2]
+            if nxt in _NOT_CUE_AFTER.get(marker, ()) or span[a - 1] in _NOT_CUE_BEFORE.get(marker, ()):
+                continue
+            return any(k not in _CUE_WORDS for k in span[:a])
+    return False
+
+
 def _stutter_at(keys: list[str], p: int) -> bool:
     """keys[p] is part of an accidental run ("fast fast fast fetch"), not a
     word people repeat on purpose (DOUBLES_KEEP: "had had", "no no no")."""
@@ -445,7 +502,7 @@ def delete_ok(keys: list[str], i1: int, i2: int, surfaces: list[str] | None = No
     # speaker took it back and restarted ("I do not want blue no wait green").
     if negated and len(span) >= 3 and tuple(span[-2:]) in {("no", "wait"), ("wait", "no"), ("i", "mean")}:
         return True
-    if _contains_marker(span, strict=negated) and (
+    if _takeback_cut(keys, i1, i2, strict=negated) and (
             not negated or (i2 < len(keys) and keys[i2] == span[0])):
         return True
     # A false start: the speaker restarts with the same word ("we have we
@@ -1104,6 +1161,16 @@ def _negation_cut_ok(raw: str, rw: list, rk: list[str], i1: int, i2: int) -> boo
 
 
 def output_invariants_ok(raw: str, out: str) -> bool:
+    """_invariants_ok against the heard text, or against one reading of a
+    self-correction in it ("thirty seconds, make that forty five" may lose
+    its 30) that takes back no negation."""
+    if _invariants_ok(raw, out):
+        return True
+    return any(_invariants_ok(reading, out)
+               for reading in _closest_readings(raw, tokens(out), keep_negations=True))
+
+
+def _invariants_ok(raw: str, out: str) -> bool:
     """Whole-output faithfulness, judged span by span against the heard text.
 
     1. A negation may change only where the speaker took the words back: a
@@ -1363,9 +1430,70 @@ def constrain(raw: str, model: str, pairs: list[tuple[str, str]] | None = None) 
     if not rw or not mw:
         return model
     pair_rows = pairs_for_call(pairs)
+    # A self-correction the rules left for the model: its answer stands when
+    # it is a faithful cleanup of one way the correction reads.
+    for reading in _closest_readings(raw, mw):
+        out, faithful = _constrain(reading, tokens(reading), model, mw, pair_rows)
+        if faithful:
+            return out
+    return _constrain(raw, rw, model, mw, pair_rows)[0]
+
+
+# A take's readings are ranked by the words they share with the answer; only
+# the closest few go through the span gate.
+_READINGS_TRIED = 4
+# How far back from a cue a correction may reach, in words.
+_READING_REACH = 24
+
+
+def _closest_readings(raw: str, mw: list[Tok], keep_negations: bool = False) -> list[str]:
+    model_keys = {t.key for t in mw}
+    found = [(r, gone) for r, gone in _readings(raw)
+             if not (keep_negations and any(t.key in NEGATIONS for t in tokens(gone)))]
+    found.sort(key=lambda rg: len({t.key for t in tokens(rg[0])} ^ model_keys))
+    return [r for r, _ in found[:_READINGS_TRIED]]
+
+
+def correction_readings(raw: str) -> list[str]:
+    """The take as it reads with each self-correction resolved: the words
+    after the cue in place of some words before it. "use Redis for the queue,
+    I mean NATS" reads "use NATS for the queue" or "use Redis for the NATS";
+    every reading keeps the new words and everything outside the clause."""
+    return [r for r, _ in _readings(raw)]
+
+
+def _readings(raw: str) -> list[tuple[str, str]]:
+    """(reading, the words it takes back) for correction_readings."""
+    import shuush_format as fmt
+    readings: list[tuple[str, str]] = []
+    for c0, c1, start, end, _marker in fmt.correction_cues(raw)[:3]:
+        left = tokens(raw[start:c0])
+        new = raw[c1:end].strip(" ,;")
+        n, n_new = len(left), len(tokens(new))
+        if not left or not n_new:
+            continue
+        rest = raw[end:]
+        for p in range(max(0, n - _READING_REACH), n):
+            head = raw[:start + left[p].start]
+            for q in range(p + 1, n + 1):
+                # A replacement in the middle of the clause is a word or a few
+                # for as many: "Tuesday at noon, I mean Wednesday".
+                if q < n and (n_new > 4 or q - p > n_new + 1):
+                    continue
+                kept = raw[start + left[q].start:c0].strip(" ,;") if q < n else ""
+                gone = raw[start + left[p].start:start + left[q - 1].end]
+                readings.append((head + new + (" " + kept if kept else "") + rest, gone))
+    return readings
+
+
+def _constrain(raw: str, rw: list[Tok], model: str, mw: list[Tok],
+               pair_rows: list[tuple[str, str]]) -> tuple[str, bool]:
+    """The span gate: model text with any span that is not a real repair put
+    back, and whether every span passed."""
     raw_keys = [t.key for t in rw]
     raw_surfaces = [t.surface for t in rw]
     pieces: list[tuple] = []
+    faithful = True
     sm = difflib.SequenceMatcher(a=raw_keys, b=[t.key for t in mw], autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "equal":
@@ -1376,31 +1504,37 @@ def constrain(raw: str, model: str, pairs: list[tuple[str, str]] | None = None) 
                     if start < j1 + k:
                         pieces.append(("m", start, j1 + k))
                     pieces.append(("r", i1 + k, i1 + k + 1))
+                    faithful = False
                     start = j1 + k + 1
             if start < j2:
                 pieces.append(("m", start, j2))
         elif op == "delete":
             if not delete_ok(raw_keys, i1, i2, raw_surfaces) and not _discourse_cut(raw_keys[i1:i2], model, mw, j1, raw_keys, i2):
                 pieces.append(("d", i1, i2))
+                faithful = False
         elif op == "insert":
             keys = [t.key for t in mw[j1:j2]]
             if insert_ok(keys):
                 pieces.append(("m", j1, j2))
+            else:
+                faithful = False
         else:
             rk, mk = raw_keys[i1:i2], [t.key for t in mw[j1:j2]]
             if _drops_contraction(rw[i1:i2], mw[j1:j2]):
                 pieces.append(("r", i1, i2))
+                faithful = False
             elif _piece_ok(rk, mk, pair_rows, raw_keys, i1):
                 pieces.append(("m", j1, j2))
             else:
                 covered = _cover(rk, mk, pair_rows, raw_keys, i1, j1)
                 if covered is None:
                     pieces.append(("r", i1, i2))
+                    faithful = False
                 else:
                     pieces.extend(covered)
     if not pieces:
-        return raw
-    return _stitch(raw, rw, model, mw, pieces)
+        return raw, False
+    return _stitch(raw, rw, model, mw, pieces), faithful
 
 
 def title_hint(raw: str, title: str) -> tuple[str, str] | None:
