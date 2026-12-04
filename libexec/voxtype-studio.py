@@ -593,13 +593,13 @@ def load_history(limit: int = 2000) -> list[dict]:
 
 
 PROVIDERS: list[dict[str, str]] = [
-    {"id": "groq", "label": "Groq #1", "model": "qwen/qwen3.8-27b (warm proxy)", "secret": "GROQ_API_KEY"},
+    {"id": "local", "label": "Local Ollama (recommended)", "model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M (S1-mini by Superwhisper, CPU)", "secret": ""},
+    {"id": "groq", "label": "Groq #1", "model": "qwen/qwen3.8-27b (scheduled 100/day 2026-12-14)", "secret": "GROQ_API_KEY"},
     {"id": "groq2", "label": "Groq #2", "model": "qwen/qwen3.8-27b (backup key)", "secret": "GROQ_API_KEY2"},
     {"id": "openrouter", "label": "OpenRouter", "model": "gemma-4-31b-it:free / 26b", "secret": "OPENROUTER_API_KEY"},
     {"id": "opencode", "label": "OpenCode", "model": "deepseek-v4.1-flash (credits)", "secret": "OPENCODE_API_KEY"},
     {"id": "cerebras", "label": "Cerebras", "model": "qwen-3.8-27b", "secret": "CEREBRAS_API_KEY"},
     {"id": "mistral", "label": "Mistral", "model": "mistral-small-latest", "secret": "MISTRAL_API_KEY"},
-    {"id": "local", "label": "Local Ollama", "model": "qwen3:4b-instruct-2507-q4_K_M", "secret": ""},
 ]
 PROVIDER_BY_ID = {p["id"]: p for p in PROVIDERS}
 
@@ -3043,9 +3043,9 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         mrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         mlbl = Gtk.Label(label="Local Ollama model", xalign=0)
         mlbl.add_css_class("kpi-label")
-        self.local_model_entry = Gtk.Entry(placeholder_text="qwen3:4b", hexpand=True)
+        self.local_model_entry = Gtk.Entry(placeholder_text="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M", hexpand=True)
         self.local_model_entry.add_css_class("input-field")
-        self.local_model_entry.set_text(read_env_flag("PP_LOCAL_MODEL", "qwen3:4b"))
+        self.local_model_entry.set_text(read_env_flag("PP_LOCAL_MODEL", "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"))
         self.local_model_entry.connect("activate", self._on_save_local_model)
         msave = Gtk.Button(label="Save")
         msave.add_css_class("btn-secondary")
@@ -3324,7 +3324,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         return pop
 
     def _current_provider_order(self) -> list[str]:
-        raw = read_env_flag("PP_ORDER", "local groq").split()
+        raw = read_env_flag("PP_ORDER", "local").split()
         seen: list[str] = []
         for p in raw:
             if p in PROVIDER_BY_ID and p not in seen:
@@ -3545,7 +3545,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
             if hasattr(self, "offline_sw"):
                 self.offline_sw.set_active(self._current_provider_order() == ["local"])
             if hasattr(self, "local_model_entry"):
-                self.local_model_entry.set_text(read_env_flag("PP_LOCAL_MODEL", "qwen3:4b"))
+                self.local_model_entry.set_text(read_env_flag("PP_LOCAL_MODEL", "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"))
             if hasattr(self, "osd_pos_btns"):
                 pos = read_toml_str("osd", "position", "bottom-center")
                 if pos in self.osd_pos_btns:
@@ -3562,7 +3562,7 @@ class VoxtypeStudioWindow(Adw.ApplicationWindow):
         else:
             self.kpi_latency.set_text("—")
         self.sparkline.set_values(latencies)
-        self.kpi_prov_pill.set_text(read_env_flag("PP_ORDER", "local groq").split()[0])
+        self.kpi_prov_pill.set_text(read_env_flag("PP_ORDER", "local").split()[0])
 
         pairs = learn.load()
         suggs = suggest_from_history(self.history, pairs)

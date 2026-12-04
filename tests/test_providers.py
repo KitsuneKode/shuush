@@ -140,13 +140,13 @@ def test_a_quota_change_is_said_once_and_its_end_too(pool, tmp_path):
     note = lambda s, b, u: said.append(s)  # noqa: E731
     pool.record("GROQ_API_KEY", "groq", 429, {}, GROQ_TPD, now=now)
     pool.record("GROQ_API_KEY2", "groq2", 429, {}, GROQ_TPD, now=now)
-    hm = time.strftime("%H:%M", time.localtime(round(now + 432.5)))
-    assert pool.announce("backup", "groq", "openrouter", now=now, notify=note) == f"Cleanup is using the backup model until {hm}"
+    until_text = pool.when(round(now + 432.5), now)
+    assert pool.announce("backup", "groq", "openrouter", now=now, notify=note) == f"Cleanup is using the backup model {until_text}"
     assert pool.announce("backup", "groq", "openrouter", now=now + 30, notify=note) == ""
     assert (tmp_path / "state/shuush/providers-notice").exists()
     pool.record("OPENROUTER_API_KEY", "openrouter", 429, {}, '{"error":{"code":"free-models-per-day"}}', now=now)
     line = pool.announce("off", "groq", "passthrough", now=now + 40, notify=note)
-    assert line == f"Cleanup is off until {hm}: words are typed as heard"
+    assert line == f"Cleanup is off {until_text}: words are typed as heard"
     assert pool.announce("", "groq", "groq", now=now + 600, notify=note) == "Cleanup is back on the main model"
     assert pool.announce("", "groq", "groq", now=now + 700, notify=note) == ""
     assert len(said) == 3 and not (tmp_path / "state/shuush/providers-notice").exists()
@@ -337,11 +337,11 @@ def test_blocked_cloud_uses_local_and_records_the_model(tmp_path, take_env):
         def do_POST(self):
             paths.append(self.path)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert body["model"] == "qwen3:4b-instruct-2507-q4_K_M"
-            assert body["think"] is False
+            assert body["model"] == "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+            assert body["raw"] is True
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b'{"model":"local-actual-model","message":{"content":"Send the report on Monday."},"done_reason":"stop"}')
+            self.wfile.write(b'{"model":"local-actual-model","response":"Send the report on Monday.","done_reason":"stop"}')
 
         def log_message(self, *_):
             pass
@@ -359,7 +359,7 @@ def test_blocked_cloud_uses_local_and_records_the_model(tmp_path, take_env):
         server.shutdown()
         server.server_close()
         thread.join()
-    assert paths == ["/api/chat"]
+    assert paths == ["/api/generate"]
     assert out == "Send the report on Monday."
     assert pill[1] == "local" and pill[3].strip() == "backup"
     hist = tmp_path / "state/voxtype/history.jsonl"
@@ -396,6 +396,7 @@ def test_slow_groq_goes_straight_to_local(tmp_path, take_env):
         conf = tmp_path / "config/voxtype"
         (conf / "postprocess.env").write_text(
             f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            'PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"\n'
             'PP_GROQ_TIMEOUT_MS=500\nPP_KEEP_ON_CLIPBOARD=0\n')
         # If a direct retry were attempted, record it without going online.
         direct_log = tmp_path / "home/direct"
@@ -455,7 +456,10 @@ def test_a_leading_line_of_only_punctuation_is_not_typed(tmp_path, take_env, rep
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     conf = tmp_path / "config/voxtype/postprocess.env"
-    conf.write_text(f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:{server.server_port}"\nPP_KEEP_ON_CLIPBOARD=0\n')
+    conf.write_text(
+        f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:{server.server_port}"\n'
+        'PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"\nPP_KEEP_ON_CLIPBOARD=0\n'
+    )
     try:
         out, _ = run_take(tmp_path, take_env)
     finally:
@@ -497,6 +501,7 @@ def test_a_long_take_keeps_a_slow_groq_answer_over_a_failed_local_hedge(tmp_path
         url = f"http://127.0.0.1:{server.server_port}"
         (tmp_path / "config/voxtype/postprocess.env").write_text(
             f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            'PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"\n'
             'PP_LOCAL_RESERVE_MS=2500\nPP_KEEP_ON_CLIPBOARD=0\nPP_STREAM=0\n')
         try:
             out, pill = run_take(tmp_path, take_env, text=" ".join(words))

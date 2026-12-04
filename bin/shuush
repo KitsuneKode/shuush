@@ -179,7 +179,25 @@ doctor() {
   sd_label="$(jq -r '.label // "shuushd: no answer from shuushd.py doctor"' <<<"$sd_json" 2>/dev/null)"
   sd_hint="$(jq -r '.hint // ""' <<<"$sd_json" 2>/dev/null)"
   check "shuushd" '[ "$sd_status" = ok ]' "$sd_label" "$sd_hint"
-  check "llm_ready"    '[ -f "$CONF/secrets.env" ] || curl -fsS --max-time 1 http://127.0.0.1:11434/api/tags' "LLM provider configured (secrets.env or local Ollama)" "open shuush studio -> Settings -> API keys or enable Offline mode"
+  local pp_order pp_local_url pp_local_model
+  pp_order="$(sed -n 's/^PP_ORDER="\?\([^"#]*\)"\?.*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1 || true)"
+  pp_order="${pp_order:-local}"
+  pp_local_url="$(sed -n 's/^PP_LOCAL_URL="\?\([^"#]*\)"\?.*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1 || true)"
+  pp_local_url="${pp_local_url:-http://127.0.0.1:11434}"
+  pp_local_model="$(sed -n 's/^PP_LOCAL_MODEL="\?\([^"#]*\)"\?.*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1 || true)"
+  pp_local_model="${pp_local_model:-hf.co/superwhisper/s1-mini-GGUF:Q4_K_M}"
+  check "local_first"  'case "$pp_order" in local|local\ *) true;; *) false;; esac' \
+    "Cleanup is local-first (PP_ORDER=\"$pp_order\", model $pp_local_model)" \
+    "set PP_ORDER=\"local\" in $CONF/postprocess.env: Groq's free tier is scheduled to drop to 100 req/day (10/min) on 2026-12-14; cloud stays a fallback after local"
+  case " $pp_order " in
+    *" local "*)
+      check "llm_ready" 'curl -fsS --max-time 1 "$pp_local_url/api/tags" | jq -e --arg m "$pp_local_model" ".models[]? | select(.name == \$m or .model == \$m)"' \
+        "Local cleanup model ready ($pp_local_model on $pp_local_url)" \
+        "start Ollama on 127.0.0.1:11434, then: ollama pull $pp_local_model (S1-mini by Superwhisper, 484 MB; docs/models.md)" ;;
+    *)
+      check "llm_ready" '[ -f "$CONF/secrets.env" ]' "LLM provider configured (secrets.env)" \
+        "open shuush studio -> Settings -> API keys, or set PP_ORDER=\"local\"" ;;
+  esac
 
   local deliv_json d_mode d_eff d_worker d_handoff d_foe d_esafe
   deliv_json="$(python3 -I "$LIBEXEC/shuush_deliver.py" doctor-info 2>/dev/null || echo '{"mode":"daemon","effective":"daemon","worker_active":false,"handoff_capable":false,"fallback_on_empty":null,"empty_safe":true}')"

@@ -372,6 +372,10 @@ def test_spoken_punctuation_reaches_cleanup_and_delivery(tmp_path, box, cloud, p
     assert result.stdout == want
     if provider != "offline":
         assert len(calls) == 1
-        assert f"<dictation>{want}</dictation>" in json.loads(calls[0])["messages"][-1]["content"]
+        req = json.loads(calls[0])
+        if "messages" in req:
+            assert f"<dictation>{want}</dictation>" in req["messages"][-1]["content"]
+        else:
+            assert f"\n{want}<|im_end|>" in req["prompt"]
     else:
         assert not calls

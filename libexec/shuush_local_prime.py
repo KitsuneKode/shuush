@@ -11,7 +11,12 @@ import sys
 import time
 
 PREFIX = Path(__file__).with_name("shuush_local_prefix.json")
-CPU_MODEL = "qwen3:1.7b"
+CPU_MODEL = "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+AUTO_PREWARM_MODELS = frozenset({CPU_MODEL, "qwen3:1.7b"})
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 
 def setting(config: str, name: str, default: str = "") -> str:
@@ -33,18 +38,40 @@ def take_current(runtime: Path, take: str) -> bool:
         runtime / "sensitive_field").exists()
 
 
-def prime_body(model: str) -> bytes:
+def prime_endpoint(model: str) -> str:
+    import shuush_speed as speed
+
+    return "/api/generate" if speed.is_s1_mini(model) else "/api/chat"
+
+
+def prime_body(model: str, config: str | None = None) -> bytes:
+    import shuush_speed as speed
+
+    keep_alive = speed.local_keep_alive(env_text=config)
+    if speed.is_s1_mini(model):
+        return json.dumps({
+            "model": model,
+            "prompt": speed.s1_prompt("Ready.", style="default", mode="default"),
+            "raw": True,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "options": {"temperature": 0, "num_ctx": 2048, "num_gpu": 0, "num_predict": 1,
+                        "stop": ["<|im_end|>", "<|endoftext|>"]},
+        }).encode()
     messages = json.loads(PREFIX.read_text())
     messages.append({"role": "user", "content": "<dictation>Ready.</dictation>"})
     return json.dumps({
-        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "30m",
+        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": keep_alive,
         "options": {"temperature": 0, "num_ctx": 4096, "num_gpu": 0, "num_predict": 1},
     }).encode()
 
 
 def prime(runtime: Path, take: str, config: str) -> None:
-    model = setting(config, "PP_LOCAL_MODEL")
-    enabled = setting(config, "PP_LOCAL_PREWARM", "1" if model == CPU_MODEL else "0")
+    import shuush_speed as speed
+
+    model = setting(config, "PP_LOCAL_MODEL", CPU_MODEL)
+    auto = "1" if (model in AUTO_PREWARM_MODELS or speed.is_s1_mini(model)) else "0"
+    enabled = setting(config, "PP_LOCAL_PREWARM", auto)
     url = setting(config, "PP_LOCAL_URL", "http://127.0.0.1:11434")
     if enabled != "1" or not model or model.lower().endswith((":cloud", "-cloud")):
         return
@@ -61,12 +88,12 @@ def prime(runtime: Path, take: str, config: str) -> None:
         time.sleep(0.04)
     else:
         return
-    body = prime_body(model)
+    body = prime_body(model, config=config)
     if not take_current(runtime, take) or not idle():
         return
     with subprocess.Popen(
         ["curl", "-q", "-fs", "--noproxy", "*", "--connect-timeout", "0.2", "--max-time", "12",
-         "-H", "Content-Type: application/json", "--data-binary", "@-", url + "/api/chat"],
+         "-H", "Content-Type: application/json", "--data-binary", "@-", url + prime_endpoint(model)],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ) as request:
         try:

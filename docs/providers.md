@@ -6,45 +6,35 @@ provider here must not train on it. Saved history, outcome logs and
 `corrections.tsv` stay on this computer; a take's hints (only the learned
 mishearings that occur in that take) and the vocabulary go with the request.
 
-Checked on 2026-11-30. Free tiers change every few months: check the
+Checked on 2026-12-05. Free tiers change every few months: check the
 provider's own page before relying on a number here.
 
-## The free chain
+## Local-first default (recommended)
 
 ```sh
-PP_ORDER="groq local"
+PP_ORDER="local"
+PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"   # S1-mini by Superwhisper (Q4_K_M, CPU)
+PP_LOCAL_NUM_GPU=0
 ```
 
 | # | Provider and model | Free limit | Keeps or trains on your words | Measured here |
 |---|---|---|---|---|
-| 1 | **Groq** free, `qwen/qwen3.8-27b` | 1,000 requests and 200,000 tokens a day: about 60 takes at ~3,000 tokens each | Keeps nothing by default (logs up to 30 days only for abuse or reliability); Zero Data Retention can be turned on | 414 ms typical, 1.1 s slow (349 takes); the model the prompt was tuned on |
-| 2 | **This computer**, `qwen3:4b-instruct-2507-q4_K_M` (Ollama) | none | Never leaves the computer | see below; always there, so a take is never typed raw only because a quota ran out |
+| 0 | **Rules** (`shuush_format`, the gate, widened `already_clean`) | none | Never leaves the computer | 2 ms; short clean takes skip the model |
+| 1 | **This computer**, `hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` (**S1-mini** by **Superwhisper**, Ollama, CPU) | none | Never leaves the computer | 175–224 ms p50, 254–760 ms p95 model time on CPU; 711 MB RAM, 0 VRAM; 5.90% WER on the 106-case bench (rules 7.40%) |
+| opt | **Groq** free, `qwen/qwen3.8-27b` (fallback only) | **Scheduled for 2026-12-14: 100 requests a day, 10 a minute** (announced; Groq's rate-limit page still listed 1,000 a day on 2026-12-04, so treat it as scheduled until the page changes); 200k tokens a day | Keeps nothing by default (Zero Data Retention optional) | 414 ms typical, 1.1 s slow (349 takes to 2026-11-30); never called unless listed in `PP_ORDER` |
 
-Groq has a 2.5-second deadline, 10 ms more for each word past 40 (at most
-6 s). `PP_GROQ_TIMEOUT_MS` overrides it. The warm proxy and direct route
-share this deadline. A reachable proxy that times out or runs out of quota
-hands off to the next provider. A refused proxy connection can retry direct.
-A key the provider refuses (401 or 403) is skipped until `secrets.env`
-changes: the pool notes the file's modification time (it never reads the file
-for this) and tries the key again once that time is different. A key out of
-credit (402) is tried again after half an hour.
+Shuush routes every take to the cheapest path that is good enough:
+- **Rules only** for short clean takes, trivial 1–2 word takes, and numbers-only takes.
+- **Local model** (`hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` on CPU, `num_gpu = 0`) for self-corrections, backtracking, lists, filler-heavy takes, long takes (>18 words), `email`/`docs` styles, and domain takes. `Super+Ctrl+E` / Do-key edit commands (`MODE=command`) automatically use `PP_LOCAL_COMMAND_MODEL` (`qwen3:4b-instruct-2507-q4_K_M`) because S1-mini is a transcript normalizer rather than a chat model.
+- **Optional cloud fallback** (e.g. `PP_ORDER="local groq openrouter"`): never enabled by default. When configured after `local`, `PP_CLOUD_FALLBACK=hard` (default) calls cloud **only** when `local` is unavailable and the take is long or hard, so short takes never burn cloud quota.
 
-The local model is added after the cloud ones on its own
-(`PP_LOCAL_FALLBACK=1`), and it is a hedge, not a queue: when the cloud has
-not answered `PP_HEDGE_MS` (900 ms) after it was asked, the local model starts
-too, and the first answer the gate accepts is typed. A cloud call that fails
-starts it at once. A local model that is not loaded is never waited for (a
-cold load takes seconds; the idle primer loads it after the take). A take
-longer than `PP_LOCAL_MAX_WORDS` (40) is cleaned locally in chunks of whole
-sentences; a chunk it does not finish in the take's budget stays as heard.
-`PP_HEDGE_MS=0` turns the hedge off: the local model then waits its turn,
-with `PP_LOCAL_RESERVE_MS` (2.8 s) of the budget kept for it. When every model
-fails, the gate's rules still remove restarts, false starts, fillers and
-spelled or "no, …" corrections before the words are typed. `pp.log` notes each
-hedge as counts only (`hedge winner=… cloud_ms=… local_ms=…`).
+Ollama's `keep_alive` is matched to voxtype's `idle_unload_secs` in `config.toml` (fallback `120s`; override with `PP_LOCAL_KEEP_ALIVE`), so the local model unloads automatically and costs 0 MB RAM / 0 MB VRAM at rest. `voxtype-live-osd.sh` pre-warms it on CPU at key-down when `local` is first, hiding the 1–2 s cold load while you speak.
+
+When cloud is placed first (opt-in legacy chains such as `PP_ORDER="groq local"`), Groq keeps its 2.5-second deadline (+10 ms per word past 40, max 6 s; `PP_GROQ_TIMEOUT_MS` overrides), and the local hedge (`PP_HEDGE_MS=900`) still races slow cloud calls. A key the provider refuses (401 or 403) is skipped until `secrets.env` changes; a key out of credit (402) is tried again after half an hour.
 
 Sources: [Groq rate limits](https://console.groq.com/docs/rate-limits),
-[Groq data](https://console.groq.com/docs/your-data).
+[Groq data](https://console.groq.com/docs/your-data),
+[Local-first benchmark (2026-12-04)](LOCAL-FIRST-2026-12-04.md).
 
 ### Measured offline
 
@@ -103,29 +93,29 @@ Projects that pool many free tiers behind one endpoint send your words to
 whichever provider has room, including ones that train on them. Not a fit
 for private dictation.
 
-## Setting up the free chain
+## Setting up local-first cleanup
 
 1. **Local model** (once). Ollama on loopback, its models in the cache:
 
    ```sh
-   df -h ~/.cache          # leave 15 GB free after the 2.5 GB download
+   df -h ~/.cache          # S1-mini Q4_K_M is ~484 MB; leave comfortable free space
    OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 \
      OLLAMA_MODELS="$HOME/.cache/kw/models/ollama" ollama serve
    # in another terminal:
+   OLLAMA_HOST=127.0.0.1:11434 ollama pull hf.co/superwhisper/s1-mini-GGUF:Q4_K_M   # S1-mini by Superwhisper, 484 MB
+   # For Super+Ctrl+E edits (S1-mini is not a chat model):
    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3:4b-instruct-2507-q4_K_M
    ```
 
    A user service with the same environment keeps it running after login.
-   The idle primer warms the CPU model's shared cleanup prompt even when
-   cloud comes first.
-2. **Groq** free key as `GROQ_API_KEY` ([keys](https://console.groq.com/keys)).
-   Optionally turn on Zero Data Retention under Settings → Data Controls.
-3. Set `PP_ORDER="groq local"` in `~/.config/voxtype/postprocess.env`.
+   `voxtype-live-osd.sh` pre-warms the CPU model at key-down and Ollama
+   unloads it after voxtype's `idle_unload_secs` window.
+2. Set `PP_ORDER="local"` and `PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"` in `~/.config/voxtype/postprocess.env` (both are now the defaults).
+3. *(Optional)* Add a cloud key in `secrets.env` and set `PP_ORDER="local groq openrouter"` only if you want fallback for long/hard takes when Ollama is stopped.
 
-Cloudflare Workers AI was dropped on 2026-12-03: its key was refused and a
-slow Groq call now goes straight to the local model. A `cloudflare` left in
-`PP_ORDER` is ignored, and a `CLOUDFLARE_API_TOKEN` left in `secrets.env` is
-never read.
+Cloudflare Workers AI was dropped on 2026-12-03: its key was refused and
+any `cloudflare` left in `PP_ORDER` is ignored (`CLOUDFLARE_API_TOKEN` is
+never read).
 
 ## Adding a key
 

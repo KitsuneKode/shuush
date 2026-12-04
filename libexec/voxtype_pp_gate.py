@@ -2228,9 +2228,10 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
     name_hint = "; ".join(f'"{said}" -> {spelling}' for said, spelling in dict.fromkeys(unsure))
     hints = "; ".join(filter(None, (hint_line(hard, mode=mode, cls=cls), field_hint(hard, field_str), name_hint)))
     short = mode != "command" and is_trivial(hard, hints, title_pair)
-    clean = mode != "command" and skip_clean(hard, hints, title_pair, mode)
+    wants_style_model = style in ("email", "docs") and len(hard.split()) > 2
+    clean = mode != "command" and not wants_style_model and skip_clean(hard, hints, title_pair, mode)
     has_context = any((field_str, screen_str, draft_str, sel_str, clip_terms))
-    if not short and not clean and format_on and not has_context:
+    if not short and not clean and not wants_style_model and format_on and not has_context:
         # One simple sentence with conventional words can use the same
         # punctuation rule as the offline fallback. Contextual terms still
         # get a model pass.
@@ -2238,6 +2239,18 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         if punctuated != hard and skip_clean(punctuated, hints, title_pair, mode):
             hard = punctuated
             clean = True
+    import shuush_speed as speed_mod
+    numbers_only = is_numbers_only(hard) if mode != "command" else False
+    route = speed_mod.route_take(
+        hard,
+        raw=stripped,
+        style=style,
+        mode=mode,
+        hints=hints,
+        title_pair=title_pair,
+        trivial=short or clean,
+        numbers_only=numbers_only,
+    )
     memory = ""
     if mode != "command" and req.get("include_vocab"):
         from shuush_memory import context
@@ -2254,8 +2267,11 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
         "private_why": "",
         "stripped": stripped,
         "snippet": None,
-        "numbers_only": is_numbers_only(hard) if mode != "command" else False,
+        "numbers_only": numbers_only,
         "trivial": short or clean,
+        "route": route["tier"],
+        "route_reason": route["reason"],
+        "route_allow_cloud": route["allow_cloud"],
         "heard": heard,
         "hard": hard,
         "hard_framed": neutralize_tags(hard),

@@ -30,13 +30,46 @@ INOTIFY_PID=""
 ACTIVE=""
 
 # Reload the provider order per take so changes in Studio apply at once.
+local_keep_alive() {
+  if [ -n "${PP_LOCAL_KEEP_ALIVE:-}" ]; then
+    printf '%s' "$PP_LOCAL_KEEP_ALIVE"
+    return
+  fi
+  local secs
+  secs=$(sed -n 's/^[[:space:]]*idle_unload_secs[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF/config.toml" 2>/dev/null | tail -1)
+  if [ -n "$secs" ] && [ "$secs" -gt 0 ] 2>/dev/null; then
+    printf '%ss' "$secs"
+  else
+    printf '120s'
+  fi
+}
+
 warm_cloud() {
-  PP_ORDER="local groq"
+  PP_ORDER="local"
+  PP_LOCAL_URL="${SHUUSH_LOCAL_URL:-http://127.0.0.1:11434}"
+  PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+  PP_LOCAL_NUM_GPU="0"
+  PP_LOCAL_KEEP_ALIVE=""
   # shellcheck source=/dev/null
   [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
-  # Groq: open/refresh the proxy's keep-alive TLS connection while the user talks.
-  # hold: keep it fresh for the whole take (released at idle); OpenRouter's
-  # too when it is a fallback, so no provider path starts with a handshake.
+  # Pre-warm the local CPU model while the user speaks only when local is first
+  # in PP_ORDER, using voxtype's own idle_unload_secs window so it costs nothing at rest.
+  case "$PP_ORDER" in
+    local|local\ *)
+      if [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] \
+         && [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]]; then
+        jq -nc --arg m "$PP_LOCAL_MODEL" --arg ka "$(local_keep_alive)" --arg g "${PP_LOCAL_NUM_GPU:-0}" \
+          '{model:$m, keep_alive:$ka}
+           + (if ($g | ascii_downcase) == "gpu" or $g == "-1" or ($g | ascii_downcase) == "auto" then {}
+              elif ($g | test("^[0-9]+$")) then {options:{num_gpu:($g | tonumber)}}
+              else {options:{num_gpu:0}} end)' \
+          | curl -fsS --noproxy '*' --connect-timeout 0.2 --max-time 15 "$PP_LOCAL_URL/api/generate" \
+              -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1 &
+      fi
+      ;;
+  esac
+  # Groq: open/refresh the proxy's keep-alive TLS connection while the user talks
+  # only when a cloud provider is configured in PP_ORDER.
   local also=""
   case " $PP_ORDER " in *" openrouter "*) also="&also=openrouter" ;; esac
   case " $PP_ORDER " in *" groq "*|*" groq2 "*|*" openrouter "*)

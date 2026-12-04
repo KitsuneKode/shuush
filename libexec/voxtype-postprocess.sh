@@ -851,11 +851,14 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (if .model == false then "0" else "1" end),
   "x" + (.names // "" | tostring),
   "x" + (.vocab // "" | tostring),
-  "x" + (.memory // "" | tostring)
+  "x" + (.memory // "" | tostring),
+  "x" + (if .route_allow_cloud then "1" else "0" end),
+  "x" + (.route_reason // "" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
     PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
-    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB MEMORY <<<"$prep_tsv"
+    STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB MEMORY \
+    ROUTE_ALLOW_CLOUD ROUTE_REASON <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
   has_snip="${has_snip#x}"
@@ -895,6 +898,8 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   printf -v PP_NAMES '%b' "${PP_NAMES#x}"
   printf -v VOCAB '%b' "${VOCAB#x}"
   printf -v MEMORY '%b' "${MEMORY#x}"
+  ROUTE_ALLOW_CLOUD="${ROUTE_ALLOW_CLOUD#x}"
+  printf -v ROUTE_REASON '%b' "${ROUTE_REASON#x}"
 else
   emit_private
 fi
@@ -1146,13 +1151,18 @@ sane() {
 }
 
 # Providers, tried in PP_ORDER (from ~/.config/voxtype/postprocess.env):
-#   local — Ollama HTTP API on this machine, pinned to CPU. The small reserve
-#           model is primed after cleanup while the recorder is idle.
-#   groq  — cloud, bring-your-own key in secrets.env.
+#   local — Ollama HTTP API on this machine, pinned to CPU by default.
+#           Default model: S1-mini by Superwhisper (hf.co/superwhisper/s1-mini-GGUF:Q4_K_M).
+#   groq, openrouter, ... — optional cloud fallback after local when configured
+#           explicitly (used only for long or hard takes when local is unavailable).
 # A provider that is down fails fast (connection refused) and the next runs.
-PP_ORDER="local groq"
+PP_ORDER="local"
 PP_LOCAL_URL="${SHUUSH_LOCAL_URL:-http://127.0.0.1:11434}"
-PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"
+PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+PP_LOCAL_COMMAND_MODEL="qwen3:4b-instruct-2507-q4_K_M"
+PP_LOCAL_NUM_GPU="0"
+PP_LOCAL_KEEP_ALIVE=""
+PP_CLOUD_FALLBACK="hard"
 PP_LOCAL_TIMEOUT=6
 PP_LOCAL_RESERVE_MS=2800
 PP_LOCAL_FALLBACK=1
@@ -1394,24 +1404,78 @@ parse_answer() {
     out=$(jq -r "$2" <<< "$1" 2>/dev/null | strip_think)
 }
 
+local_keep_alive() {
+    if [ -n "${PP_LOCAL_KEEP_ALIVE:-}" ]; then
+        printf '%s' "$PP_LOCAL_KEEP_ALIVE"
+        return
+    fi
+    local secs
+    secs=$(sed -n 's/^[[:space:]]*idle_unload_secs[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF/config.toml" 2>/dev/null | tail -1)
+    if [ -n "$secs" ] && [ "$secs" -gt 0 ] 2>/dev/null; then
+        printf '%ss' "$secs"
+    else
+        printf '120s'
+    fi
+}
+
 try_local() {
     guard_private
     # The offline route accepts only the local process, even if proxy
     # variables are present in the environment.
     [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return
-    [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]] || return
-    local t answer
+    local lmodel="$PP_LOCAL_MODEL"
+    if [ "$MODE" = command ] && [[ "${lmodel,,}" == *s1-mini* ]]; then
+        lmodel="${PP_LOCAL_COMMAND_MODEL:-qwen3:4b-instruct-2507-q4_K_M}"
+    fi
+    [[ "${lmodel,,}" != *-cloud && "${lmodel,,}" != *:cloud ]] || return
+    local t answer ka ngpu
     t=$(cap_sec "${PP_LOCAL_TIMEOUT:-6}")
     if awk -v t="$t" 'BEGIN{exit !(t+0 < 0.4)}'; then
         return
     fi
-    answer=$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$PP_LOCAL_MODEL" '{model:$m,
+    ka=$(local_keep_alive)
+    ngpu="${PP_LOCAL_NUM_GPU:-0}"
+    if [ "$MODE" != command ] && [[ "${lmodel,,}" == *s1-mini* ]]; then
+        local styling="semi-formal" structure="prose" context="general" s_key="${STYLE:-$MODE}"
+        case "${s_key,,}" in
+            email) context="email" ;;
+            docs) structure="lists" ;;
+        esac
+        local s1_sys s1_prompt
+        s1_sys='You are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text.'
+        s1_prompt="<|im_start|>system
+${s1_sys}<|im_end|>
+<|im_start|>user
+[Styling: ${styling}] [Structure: ${structure}] [Context: ${context}]
+${raw//'<|'/<}<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+"
+        answer=$(jq -nc --arg p "$s1_prompt" --arg m "$lmodel" --arg ka "$ka" --arg ngpu "$ngpu" '{
+                model:$m, prompt:$p, raw:true, stream:false, keep_alive:$ka,
+                options:({temperature:0, num_ctx:2048, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber),
+                          stop:["<|im_end|>", "<|endoftext|>"]}
+                         + (if ($ngpu | ascii_downcase) == "gpu" or $ngpu == "-1" or $ngpu == "auto" then {}
+                            elif ($ngpu | test("^[0-9]+$")) then {num_gpu:($ngpu | tonumber)}
+                            else {num_gpu:0} end))}' \
+            | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/generate" --data-binary @- 2>/dev/null)
+        parse_answer "$answer" 'if .done_reason == "length" then empty else .response // empty end'
+        CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}
+        return
+    fi
+    answer=$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$lmodel" --arg ka "$ka" --arg ngpu "$ngpu" '{model:$m,
             messages:$msgs,
-            stream:false, think:false, keep_alive:"30m",
-            options:{temperature:0, num_ctx:4096, num_gpu:0, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}}' \
+            stream:false, think:false, keep_alive:$ka,
+            options:({temperature:0, num_ctx:4096, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}
+                     + (if ($ngpu | ascii_downcase) == "gpu" or $ngpu == "-1" or $ngpu == "auto" then {}
+                        elif ($ngpu | test("^[0-9]+$")) then {num_gpu:($ngpu | tonumber)}
+                        else {num_gpu:0} end))}' \
         | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null)
     parse_answer "$answer" 'if .done_reason == "length" then empty else .message.content // empty end'
-    CLEANUP_MODEL=${CLEANUP_MODEL:-$PP_LOCAL_MODEL}
+    CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}
 }
 
 try_groq() {
@@ -1577,8 +1641,9 @@ hedge_wanted() {
 local_helper() {  # dir delay_ms: start the local model (background)
   printf '%s' "$MESSAGES_LOCAL" > "$1/messages"
   printf '%s' "${RAW_FRAMED:-$raw}" > "$1/raw"
-  python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "$TOTAL_DEADLINE_MS" \
-    --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" </dev/null >/dev/null 2>>"$PP_LOG" &
+  PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" \
+    python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "$TOTAL_DEADLINE_MS" \
+    --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" --style "${STYLE:-}" --mode "$MODE" </dev/null >/dev/null 2>>"$PP_LOG" &
   HEDGE_LPID=$!
 }
 # The loop's gate and sanity check on one answer; `out` holds it gated.
@@ -1717,6 +1782,18 @@ for provider in $PP_ORDER; do
             [ -z "$HEDGE_DONE" ] || continue
             if (( RAW_WORDS > PP_LOCAL_MAX_WORDS )) && [ "$MODE" != command ]; then local_chunked; else try_local; fi ;;
         groq|groq2|cerebras|opencode|mistral|openrouter)
+            if [ "$PRIMARY" = local ] && [ "$MODE" != command ]; then
+                case "${PP_CLOUD_FALLBACK:-hard}" in
+                    0|off|never)
+                        printf '%(%T)T  route  skip %s (cloud fallback off)\n' -1 "$provider" >> "$PP_LOG"
+                        continue ;;
+                    hard)
+                        if [ "${ROUTE_ALLOW_CLOUD:-0}" != 1 ]; then
+                            printf '%(%T)T  route  skip %s (local-only take: %s)\n' -1 "$provider" "${ROUTE_REASON:-short}" >> "$PP_LOG"
+                            continue
+                        fi ;;
+                esac
+            fi
             if hedge_wanted; then hedged_call "try_$provider"; else "try_$provider"; fi ;;
         *) continue ;;
     esac

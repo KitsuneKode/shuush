@@ -55,36 +55,49 @@ LIBEXEC = Path(__file__).resolve().parent
 
 # Ordinary words only. No nouns that name things in code or on screen, no
 # words seen as mishearings ("erase", "film", "bounce", "heater", "deluded",
-# "race", "great" for "grate"...), no spoken punctuation ("period", "comma").
+# "race", "great" for "grate"...), no new homophone of a word already here
+# ("two", "four", "write", "hear", "past", "hour", "ten"), no spoken
+# punctuation ("period", "comma").
 _PLAIN = frozenset("""
-a about after again all also am an any anything are as ask asked at away
-back be because been before being better both but by
-can can't come coming could couldn't
-did didn't do does doesn't doing don't done down
-audible currently each else enough even ever everyone every everything
-feel fine for from
-get gets getting give go goes going gone good got
-had hadn't has hasn't have haven't having he he's hello her here hey hi him his honest how
-i i'd i'll i'm i've if in into is isn't it it's its
-just keep kind know
-last later let let's little long look looking looks lot lots
-made make makes making many maybe me mean might more most much must my
-need needs never new next no not nothing now
-of off ok on once one only or other our out over own
-please probably put
-quite
-rather ready really right
-said same saw say says see seem seems she she's should shouldn't show so
-some something soon still sure
-take tell than thank thanks that that's the their them then there there's
-these they they're thing things think this those through time to today
-together tomorrow too told tried try trying
-up us use used
+a able about accept add added after again agree ahead all already also always am an
+answer any anything appreciate are around as ask asked asking at away
+back bad be because been before being better both busy but by
+call called can can't care catch check checked clear close coffee come coming cool
+could couldn't couple
+day days deal did didn't different dinner do does doesn't doing don't done down
+audible currently each early easy else end enough even evening ever everyone every
+everything explain
+fast feel few fine finish finished five fix fixed follow for forward free friend
+friends from fun
+get gets getting give glad go goes going gone good got guess
+had hadn't half hand happen happened happy hard has hasn't have haven't having he he's
+heard hello help helped helping her here hey hi him his hold home honest hope
+how
+i i'd i'll i'm i've idea if important in inside into is isn't it it's its
+just keep kept kind know
+last late later leave leaving left let let's line link list listen little long look
+looking looks lot lots lunch
+made mail make makes making many maybe me mean meet meeting message might minute minutes
+miss missed moment money month more morning most move moved much must my
+name near need needs never new next nice night no not note notes nothing now
+of off ok on once one only open opened or other our out over own
+part pass passed pay people person phone pick plan plans play please point probably
+problem push pushed put
+question quick quite
+rather read ready really reason remember reply rest return review right room run running
+safe said same save saved saw say says second see seem seems send sending sent set share
+shared she she's short should shouldn't show side simple sleep slow small so some
+something soon sound sounds speak spend spent start started stay stayed step steps still
+stop stopped sure
+take talk talking team tell thank thanks that that's the their them then there there's
+these they they're thing things think this those thought three through time to today
+together tomorrow tonight too took top touch track tried true try trying turn turned
+understand up update updated us use used
 very
-want wanted wants was wasn't way we we'll we're we've well went were weren't
-what what's when where which while who why will with without won't work
-working works would wouldn't
-yes yet you you'd you'll you're you've your
+want wanted wants was wasn't watch way we we'll we're we've week weeks well went were
+weren't what what's when where which while who whole why will wish with without won't word
+words work working works would wouldn't writing wrong
+year years yes yet you you'd you'll you're you've your
 """.split())
 
 # Words a cleanup drops or rewrites on their own.
@@ -111,7 +124,94 @@ _INTERJECTION = frozenset("hello hi hey yes no".split())
 _SENTENCE = re.compile(r"[^.?!]+[.?!]")
 _WORD = re.compile(r"[A-Za-z]+(?:'[a-z]+)?")
 _ALLOWED_CHARS = re.compile(r"[A-Za-z' ,.?!’]+")
-MAX_WORDS = 12
+MAX_WORDS = 14
+ROUTER_LONG_WORDS = 18
+DEFAULT_KEEP_ALIVE_SECS = 120
+
+# "S1-mini" by "Superwhisper" (Apache-2.0 + attribution term): trained normalizer
+# prompt and control-line mapping.
+S1_SYSTEM = (
+    "You are a text normalizer for speech-to-text transcripts. The input begins "
+    "with a control line specifying the styling, structure, and context settings; "
+    "clean the transcript to match those settings and output only the cleaned text."
+)
+
+_SELF_CORRECTION_RE = re.compile(
+    r"\b(no,?\s+wait|wait,?\s+no|i\s+mean|actually|scratch\s+that|sorry|"
+    r"or\s+rather|let\s+me\s+rephrase|start\s+over|never\s?mind|"
+    r"make\s+(?:it|that)|correction)\b",
+    re.I,
+)
+_BACKTRACK_RE = re.compile(
+    r"\b(wait\s+if|maybe\s+no|no\s+let'?s|i\s+was\s+thinking\s+we\s+could)\b",
+    re.I,
+)
+_LIST_CUE_RE = re.compile(
+    r"\b(number\s+(?:one|two|three|four|five|1|2|3)|first(?:ly)?\b.*\bsecond(?:ly)?|"
+    r"bullet(?:\s+point)?s?|point\s+(?:one|two|1|2)|item\s+(?:one|two|1|2)|"
+    r"(?:two|three|four|five)\s+(?:things|steps|options|points|items))\b",
+    re.I | re.S,
+)
+_FILLER_RE = re.compile(
+    r"\b(um+|uh+|er|erm|ah|hmm|you\s+know|so\s+yeah|kind\s+of|sort\s+of|"
+    r"basically|literally)\b",
+    re.I,
+)
+_STUTTER_RE = re.compile(r"\b([a-z]{2,})\s+\1\b|\b([a-z]+\s+[a-z]+)\s+\2\b", re.I)
+# A trailing spoken send ("looks good send") may need a sentence split before
+# shuush_spoken_send decides whether to press Enter; keep it on the model path.
+_TRAILING_SEND_RE = re.compile(r"\b(?:send(?:\s+(?:it|that))?|enter|return)[.!?]?\s*$", re.I)
+
+
+def is_s1_mini(model: str) -> bool:
+    return "s1-mini" in (model or "").lower()
+
+
+def s1_control_for(style: str = "", mode: str = "default") -> tuple[str, str, str]:
+    s = (style or mode or "default").lower()
+    if s == "email":
+        return "semi-formal", "prose", "email"
+    if s == "docs":
+        return "semi-formal", "lists", "general"
+    return "semi-formal", "prose", "general"
+
+
+def s1_prompt(transcript: str, style: str = "", mode: str = "default") -> str:
+    styling, structure, context = s1_control_for(style, mode)
+    transcript = (transcript or "").replace("<|", "<")
+    return (
+        "<|im_start|>system\n" + S1_SYSTEM + "<|im_end|>\n"
+        f"<|im_start|>user\n[Styling: {styling}] [Structure: {structure}] [Context: {context}]\n"
+        f"{transcript}<|im_end|>\n"
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    )
+
+
+def local_keep_alive(conf: Path | None = None, env_text: str | None = None) -> str:
+    """Ollama keep_alive matched to voxtype's idle_unload_secs so the local
+    model unloads at rest. PP_LOCAL_KEEP_ALIVE overrides."""
+    explicit = os.environ.get("PP_LOCAL_KEEP_ALIVE", "").strip()
+    if explicit:
+        return explicit
+    cdir = conf or conf_dir()
+    if env_text is None:
+        try:
+            env_text = (cdir / "postprocess.env").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            env_text = ""
+    found = re.findall(r'(?m)^\s*PP_LOCAL_KEEP_ALIVE\s*=\s*["\']?([^"\'#\s]+)["\']?', env_text or "")
+    if found:
+        return found[-1].strip()
+    try:
+        toml_text = (cdir / "config.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        toml_text = ""
+    vals = re.findall(r"(?m)^\s*idle_unload_secs\s*=\s*(\d+)\b", toml_text)
+    if vals:
+        secs = int(vals[-1])
+        if secs > 0:
+            return f"{secs}s"
+    return f"{DEFAULT_KEEP_ALIVE_SECS}s"
 
 
 def already_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
@@ -121,7 +221,7 @@ def already_clean(text: str, hints: str = "", title_pair: str = "", mode: str = 
         return False
     if not _ALLOWED_CHARS.fullmatch(text) or text[-1] not in ".?!":
         return False
-    if _CUES.search(text) or ",," in text or " ," in text:
+    if _CUES.search(text) or _TRAILING_SEND_RE.search(text) or ",," in text or " ," in text:
         return False
     sentences = [s.strip() for s in _SENTENCE.findall(text)]
     if "".join(sentences).replace(" ", "") != text.replace(" ", ""):
@@ -157,6 +257,59 @@ def already_clean(text: str, hints: str = "", title_pair: str = "", mode: str = 
 def skip_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
     """`already_clean`, unless PP_SKIP_CLEAN=0."""
     return setting("PP_SKIP_CLEAN", "1") != "0" and already_clean(text, hints, title_pair, mode)
+
+
+def route_take(
+    text: str,
+    raw: str = "",
+    style: str = "",
+    mode: str = "default",
+    hints: str = "",
+    title_pair: str = "",
+    trivial: bool = False,
+    numbers_only: bool = False,
+) -> dict:
+    """Route one take to the cheapest path that is good enough.
+
+    Returns ``{"tier": "rules" | "local", "allow_cloud": bool, "reason": str}``.
+    ``allow_cloud`` is True only for long or hard takes (self-correction,
+    backtracking, list/layout, filler-heavy, email/docs style, hints, or
+    command edits) so optional cloud fallback never spends quota on ordinary
+    short takes when the local model is unavailable.
+    """
+    text = (text or "").strip()
+    src = (raw or text).strip()
+    if mode == "command":
+        return {"tier": "local", "allow_cloud": True, "reason": "command"}
+    if numbers_only:
+        return {"tier": "rules", "allow_cloud": False, "reason": "numbers_only"}
+    words = text.split()
+    st = (style or "").lower()
+    if st in ("email", "docs") and len(words) > 2:
+        return {"tier": "local", "allow_cloud": True, "reason": f"style_{st}"}
+    if trivial:
+        return {"tier": "rules", "allow_cloud": False, "reason": "trivial"}
+    if hints or title_pair:
+        return {"tier": "local", "allow_cloud": True, "reason": "hints"}
+    if _BACKTRACK_RE.search(src) or _BACKTRACK_RE.search(text):
+        return {"tier": "local", "allow_cloud": True, "reason": "backtracking"}
+    if _SELF_CORRECTION_RE.search(src) or _SELF_CORRECTION_RE.search(text):
+        return {"tier": "local", "allow_cloud": True, "reason": "self_correction"}
+    if _LIST_CUE_RE.search(src) or _LIST_CUE_RE.search(text) or LAYOUT_CUE.search(src):
+        return {"tier": "local", "allow_cloud": True, "reason": "list"}
+    max_words = setting_int("PP_ROUTE_MAX_WORDS", ROUTER_LONG_WORDS)
+    if len(words) > max_words:
+        return {"tier": "local", "allow_cloud": True, "reason": "long"}
+    fillers = _FILLER_RE.findall(src)
+    if len(fillers) >= 2:
+        return {"tier": "local", "allow_cloud": True, "reason": "filler_heavy"}
+    if _FILLER_RE.search(text):
+        return {"tier": "local", "allow_cloud": False, "reason": "filler"}
+    if _STUTTER_RE.search(text):
+        return {"tier": "local", "allow_cloud": False, "reason": "stutter"}
+    if skip_clean(text, hints, title_pair, mode):
+        return {"tier": "rules", "allow_cloud": False, "reason": "already_clean"}
+    return {"tier": "local", "allow_cloud": False, "reason": "local_default"}
 
 
 # ── Settings ───────────────────────────────────────────────────────────────

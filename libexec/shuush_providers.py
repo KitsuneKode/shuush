@@ -45,17 +45,25 @@ from pathlib import Path
 # What the pool knows about each provider. `secrets` names the keys in
 # secrets.env that serve it (a regular expression over the name).
 CATALOG: list[dict] = [
+    {"id": "local", "label": "This computer (recommended)", "secrets": "", "model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+     "model_var": "PP_LOCAL_MODEL",
+     "free": "Free, unlimited; local-first on CPU (S1-mini by Superwhisper, 0 VRAM, unloads at rest)",
+     "privacy": "Never leaves this computer", "signup": ""},
     {"id": "groq", "label": "Groq", "secrets": r"GROQ_API_KEY\d*", "model": "qwen/qwen3.8-27b",
-     "model_var": "PP_GROQ_MODEL", "free": "200k tokens and 1,000 requests a day",
-     "day_tokens": 200_000, "day_requests": 1000,
+     "model_var": "PP_GROQ_MODEL",
+     "free": "Scheduled change 2026-12-14: 100 req/day, 10/min (docs list 1,000/day as of 2026-12-04; 200k tokens/day); optional fallback only",
+     "day_tokens": 200_000, "day_requests": 100,
+     "scheduled_change": "2026-12-14: 100 requests/day, 10 requests/minute (announced by email; console.groq.com/docs/rate-limits still lists 1,000/day as of 2026-12-04)",
      "privacy": "Keeps nothing by default", "signup": "https://console.groq.com/keys"},
     {"id": "groq2", "label": "Groq (second account)", "secrets": r"GROQ_API_KEY2", "model": "qwen/qwen3.8-27b",
-     "model_var": "PP_GROQ_MODEL", "free": "200k tokens and 1,000 requests a day",
-     "day_tokens": 200_000, "day_requests": 1000,
+     "model_var": "PP_GROQ_MODEL",
+     "free": "Scheduled change 2026-12-14: 100 req/day, 10/min (docs list 1,000/day as of 2026-12-04; 200k tokens/day); optional fallback only",
+     "day_tokens": 200_000, "day_requests": 100,
+     "scheduled_change": "2026-12-14: 100 requests/day, 10 requests/minute (announced by email; console.groq.com/docs/rate-limits still lists 1,000/day as of 2026-12-04)",
      "privacy": "Keeps nothing by default", "signup": "https://console.groq.com/keys"},
     {"id": "openrouter", "label": "OpenRouter", "secrets": r"OPENROUTER_API_KEY",
      "model": "google/gemma-4-31b-it:free", "model_var": "PP_OPENROUTER_MODELS",
-     "free": "50 free-model requests a day; 1,000 once $10 was ever added", "day_requests": 50,
+     "free": "50 free-model requests a day (shared pool, often 429); optional fallback only", "day_requests": 50,
      "privacy": "Only providers that keep no data (when private routing is on)",
      "signup": "https://openrouter.ai/settings/keys"},
     {"id": "cerebras", "label": "Cerebras", "secrets": r"CEREBRAS_API_KEY", "model": "qwen-3.8-27b",
@@ -68,9 +76,6 @@ CATALOG: list[dict] = [
     {"id": "opencode", "label": "OpenCode", "secrets": r"OPENCODE_API_KEY", "model": "deepseek-v4.1-flash",
      "model_var": "PP_OPENCODE_MODEL", "free": "Paid credits (free models answer only in OpenCode)",
      "privacy": "Keeps nothing on paid models", "signup": "https://opencode.ai/auth"},
-    {"id": "local", "label": "This computer", "secrets": "", "model": "qwen3:4b-instruct-2507-q4_K_M",
-     "model_var": "PP_LOCAL_MODEL", "free": "Free, runs on your CPU or GPU", "privacy": "Never leaves this computer",
-     "signup": ""},
 ]
 BY_ID = {p["id"]: p for p in CATALOG}
 

@@ -44,7 +44,7 @@ def run(root, model="", per_group=0, path=CASES):
         conf = box / "config/voxtype/postprocess.env"
         with conf.open("a") as f:
             if model:
-                assert re.fullmatch(r"[\w.:-]+", model)
+                assert re.fullmatch(r"[\w./:-]+", model)
                 f.write(f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:17434"\n'
                         f'PP_LOCAL_MODEL="{model}"\nPP_LOCAL_TIMEOUT=18\nPP_BUDGET_MS=19500\n')
             else:

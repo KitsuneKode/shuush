@@ -85,10 +85,47 @@ def loaded(url: str, model: str) -> bool:
     return model in names or (":" not in model and f"{model}:latest" in names)
 
 
-def ask(url: str, model: str, messages: list, maxtok: int, timeout: float) -> str:
+def _num_gpu_opt() -> dict:
+    raw = os.environ.get("PP_LOCAL_NUM_GPU", "0").strip().lower()
+    if raw in ("", "0", "cpu"):
+        return {"num_gpu": 0}
+    if raw in ("-1", "gpu", "auto"):
+        return {}
+    try:
+        return {"num_gpu": int(raw)}
+    except ValueError:
+        return {"num_gpu": 0}
+
+
+def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
+        heard: str = "", style: str = "", mode: str = "default") -> str:
+    import shuush_speed as speed
+
+    keep_alive = speed.local_keep_alive()
+    opts: dict = {"temperature": 0, "num_predict": maxtok, **_num_gpu_opt()}
+    if mode != "command" and speed.is_s1_mini(model):
+        opts["num_ctx"] = 2048
+        opts["stop"] = ["<|im_end|>", "<|endoftext|>"]
+        body = json.dumps({
+            "model": model,
+            "prompt": speed.s1_prompt(heard, style=style, mode=mode),
+            "raw": True,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "options": opts,
+        }).encode()
+        req = urllib.request.Request(url + "/api/generate", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as reply:
+            res = json.load(reply)
+        if res.get("done_reason") == "length":
+            return ""
+        text = res.get("response") or ""
+        return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S).strip()
+
+    opts["num_ctx"] = 4096
     body = json.dumps({
-        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "30m",
-        "options": {"temperature": 0, "num_ctx": 4096, "num_gpu": 0, "num_predict": maxtok},
+        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": keep_alive,
+        "options": opts,
     }).encode()
     req = urllib.request.Request(url + "/api/chat", body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as reply:
@@ -127,6 +164,8 @@ def main(argv: list[str]) -> int:
     opts = dict(zip(argv[4::2], argv[5::2]))
     delay = int(opts.get("--delay-ms", "0"))
     max_words = max(8, int(opts.get("--max-words", "40")))
+    style = opts.get("--style", os.environ.get("PP_STYLE", ""))
+    mode = opts.get("--mode", os.environ.get("PP_MODE", "default"))
     maxtok = int(os.environ.get("PP_MAXTOK_LOCAL", "512"))
     if not LOCAL_URL.fullmatch(url) or model.lower().endswith((":cloud", "-cloud")):
         return 4
@@ -152,7 +191,8 @@ def main(argv: list[str]) -> int:
             break
         try:
             text = ask(url, model, with_dictation(messages, gate.neutralize_tags(heard), len(parts) > 1),
-                       min(maxtok, max(64, len(heard.split()) * 3)) if len(parts) > 1 else maxtok, left)
+                       min(maxtok, max(64, len(heard.split()) * 3)) if len(parts) > 1 else maxtok, left,
+                       heard=heard, style=style, mode=mode)
         except (OSError, ValueError, urllib.error.URLError):
             break
         if len(parts) == 1:
