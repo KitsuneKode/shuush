@@ -342,15 +342,17 @@ export function wordsShown(o) {
 // pixels of the take's monitor). field: its bottom just above the focused
 // field (`gap` over it), centred on the field, kept inside the window; the
 // pill grows upward from there, away from the field (a card not yet sized
-// sits as a point there). No field: null, the pill's own seam and
-// inside-corner rules apply.
+// sits as a point there). No field, or no room for the pill and its gap
+// above it inside the window (a field near the top, large text): null, the
+// pill's own seam and inside-corner rules apply, never over the field.
 export function aboveField(t, w, h, gap, inset) {
     const f = t && t.field;
     if (!f || !(f.w > 0) || !(f.h > 0)) return null;
     w = Math.max(0, Number(w) || 0); h = Math.max(0, Number(h) || 0);
     const lo = t.x + inset, hi = t.x + t.w - inset - w;
     const x = hi < lo ? t.x + (t.w - w) / 2 : Math.max(lo, Math.min(hi, f.x + (f.w - w) / 2));
-    return { x, y: Math.max(t.y + inset, f.y - gap - h) };
+    const y = f.y - gap - h;
+    return y < t.y + inset ? null : { x, y };
 }
 
 // Whether the pill waits before it enters: the host (kuwai) said where the
@@ -398,12 +400,15 @@ export function wordsInField(record, take, marker) {
 //   o.fallback {x, y}    where a pill with no host goes
 // On the window: above its field with a line's gap; else centred on the
 // window's bottom edge, on the host's seam when there is room under it, just
-// inside the edge when there is none (maximised): never in a corner.
+// inside the edge when there is none (maximised): never in a corner. Every
+// seat stays below the island's lower edge (underY), so a peek, card or panel
+// growing out of the island mid-take pushes the pill down instead of hiding it.
 export function seatSpot(o) {
     const s = o || {};
     const W = Number(s.screen && s.screen.w) || 0, H = Number(s.screen && s.screen.h) || 0;
     const w = Math.max(0, Number(s.card && s.card.w) || 0), h = Math.max(0, Number(s.card && s.card.h) || 0);
-    const fit = (x, y) => ({ x: Math.max(0, Math.min(W - w, x)), y: Math.max(0, Math.min(H - h, y)) });
+    const floor = Math.max(0, Math.min(Number(s.underY) || 0, H - h));
+    const fit = (x, y) => ({ x: Math.max(0, Math.min(W - w, x)), y: Math.max(floor, Math.min(H - h, y)) });
     if (s.top) return fit((W - w) / 2, Number(s.underY) || 0);
     const t = s.target;
     if (!t) return fit(Number(s.fallback && s.fallback.x) || 0, Number(s.fallback && s.fallback.y) || 0);

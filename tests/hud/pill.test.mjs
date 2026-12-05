@@ -323,7 +323,10 @@ describe("where the host seats the pill", () => {
     test("kept inside the window: a field at its edge, or the top", () => {
         expect(P.aboveField({ ...t, field: { x: 300, y: 680, w: 100, h: 40 } }, 300, 40, 6, 8).x).toBe(308);
         expect(P.aboveField({ ...t, field: { x: 1200, y: 680, w: 100, h: 40 } }, 300, 40, 6, 8).x).toBe(300 + 1000 - 8 - 300);
-        expect(P.aboveField({ ...t, field: { x: 440, y: 130, w: 720, h: 40 } }, 300, 40, 6, 8).y).toBe(128);
+    });
+    test("no room above a field near the window's top: no field seat, so the pill never covers it", () => {
+        expect(P.aboveField({ ...t, field: { x: 440, y: 130, w: 720, h: 40 } }, 300, 40, 6, 8)).toBeNull();
+        expect(P.aboveField({ ...t, field: { x: 440, y: 174, w: 720, h: 40 } }, 300, 40, 6, 8)).toEqual({ x: 650, y: 128 });
     });
     test("no field: the pill's own rules; a card not sized yet: a point where it will grow from", () => {
         expect(P.aboveField({ ...t, field: null }, 300, 40, 6, 8)).toBeNull();
@@ -420,5 +423,51 @@ describe("a take the daemon couldn't write out", () => {
         expect(P.tone("kept")).toBe("warn");
         expect(P.mark("kept")).toBe("back");
         expect(P.HOLD_MS.kept).toBeGreaterThan(P.HOLD_MS.failed);
+    });
+});
+
+describe("the seat matrix: every seat, island, screen, text size and ticker length", () => {
+    const screens = { "eDP-1 at 1.333x": { w: 1920, h: 1080 }, "DP-3 at 1x": { w: 2560, h: 1440 } };
+    const islands = { minimal: 42, everything: 64, hidden: 8, "a peek grown": 200, "a panel open": 600 };
+    const scales = [1, 1.5, 2];
+    const cards = ts => ({ "short": { w: Math.round(220 * ts), h: Math.round(44 * ts) }, "long ticker": { w: Math.round(460 * ts), h: Math.round(44 * ts) } });
+    const seats = S => ({
+        "maximised, no seam": { target: { x: 0, y: 44, w: S.w, h: S.h - 44, seam: null } },
+        "on the seam": { target: { x: 200, y: 120, w: S.w - 400, h: S.h - 400, seam: S.h - 277 } },
+        "a composer at the bottom": { target: { x: 0, y: 44, w: S.w, h: S.h - 44, seam: null, field: { x: 300, y: S.h - 200, w: S.w - 600, h: 120 } }, field: true },
+        "a search field at the top": { target: { x: 0, y: 44, w: S.w, h: S.h - 44, seam: null, field: { x: 300, y: 110, w: S.w - 600, h: 40 } }, field: true },
+        "a spot dragged to the top": { target: { x: 0, y: 44, w: S.w, h: S.h - 44 }, spot: { fx: 0.5, fy: 0 } },
+        "fullscreen": { top: true },
+    });
+    for (const [sn, S] of Object.entries(screens)) for (const [iname, under] of Object.entries(islands)) for (const ts of scales) {
+        for (const [cn, card] of Object.entries(cards(ts))) for (const [seat, o] of Object.entries(seats(S))) {
+            test(`${sn}, island ${iname}, text ${ts}x, ${cn}, ${seat}`, () => {
+                const p = P.seatSpot({ card, screen: S, underY: under, gap: 8, fieldGap: Math.round(22 * ts), inset: Math.round(8 * ts), reach: 8, ...o });
+                expect(p.x).toBeGreaterThanOrEqual(0);
+                expect(p.x + card.w).toBeLessThanOrEqual(S.w);
+                expect(p.y + card.h).toBeLessThanOrEqual(S.h);
+                expect(p.y).toBeGreaterThanOrEqual(Math.min(under, S.h - card.h));
+                if (o.top) expect(p).toEqual({ x: (S.w - card.w) / 2, y: under });
+                if (o.field) {
+                    const f = o.target.field;
+                    const clear = p.y + card.h <= f.y - Math.round(22 * ts) || p.y >= f.y + f.h;
+                    expect(clear || p.y === Math.min(under, S.h - card.h)).toBe(true);
+                }
+                if (!o.top && !o.spot) expect(Math.abs(p.x + card.w / 2 - (o.target.field ? o.target.field.x + o.target.field.w / 2 : o.target.x + o.target.w / 2))).toBeLessThanOrEqual(1);
+            });
+        }
+    }
+    test("no host: the pill's own corner rules, no floor", () => {
+        expect(P.seatSpot({ card: { w: 300, h: 40 }, screen: { w: 1920, h: 1080 }, underY: -1, fallback: { x: 810, y: 0 } })).toEqual({ x: 810, y: 0 });
+    });
+    test("the pill hands every seat the island's edge, and draws no glow outside its card for the host to stack", () => {
+        const hud = readFileSync(new URL("../../osd/kitsune-hud/KitsuneHud.qml", import.meta.url), "utf8");
+        expect(hud).toContain("top: seatTop, underY: underY,");
+        const style = readFileSync(new URL("../../osd/kitsune-hud/voxtype-osd.toml", import.meta.url), "utf8");
+        expect(style).toMatch(/\[frame\][^[]*glow = false/);
+        expect(style).toMatch(/\[frame\][^[]*halo = false/);
+    });
+    test("a panel taller than the screen leaves the pill on screen, at the bottom", () => {
+        expect(P.seatSpot({ card: { w: 300, h: 40 }, screen: { w: 1920, h: 1080 }, underY: 1200, top: true })).toEqual({ x: 810, y: 1040 });
     });
 });
