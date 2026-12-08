@@ -372,6 +372,19 @@ def hard_apply(
     return _unshield(text, kept)
 
 
+def sounds_like_apply(text: str, rules: list | None = None, vocab: list[str] | None = None,
+                      mode: str | None = None, cls: str | None = None) -> str:
+    """The owner's sounds-like phrases written as their terms (shuush_sounds_like),
+    outside code, links, paths and vocabulary already spelled right."""
+    import shuush_sounds_like as sl
+
+    rules = sl.load(CONF / "sounds-like.tsv") if rules is None else rules
+    if not rules or not text:
+        return text
+    text, kept = _shield(text, vocab_terms(mode=mode, cls=cls) if vocab is None else vocab)
+    return _unshield(sl.apply(text, rules), kept)
+
+
 # Same idea as voxtype_learn.unsafe_heard: a function-word phrase matches
 # almost every dictation, so it is not a hint.
 HINT_STOP = frozenset(
@@ -2343,7 +2356,8 @@ def prepare_payload(req: dict, clipboard_reader=None) -> dict:
 
     if mode != "command":
         hard = repair_resaid_word(hard, screen_terms, mode, cls)
-    hard = fmt.outside_literals(lambda part: hard_apply(part, mode=mode, cls=cls), hard)
+    hard = fmt.outside_literals(lambda part: hard_apply(sounds_like_apply(part, mode=mode, cls=cls),
+                                                        mode=mode, cls=cls), hard)
     identifiers: list[str] = []
     if mode != "command" and app_ctx and screen_ctx and not req.get("replay"):
         terminal_terms = read_term_file(req.get("terminal_path")) if mode == "terminal" else []

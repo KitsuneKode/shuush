@@ -1,5 +1,5 @@
 """Small, atomic readers and writers for the files Studio edits: postprocess.env,
-secrets.env (0600), config.toml keys, snippets, vocabulary and profiles."""
+secrets.env (0600), config.toml keys, snippets, vocabulary, sounds-like and profiles."""
 from __future__ import annotations
 
 import os
@@ -243,6 +243,24 @@ def remove_vocab_term(term: str, scope: str = "", path: Path | None = None) -> b
     if not scope and p != learn.VOCAB_FILE:
         learn.VOCAB_FILE = p
     return learn.remove_vocab_term(term, scope=scope, sync_parakeet=True)
+
+
+def read_sounds_like(path: Path | None = None) -> list[tuple[str, tuple[str, ...]]]:
+    import shuush_sounds_like as sl
+    return [(r.term, r.phrases) for r in sl.load(path or paths.sounds_like())]
+
+
+def add_sounds_like(term: str, phrases: str, path: Path | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+    """Added phrases, and the refused ones with why."""
+    import shuush_sounds_like as sl
+    return sl.add(term, phrases, path or paths.sounds_like())
+
+
+def remove_sounds_like(term: str, phrase: str = "", path: Path | None = None) -> tuple[str, ...]:
+    """The phrases removed (all of the term's without `phrase`)."""
+    import shuush_sounds_like as sl
+    gone = sl.remove(term, phrase, path or paths.sounds_like())
+    return gone.phrases if gone else ()
 
 
 def available_profiles(config_path: Path | None = None) -> list[str]:

@@ -104,17 +104,27 @@ def action_items(summary_md: str) -> list[str]:
     return items
 
 
-def segments(doc: dict) -> list[dict]:
-    """[{speaker, start_ms, text}] from the fork's JSON export."""
+def _echo_ids(doc: dict) -> set[int]:
+    """Positions of the microphone segments that only repeat the call (shuush_echo_gate)."""
+    import shuush_echo_gate as eg
+    return eg.positions(eg.from_export(doc))
+
+
+def segments(doc: dict, drop_echo: bool = True) -> list[dict]:
+    """[{speaker, start_ms, end_ms, source, text}] from the fork's JSON export,
+    without the microphone's echoes of the call unless `drop_echo` is False."""
+    import shuush_echo_gate as eg
     tr = doc.get("transcript") if isinstance(doc.get("transcript"), dict) else {}
-    out = []
-    for s in tr.get("segments") or []:
-        if not isinstance(s, dict):
-            continue
-        out.append({"speaker": str(s.get("speaker") or s.get("source") or ""),
-                    "start_ms": int(s.get("startMs") or 0),
-                    "text": str(s.get("text") or "")})
-    return out
+    raw = [s for s in tr.get("segments") or [] if isinstance(s, dict)]
+    segs = eg.from_export(doc)
+    skip = eg.positions(segs) if drop_echo else set()
+    return [{"speaker": str(r.get("speaker") or r.get("source") or ""), "start_ms": s.start_ms,
+             "end_ms": s.end_ms, "source": str(r.get("source") or ""), "text": str(r.get("text") or "")}
+            for i, (r, s) in enumerate(zip(raw, segs)) if i not in skip]
+
+
+def echo_count(doc: dict) -> int:
+    return len(_echo_ids(doc))
 
 
 def speakers(doc: dict) -> list[str]:

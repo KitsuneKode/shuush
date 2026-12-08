@@ -445,3 +445,79 @@ export function spots(raw, max) {
     }
     return out;
 }
+
+// The meter's level, auto-ranged to the room and the mic (frames at ~100Hz).
+// The window's bottom follows the noise floor (down at once, up `noiseRiseDb`
+// a frame) plus a `gateDb` gate; its top jumps to each new peak and sinks
+// `topFallDb` a frame, never closer than `minSpanDb` to the bottom, so a quiet
+// mic still fills the bars and a loud room rests near the floor. A soft knee
+// keeps the room's own hum low; the level rises fast and falls slowly, and
+// digital silence settles it to exactly 0. A step that changes nothing hands
+// back the same state, so a pill at rest writes no property and draws nothing.
+export const METER = Object.freeze({
+    floorDb: -72, minSpanDb: 18, gateDb: 3, noiseRiseDb: 0.02, topFallDb: 0.04,
+    attack: 0.7, release: 0.2, rest: 0.004, silence: 0.00001,
+    barAttack: 0.65, barRelease: 0.22, glowAttack: 0.35, glowRelease: 0.08
+});
+
+export function meterStart(o) {
+    const m = o || METER;
+    return { noiseDb: -60, topDb: -60 + m.minSpanDb, level: 0 };
+}
+
+function knee(x) {
+    return x * x * (3 - 2 * x);
+}
+
+function ease(v, t, up, down, rest) {
+    const n = v + (t - v) * (t > v ? up : down);
+    return t === 0 && n < rest ? 0 : n;
+}
+
+export function meterStep(s, peak, o) {
+    const m = o || METER;
+    const p = Number(peak);
+    const silent = !(p > m.silence && Number.isFinite(p));
+    const db = silent ? m.floorDb : Math.max(m.floorDb, 20 * Math.log10(p));
+    const noiseDb = db <= s.noiseDb ? db : s.noiseDb + m.noiseRiseDb;
+    const lo = Math.max(m.floorDb, noiseDb + m.gateDb);
+    const topDb = Math.max(db, s.topDb - m.topFallDb, lo + m.minSpanDb);
+    const x = silent ? 0 : Math.max(0, Math.min(1, (db - lo) / (topDb - lo)));
+    const level = ease(s.level, knee(x), m.attack, m.release, m.rest);
+    if (level === s.level && noiseDb === s.noiseDb && topDb === s.topDb) return s;
+    return { noiseDb, topDb, level };
+}
+
+// The level's history, newest first, `depth` long; unchanged at rest.
+export function meterRipple(ripple, level, depth) {
+    const r = Array.isArray(ripple) ? ripple : [];
+    if (level === 0 && r.length >= depth && r.every(v => v === 0)) return r;
+    return [level].concat(r.slice(0, depth - 1));
+}
+
+// Each bar follows its share of the ripple, centre-weighted by `profile`
+// (indexed by distance from the centre bar); unchanged at rest.
+export function meterBars(prev, ripple, level, profile, n, o) {
+    const m = o || METER;
+    const c = Math.floor(n / 2);
+    const p = Array.isArray(prev) && prev.length === n ? prev : null;
+    const r = Array.isArray(ripple) ? ripple : [];
+    const out = [];
+    let changed = !p;
+    for (let i = 0; i < n; i++) {
+        const d = Math.abs(i - c);
+        const w = profile[Math.min(d, profile.length - 1)];
+        const t = (r.length > 2 * d ? r[2 * d] : level) * w;
+        const v = p ? p[i] : 0;
+        const b = ease(v, t, m.barAttack, m.barRelease, m.rest);
+        if (b !== v) changed = true;
+        out.push(b);
+    }
+    return changed ? out : p;
+}
+
+// The soft light behind the bars rides the level slower than the bars do.
+export function meterGlow(glow, level, o) {
+    const m = o || METER;
+    return ease(Number(glow) || 0, level, m.glowAttack, m.glowRelease, m.rest);
+}

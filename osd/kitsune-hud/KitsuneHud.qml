@@ -959,8 +959,7 @@ Item {
             ripple = [];
             speechAt = 0;
             signalAt = 0;
-            noiseDb = -60;
-            topDb = -60 + minSpanDb;
+            meterState = P.meterStart();
             speaking = false;
             micDead = false;
             tick = 0;
@@ -996,7 +995,7 @@ Item {
         _changed = [];
         changedCount = 0;
         _changedAt = 0;
-        level = 0;
+        _restMeter();
         _tickPrev = ""; tickOldText = ""; tickFreshText = "";
         // A card that a take covered is still asking: it comes back.
         if (card) _showNote(card);
@@ -1388,17 +1387,13 @@ Item {
     // floor and normal speech spans the full height.
     readonly property int barCount: 9
     readonly property int centerBar: Math.floor(barCount / 2)
-    // Auto-ranging: a fixed -48..-14 dBFS window never moved for the real
-    // mic chain (EasyEffects -> voxtype), where speech peaks at -60..-46
-    // dBFS and RNNoise sends exact zeros between words. The window now
-    // follows the session: its top jumps up to each new peak and sinks
-    // 4 dB/s, its bottom tracks the noise floor (instantly down, 2 dB/s up),
-    // and it never gets narrower than minSpanDb, so room noise stays on the
-    // floor while any voice level fills the bars.
-    readonly property real absFloorDb: -72       // below the bridge's 0.001 step
-    readonly property real minSpanDb: 18
-    property real noiseDb: -60
-    property real topDb: -60 + minSpanDb
+    // Auto-ranging (pill.mjs meterStep): a fixed -48..-14 dBFS window never
+    // moved for the real mic chain (EasyEffects -> voxtype), where speech
+    // peaks at -60..-46 dBFS and RNNoise sends exact zeros between words. The
+    // window follows the session's noise floor and peaks, so room noise stays
+    // on the floor while any voice level fills the bars, and silence rests at
+    // exactly 0 with nothing redrawn.
+    property var meterState: P.meterStart()
     readonly property real speechLevel: 0.3      // of the live window
     // Centre-weighted, indexed by distance from the centre bar.
     readonly property var profile: [1.0, 0.9, 0.78, 0.64, 0.5]
@@ -1431,25 +1426,15 @@ Item {
       : speaking  ? "speaking"
       :             "listening"
 
-    // One frame in, 0..1 out; also moves the window (100Hz, so the per-frame
-    // steps below are 0.02 dB = 2 dB/s and 0.04 dB = 4 dB/s).
-    function _dbLevel(peak) {
-        const db = peak > 0 ? Math.max(absFloorDb, 20 * Math.log10(peak)) : absFloorDb;
-        noiseDb = db < noiseDb ? db : noiseDb + 0.02;
-        const lo = Math.max(absFloorDb, noiseDb + 3);
-        topDb = Math.max(db, topDb - 0.04, lo + minSpanDb);
-        if (peak <= 0) return 0;
-        return Math.max(0, Math.min(1, (db - lo) / (topDb - lo)));
-    }
-
     Connections {
         target: root.audio
         enabled: root.audio !== null && !root.islandHidden
         function onFrameReceived(peak, rms, vad, tsMs) {
-            const target = root._dbLevel(peak);
-            root.level = target > root.level
-                ? root.level * 0.3 + target * 0.7
-                : root.level * 0.8 + target * 0.2;
+            const m = P.meterStep(root.meterState, peak);
+            if (m !== root.meterState) {
+                root.meterState = m;
+                if (m.level !== root.level) root.level = m.level;
+            }
             const now = Date.now();
             // Not the bridge's `vad`: it fires at -40 dBFS, right on this
             // room's noise peaks, so keyboard clicks lit the whole meter.
@@ -1457,7 +1442,12 @@ Item {
             if (root.level > root.speechLevel) root.speechAt = now;
             if (peak > 0.0003) root.signalAt = now;     // -70 dBFS
         }
-        function onDisconnected() { root.level = 0; }
+        function onDisconnected() { root._restMeter(); }
+    }
+
+    function _restMeter() {
+        if (meterState.level !== 0) meterState = Object.assign({}, meterState, { level: 0 });
+        level = 0;
     }
 
     // Shift the level into the ripple (bar d reads 2*d steps back, so a
@@ -1468,19 +1458,13 @@ Item {
         repeat: true
         running: root.listening && !root.islandHidden
         onTriggered: {
-            const r = root.ripple.slice(0, 2 * root.centerBar);
-            r.unshift(root.level);
-            root.ripple = r;
+            const r = P.meterRipple(root.ripple, root.level, 2 * root.centerBar + 1);
+            if (r !== root.ripple) root.ripple = r;
             if (root.calmMeter) {
-                const out = [];
-                for (let i = 0; i < root.barCount; i++) {
-                    const d = Math.abs(i - root.centerBar);
-                    const t = (r.length > 2 * d ? r[2 * d] : root.level) * root.profile[d];
-                    const v = root.bars.length === root.barCount ? root.bars[i] : 0;
-                    out.push(v + (t - v) * (t > v ? 0.65 : 0.22));
-                }
-                root.bars = out;
-                root.glow += (root.level - root.glow) * (root.level > root.glow ? 0.35 : 0.08);
+                const b = P.meterBars(root.bars, r, root.level, root.profile, root.barCount);
+                if (b !== root.bars) root.bars = b;
+                const g = P.meterGlow(root.glow, root.level);
+                if (g !== root.glow) root.glow = g;
             }
             const now = Date.now();
             root.speaking = now - root.speechAt < 450;
@@ -1908,11 +1892,11 @@ Item {
             radius: height / 2
             blur: 10
             color: root.shownAccent
-            opacity: root.calmMeter && root.meterMode === "speaking" && !root.marked ? Math.min(0.55, 0.6 * root.glow) : 0
+            opacity: root.calmMeter && root.meterMode === "speaking" && !root.marked ? Math.min(0.35, 0.4 * root.glow) : 0
             visible: opacity > 0.01
         }
         // Between words (calm meter) the bars lie down into one line that
-        // breathes, 2.8s a cycle: open and calm, not a blinking bar. A mic that
+        // breathes, 3.6s a cycle and barely: open and calm, not a blinking bar. A mic that
         // sends nothing gets a still amber line. Reduced motion: still.
         Rectangle {
             id: calmLine
@@ -1921,19 +1905,19 @@ Item {
             SequentialAnimation on breath {
                 running: calmLine.on && !root.micDead && !root.reducedMotion
                 loops: Animation.Infinite
-                NumberAnimation { to: 1; duration: 1400; easing.type: Easing.InOutSine }
-                NumberAnimation { to: 0; duration: 1400; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: 1800; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0; duration: 1800; easing.type: Easing.InOutSine }
             }
             property real shown: on ? 1 : 0
             Behavior on shown { NumberAnimation { duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
             readonly property real b: root.micDead || root.reducedMotion ? 0.5 : breath
             anchors.verticalCenter: meter.verticalCenter
             anchors.horizontalCenter: meter.horizontalCenter
-            width: meter.width * (0.55 + 0.45 * b)
+            width: meter.width * (0.7 + 0.3 * b)
             height: 2
             radius: 1
             color: root.micDead ? root.warnColor : root.tooQuiet ? root.warnColor : root.fg
-            opacity: shown * (root.micDead ? 0.6 : 0.3 + 0.35 * b)
+            opacity: shown * (root.micDead ? 0.6 : 0.3 + 0.2 * b)
             visible: opacity > 0.01
         }
 

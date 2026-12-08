@@ -10,6 +10,7 @@ from typing import Callable
 STAGES = (
     ("heard", "Heard"),
     ("pre_llm", "Formatting"),
+    ("sounds_like", "Sounds like"),
     ("hard_apply", "Sure names"),
     ("model", "Model"),
     ("gate", "Gate check"),
@@ -68,7 +69,8 @@ def run(text: str, *, app_class: str = "", title: str = "", mode: str = "",
 
     heard = add("heard", text)
     pre = add("pre_llm", fmt.pre_llm(heard, steps=spec.get("steps"), replacements=spec.get("replacements")))
-    hard = add("hard_apply", gate.hard_apply(pre, mode=md, cls=cls))
+    said = add("sounds_like", fmt.outside_literals(lambda part: gate.sounds_like_apply(part, mode=md, cls=cls), pre))
+    hard = add("hard_apply", fmt.outside_literals(lambda part: gate.hard_apply(part, mode=md, cls=cls), said))
     fallback = True
     if model is None or not spec.get("model", True):
         add("model", hard, "Off. Run the local model, or the cloud chain, to see this step.", skipped=True)

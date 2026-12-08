@@ -123,6 +123,10 @@ class MeetingsPage(Page):
         segs = meetings.segments(doc)
         if not segs:
             self.detail.append(label("No transcript was exported for this meeting.", "caption", dim=True))
+        echoes = meetings.echo_count(doc)
+        if echoes:
+            self.detail.append(label(f"{echoes} of your lines only repeated the call and are hidden.",
+                                     "caption", dim=True))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         for s in segs[:2000]:

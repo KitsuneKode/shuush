@@ -85,6 +85,17 @@ The per-style steps, the model switch and the replacements follow [Hex](https://
 | `PP_SYNC_REPLACEMENTS` | `0` | Also copy learned corrections into `[text] replacements` in voxtype's `config.toml`. Off: the running daemon reads that table only when it starts, and applies it in every app without context, while the cleanup already applies `corrections.tsv` on every take. A rule whose heard words are all ordinary English ("way bar", "four four") is never copied, and outside a fix you typed yourself (`shuush learn fix`) it is a hint for the model, not a blind rewrite. |
 | `PP_WATCH_EDITS` | `1` | For a few minutes after a take, a name you fix by hand in that field counts as a mishearing. Reads the field through AT-SPI, or through an input method (that also covers Electron apps): Shuush's own (`PP_IME=shuush`, below), or the [companion fork](voxtype-fork.md)'s with `read_field = true` or `preedit = true` under `[output]`. |
 
+### Sounds like
+
+`~/.config/voxtype/sounds-like.tsv` says how your own words get misheard: a term, a tab, then what the recogniser hears instead, separated by commas.
+
+```
+kuwai	kawaii, kowai
+shiori	she or he
+```
+
+Each heard phrase is written as its term before the model sees the text: whole words only, any spacing between a phrase's words, in the case you said it ("Kawaii" at the start of a sentence becomes "Kuwai") unless the term has capitals of its own. A phrase with a negation or a number, a single ordinary word ("the") or two of them ("of the") is refused, so the rewrite never changes what you said. Edit it in Studio (**Rules → Sounds like**), try it in **Try**, or from a terminal: `python3 ~/.local/share/shuush/libexec/shuush_sounds_like.py add kuwai "kawaii, kowai"`.
+
 ## Typing
 
 | Setting | Default | What it does |

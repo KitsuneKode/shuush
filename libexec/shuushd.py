@@ -212,7 +212,7 @@ def warm() -> None:
             except Exception as e:  # a module that cannot load here is run as a command
                 print(f"shuushd: {name} not warm ({type(e).__name__})", file=sys.stderr)
         # Imported inside functions on the cleanup's way; loaded now so a step never pays for them.
-        for name in ("shuush_format", "shuush_shell_ctx", "voxtype_learn", "voxtype_storage", "tomllib",
+        for name in ("shuush_format", "shuush_sounds_like", "shuush_shell_ctx", "voxtype_learn", "voxtype_storage", "tomllib",
                      "difflib", "urllib.request", "subprocess", "tempfile", "fcntl", "argparse", "threading"):
             try:
                 importlib.import_module(name)

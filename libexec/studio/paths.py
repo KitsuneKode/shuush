@@ -38,6 +38,10 @@ def vocab() -> Path:
     return conf() / "vocabulary.txt"
 
 
+def sounds_like() -> Path:
+    return conf() / "sounds-like.tsv"
+
+
 def snippets() -> Path:
     return Path(os.environ.get("VOXTYPE_SNIPPETS") or conf() / "snippets")
 

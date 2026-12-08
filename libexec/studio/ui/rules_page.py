@@ -1,5 +1,5 @@
 """Rules: which apps, sites and people get which formatting (styles.toml),
-suggestions from the apps you really dictate into, Try, and snippets."""
+suggestions from the apps you really dictate into, Try, sounds-like and snippets."""
 from __future__ import annotations
 
 import gi
@@ -41,6 +41,17 @@ class RulesPage(Page):
                                                           "this anywhere.")
         self.try_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.try_group.add(self.try_holder)
+
+        self.said = Group("Sounds like", "How your words get misheard. Rewritten to your spelling before the "
+                                         "model sees the text.")
+        self.said_term = Adw.EntryRow(use_markup=False, title="Spelled, e.g. kuwai")
+        self.said_heard = Adw.EntryRow(use_markup=False, title="Sounds like, e.g. kawaii, kowai")
+        self.said_heard.connect("entry-activated", lambda *_: self._save_said())
+        said_save = text_row()
+        said_save.add_suffix(button("Add", style="suggested-action", on=self._save_said))
+        self.said_form = group()
+        for r in (self.said_term, self.said_heard, said_save):
+            self.said_form.add(r)
 
         self.snip = Group("Snippets", "Say the trigger alone and the text is typed instead.")
         self.snip_trig = Adw.EntryRow(use_markup=False, title="Trigger, e.g. my email")
@@ -94,12 +105,16 @@ class RulesPage(Page):
         clear(self.try_holder)
         self.try_holder.append(TryPanel(self.win, compact=True))
         self.page.add(self.try_group)
+        self.page.add(self.said.group)
+        self.page.add(self.said_form)
+        self._render_said()
         self.page.add(self.snip.group)
         self.page.add(self.snip_form)
         self._render_snippets()
 
     def page_groups(self):
         for g in [x[0] for x in self.fam_groups.values()] + [self.suggest.group, self.try_group,
+                                                              self.said.group, self.said_form,
                                                               self.snip.group, self.snip_form]:
             if g.get_parent() is not None:
                 yield g
@@ -152,6 +167,37 @@ class RulesPage(Page):
         if styles.add_chip(fam, "apps", cls):
             self.win.toast(f"{cls} → {styles.FAMILY_LABELS[fam]}", lambda: styles.remove_chip(fam, "apps", cls))
             self.refresh()
+
+    def _render_said(self) -> None:
+        rows = []
+        for term, phrases in store.read_sounds_like():
+            row = text_row(title=term, subtitle=", ".join(phrases))
+            row.set_subtitle_lines(1)
+            row.add_suffix(button(icon="user-trash-symbolic", style="flat", tooltip="Delete",
+                                  on=lambda t=term: self._del_said(t)))
+            rows.append(row)
+        self.said.set_rows(rows or [text_row(title="Nothing yet")])
+
+    def _save_said(self) -> None:
+        term = self.said_term.get_text().strip()
+        added, refused = store.add_sounds_like(term, self.said_heard.get_text())
+        if added:
+            self.said_term.set_text("")
+            self.said_heard.set_text("")
+            self._render_said()
+            self.win.toast(f"{', '.join(added)} → {term}",
+                           lambda: [store.remove_sounds_like(term, ph) for ph in added])
+        elif refused:
+            ph, why = refused[0]
+            self.win.toast(f"Not added: {ph or term} ({why})")
+        else:
+            self.win.toast("Type the spelling and what it sounds like")
+
+    def _del_said(self, term: str) -> None:
+        gone = store.remove_sounds_like(term)
+        if gone:
+            self._render_said()
+            self.win.toast(f"Deleted “{term}”", lambda: store.add_sounds_like(term, ", ".join(gone)))
 
     def _render_snippets(self) -> None:
         rows = []
