@@ -50,6 +50,10 @@ SOCKET_TIMEOUT_S = 2.0
 DEFAULT_PASTE_OVER_CHARS = 300
 DEFAULT_MAX_QUEUE = 3
 DEFAULT_RESTORE_DELAY_MS = 200
+# voxtype's word on whether the user typed, clicked or moved the pointer
+# between the last delivered take and this one (ext_idle_notifier_v1):
+# "1", "0", or unset when it cannot know (stock voxtype, no notifier).
+USER_ACTED_ENV = "VOXTYPE_USER_ACTED_SINCE_LAST_TAKE"
 SMART_SUBMIT_RE = re.compile(r"(?:(?<=\s)|(?<=^)|(?<=[,.:;!?]))\s*submit[.!?]*\s*$", re.IGNORECASE)
 
 
@@ -279,18 +283,40 @@ def is_private_take(rt: Path, capture_dir: Path | None) -> bool:
 # ── Text transforms owned by Shuush in shuush delivery mode ───────────────────
 
 
-def apply_smart_join(text: str, rt: Path, capture_dir: Path | None, *, mode: str, enabled: bool) -> str:
+def user_acted(env: dict[str, str] | None = None) -> bool | None:
+    """True when the daemon says the user acted since the last take went in,
+    False when it says they did not, None when it does not say."""
+    return {"1": True, "0": False}.get(((os.environ if env is None else env).get(USER_ACTED_ENV) or "").strip())
+
+
+def _field_read_for_take(field: Path, capture_dir: Path | None) -> bool:
+    """The input method wrote the field file after this take started."""
+    if not capture_dir:
+        return False
+    try:
+        return field.stat().st_mtime_ns > (capture_dir / "target_window").stat().st_mtime_ns
+    except OSError:
+        return False
+
+
+def apply_smart_join(text: str, rt: Path, capture_dir: Path | None, *, mode: str, enabled: bool,
+                     acted: bool | None = None) -> str:
     """Fit the text into the field: the input method's field_text.json when it
     may be read (both sides of the cursor), else the record-start AT-SPI
     text before the caret. shuush_format.join decides the space, the case of
-    the first word and the closing period."""
+    the first word and the closing period.
+
+    When the daemon says the user acted since the last take (`acted`), the
+    cursor may be in another field: a field_text.json from before this take
+    started is the last field's, so only this take's own reads are used."""
     if not enabled or mode == "command" or not text:
         return text
     import shuush_format
     before: str | None = None
     after = ""
-    if not (rt / "field_text.off").exists():
-        got = shuush_format.read_field(str(rt / "field_text.json"))
+    field = rt / "field_text.json"
+    if not (rt / "field_text.off").exists() and (acted is not True or _field_read_for_take(field, capture_dir)):
+        got = shuush_format.read_field(str(field))
         if got is not None:
             before, after = got[0][-200:], got[1][:200]
     if before is None and capture_dir and (capture_dir / "take_screen_ctx.json").is_file():
@@ -677,6 +703,7 @@ class TakeJob:
     capture_dir: Path | None
     transcript_ready_ms: int
     voxtype_context: str = ""
+    user_acted: bool | None = None
     bad_id: bool = False
     tagged: bool = False
     cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
@@ -765,6 +792,7 @@ class DeliveryServer:
                 capture_dir=capture_dir,
                 transcript_ready_ms=t_ready,
                 voxtype_context=str(req.get("voxtype_context") or ""),
+                user_acted=req.get("user_acted") if isinstance(req.get("user_acted"), bool) else None,
                 bad_id=bool(req.get("bad_id")),
                 tagged=bool(req.get("tagged")),
             )
@@ -812,6 +840,9 @@ class DeliveryServer:
         e["PP_DELIVERY"] = "daemon"
         e["PP_META_OUT"] = str(meta_out)
         e["VOXTYPE_CONTEXT"] = job.voxtype_context
+        e.pop(USER_ACTED_ENV, None)
+        if job.user_acted is not None:
+            e[USER_ACTED_ENV] = "1" if job.user_acted else "0"
         e["VOXTYPE_STREAM_OUTPUT"] = "1" if stream else "0"
         e["PP_ALLOW_STREAM_WITH_TAKE"] = "1" if stream else "0"
         e["PP_MONO_T0"] = str(job.transcript_ready_ms)
@@ -1016,7 +1047,8 @@ class DeliveryServer:
                     continue
                 to_type = piece
                 if not typed_parts:
-                    to_type = apply_smart_join(to_type, rt, job.capture_dir, mode=job.mode, enabled=smart_join_on)
+                    to_type = apply_smart_join(to_type, rt, job.capture_dir, mode=job.mode, enabled=smart_join_on,
+                                               acted=job.user_acted)
                     if job.capture_dir:
                         shuush_timing.record_events(job.capture_dir, ["delivery_start"], take_id=job.take_id)
                 ok, _, now = writer.put(to_type)
@@ -1168,7 +1200,8 @@ class DeliveryServer:
 
         smart_join_on = _bool_opt(env, "PP_SMART_JOIN", True)
         if not private and mode != "command":
-            text = apply_smart_join(text, rt, job.capture_dir, mode=mode, enabled=smart_join_on)
+            text = apply_smart_join(text, rt, job.capture_dir, mode=mode, enabled=smart_join_on,
+                                    acted=job.user_acted)
 
         smart_submit_on = _bool_opt(env, "PP_SMART_AUTO_SUBMIT", False)
         auto_submit_on = _bool_opt(env, "PP_AUTO_SUBMIT", False)
@@ -1552,6 +1585,7 @@ def cmd_enqueue(args) -> int:
         "capture_dir": args.capture_dir or "",
         "transcript_ready_ms": args.transcript_ready_ms if args.transcript_ready_ms is not None else shuush_timing.mono_ms(),
         "voxtype_context": os.environ.get("VOXTYPE_CONTEXT", ""),
+        "user_acted": user_acted(),
         "bad_id": args.bad_id,
         "tagged": args.tagged,
     }

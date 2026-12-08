@@ -71,7 +71,7 @@ FORK_ONLY = [
     "preedit", "read_field", "live_in_field", "paste_over_chars", "post_process_streaming",
     "post_process_enabled", "queue_dictations", "warm_mic_secs", "pre_roll_ms", "streaming_commit",
     "streaming_preview", "final_pass", "vocab_rescoring", "idle_unload", "last_take", "record_recover",
-    "skip_post_process", "delivered_marker", "command_take",
+    "skip_post_process", "delivered_marker", "command_take", "user_acted",
 ]
 
 
@@ -90,8 +90,8 @@ def test_fork_daemon_has_them(tmp_path: Path) -> None:
     env = sandbox(tmp_path, FORK)
     doc = json.loads(caps(env).stdout)
     for name in FORK_ONLY:
-        # live_in_field, last_take, delivered_marker are strings in the binary, which a script has not got
-        if name in ("live_in_field", "last_take", "delivered_marker"):
+        # live_in_field, last_take, delivered_marker, user_acted are strings in the binary, which a script has not got
+        if name in ("live_in_field", "last_take", "delivered_marker", "user_acted"):
             continue
         assert doc["caps"][name] is True, name
     assert caps(env, "has", "preedit", "queue_dictations", "record_recover").returncode == 0

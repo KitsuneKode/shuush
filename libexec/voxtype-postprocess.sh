@@ -305,6 +305,13 @@ smart_join() {
   # Electron apps too); the record-start AT-SPI capture is the fallback.
   local f="$RT/field_text.json" q='.before // "" | .[-40:]' before prev first rest lower
   [ -z "${TAKE:-}" ] && [ -f "$f" ] || { f="${CAPTURE:-$RT}/take_screen_ctx.json"; q='.before_caret // "" | .[-40:]'; }
+  # voxtype says the user typed, clicked or moved the pointer since the last
+  # take went in: the cursor may be in another field, so only this take's
+  # own capture says what is before it (never a field file left from before).
+  if [ "${VOXTYPE_USER_ACTED_SINCE_LAST_TAKE:-}" = 1 ]; then
+    [ -n "${TAKE:-}" ] && [ -n "${CAPTURE:-}" ] && [ "$CAPTURE" != "$RT" ] || return 0
+    f="$CAPTURE/take_screen_ctx.json" q='.before_caret // "" | .[-40:]'
+  fi
   [ -f "$f" ] || return 0
   before=$(jq -j "$q" "$f" 2>/dev/null; printf x)
   before=${before%x}
@@ -693,8 +700,10 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   PRIVACY=$(take_privacy)
   [ "$PRIVACY" != private ] || emit_private
   SC_CACHE="$CAPTURE/take_screen_ctx.json"
+  SC_CACHED=0
   if [ -f "$SC_CACHE" ] && [ $(( $(date +%s) - $(stat -c %Y "$SC_CACHE" 2>/dev/null || echo 0) )) -le 1200 ]; then
     ctx_json=$(cat "$SC_CACHE" 2>/dev/null || true)
+    SC_CACHED=1
   else
     args=()
     [ "${PP_SCREEN_CONTEXT:-1}" = 1 ] || args+=(--sensitivity-only)
@@ -720,6 +729,11 @@ if [ "${PP_NO_HISTORY:-0}" != 1 ]; then
     printf -v DRAFT_RAW '%b' "${DRAFT_RAW#x}"
     printf -v SCREEN_RAW '%b' "${SCREEN_RAW#x}"
     printf -v BEFORE_CARET '%b' "${BEFORE_CARET#x}"
+    # The shared snapshot is no take's own: after the user acted since the
+    # last take it may be the last field's, so it says nothing of the caret.
+    if [ "$SC_CACHED" = 1 ] && [ "$CAPTURE" = "$RT" ] && [ "${VOXTYPE_USER_ACTED_SINCE_LAST_TAKE:-}" = 1 ]; then
+      BEFORE_CARET=""
+    fi
   else
     CTX_WHY="unknown: no answer"
   fi
