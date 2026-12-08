@@ -944,8 +944,8 @@ words=$(wc -w <<< "$raw")
 # every misheard word through untouched ("Erase a PR", "hyperlink config"),
 # because looking clean is not the same as being right. The default now
 # always cleans; VOXTYPE_PP_ALWAYS=1 is kept for compatibility (no-op).
-if [ "${VOXTYPE_PP_FAST:-0}" = 1 ] && [ "${VOXTYPE_PP_ALWAYS:-0}" != 1 ] && ! printf '%s' "$raw" | grep -qiE \
-  "\b(no wait|wait no|i mean|actually|scratch that|sorry|or rather|let me rephrase|rather|um+|uh+|er|like|you know|basically|kind of|sort of|so yeah)\b|\b([[:alpha:]]+)[ ,]+\2\b"; then
+if [ "${VOXTYPE_PP_FAST:-0}" = 1 ] && [ "${VOXTYPE_PP_ALWAYS:-0}" != 1 ] && ! grep -qiE \
+  "\b(no wait|wait no|i mean|actually|scratch that|sorry|or rather|let me rephrase|rather|um+|uh+|er|like|you know|basically|kind of|sort of|so yeah)\b|\b([[:alpha:]]+)[ ,]+\2\b" <<< "$raw"; then
   VIA=skip
   emit "$raw"
 fi
@@ -1139,7 +1139,7 @@ sane() {
   local rw ow
   out=$(printf '%s' "$out" | sed 's#</\{0,1\}dictation>##g; s#</\{0,1\}previous>##g')
   [ -z "$out" ] && return 1
-  printf '%s' "$out" | grep -qiE '^(sure|here( is|'"'"'s)|i am (a|an) |i'"'"'m (a|an|sorry)|as an ai|i can(no|'"'"')t)' && return 1
+  grep -qiE '^(sure|here( is|'"'"'s)|i am (a|an) |i'"'"'m (a|an|sorry)|as an ai|i can(no|'"'"')t)' <<< "$out" && return 1
   rw=$(wc -w <<< "$raw"); ow=$(wc -w <<< "$out")
   # Short inputs: a cleanup never adds more than a few words; a reply does.
   [ "$rw" -lt 6 ] && [ "$ow" -gt $((rw + 3)) ] && return 1
