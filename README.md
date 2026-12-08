@@ -179,7 +179,7 @@ shuush studio
 
 Electron apps (VS Code, Slack, Discord) only share their text with AT-SPI when started with `--force-renderer-accessibility`; the [companion fork](docs/voxtype-fork.md) reads the focused field through the input method instead.
 
-Then open **Settings (`Alt+6`)** in Studio to either:
+Then open **Settings (`Alt+7`)** in Studio to either:
 - Toggle **Air-gapped offline mode** (local Ollama `qwen3:4b` — zero cloud calls), **or**
 - Click **API keys** to add a Groq / OpenRouter / Cerebras key (saved locally with `chmod 600`).
 
@@ -209,7 +209,7 @@ shuush learn fix          # Diff corrected clipboard text against last take & te
 shuush doctor             # Verify voxtype, Wayland tools, AT-SPI, GTK4, and LLM config
 ```
 
-Inside **Shuush Studio**: `Alt+1..6` instant tab switch · `Ctrl+F` search · `j`/`k` navigate takes · `Ctrl+Enter` Learn & Copy · `Esc` close inspector / window · `Ctrl+R` reload.
+Inside **Shuush Studio**: `Alt+1..7` switch view (Today, Takes, Teach, Rules, Meetings, Health, Settings) · `Ctrl+T` try a sentence · `Ctrl+F` search · `a`/`d`/`j`/`k` accept, dismiss and move in the inbox · `Ctrl+Enter` Learn & Copy · `Esc` close the inspector or dialog · `Ctrl+R` reload.
 
 ---
 

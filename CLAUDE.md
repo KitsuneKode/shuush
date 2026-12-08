@@ -39,7 +39,9 @@ Shuush is an MIT-licensed Linux/Wayland intelligence, context, safety, and UI la
   - `voxtype_learn.py` — Grounded phonetic self-learning (`corrections.tsv`, `learn-candidates.json`, `learn-rejected.json`, `config.toml` `[text]` replacement sync)
   - `voxtype-review.py` — History writer (`history.jsonl`), swap tally, starts the edit watcher, review notifications
   - `voxtype_edit_watch.py` — Re-reads the target field for 5 min after a take; names you fix by hand go to `voxtype_learn.tally` (`PP_WATCH_EDITS`)
-  - `voxtype-studio.py` — Native GTK4 + Libadwaita Studio (History + overlay Inspector, Insights, Learning Inbox, Vocabulary, Snippets, Providers, Settings)
+  - `voxtype-studio.py` — Shuush Studio's entrypoint (Libadwaita 1.10, follows the system light/dark; the accent comes from kuwai's `palette.json`). It keeps the helpers older tests import and starts `studio/ui/app.py`
+  - `studio/` — Studio's logic, no GTK: `paths` (resolved at call time), `store` (env/toml/secrets/snippets/vocab files), `takes` (history rows, diff, inbox, per-take audio that never falls back to `last_take.wav`), `timing` (take waterfalls, p50/p90 from `takes/*/timing.json`), `health` (the reliability sentence over started takes), `styles` (`styles.toml` chips), `domisses` (Do-key misses → `~/.config/shuush/command-aliases.tsv`), `trypipe` (each stage of a take, model step only on request), `meetings` (`voxtype meeting`), `providers`, `theme`
+  - `studio/ui/` — the seven views in sidebar order (Today, Takes, Teach, Rules, Meetings, Health, Settings; Alt+1..7), the window, the Try panel (Ctrl+T) and shared widgets. Esc closes an inspector or dialog, never the window
   - `voxtype-live-osd.sh` / `voxtype-outline.sh` / `voxtype-waybar.sh` / `voxtype-cancel.sh` — OSD watcher, Hyprland border indicator, Waybar widget, cancel helper
 - `osd/kitsune-hud/` — Quickshell HUD pill (`KitsuneHud.qml`, `pill.mjs`: what each state and ending says, its tone, mark and buttons; `bun test tests/hud`; `voxtype-osd.toml`). It owns every take: dictation, the Do key's commands (`do.json`), cards, mic health
 - `config/` — `postprocess.env.example` and starter config templates

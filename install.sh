@@ -111,6 +111,13 @@ for f in "$SRC/libexec/"*; do
   esac
 done
 
+# Studio's pages are a package next to voxtype-studio.py: replace it whole so a
+# page removed from the source doesn't linger in the install.
+rm -rf "$PREFIX/libexec/studio"
+(cd "$SRC/libexec" && find studio -name '*.py' -not -path '*/__pycache__/*') | while IFS= read -r rel; do
+  install -D -m 0644 "$SRC/libexec/$rel" "$PREFIX/libexec/$rel"
+done
+
 # shuush-call, the cleanup's client for shuushd (PP_DAEMON=1, docs/shuushd.md):
 # standard library only, so rustc alone builds it in a second. Without it the
 # cleanup runs every step as a command, as before.

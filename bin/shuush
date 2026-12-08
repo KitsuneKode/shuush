@@ -46,7 +46,7 @@ usage() {
 shuush — context-aware cleanup, self-learning & GTK4 Studio for voxtype
 
 Usage:
-  shuush studio [--tab history|insights|corrections|vocab|snippets|settings]
+  shuush studio [--view today|takes|teach|rules|meetings|health|settings]
   shuush toggle | hold | release | command
   shuush cancel [now]
   shuush skip              Skip cleanup on the active take and deliver raw text (PP_DELIVERY=shuush)

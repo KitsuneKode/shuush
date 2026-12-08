@@ -67,6 +67,7 @@ HOME="$TMP1" XDG_CONFIG_HOME="$TMP1/.config" XDG_DATA_HOME="$TMP1/.local/share" 
   "$ROOT/install.sh" --wire-config >/dev/null
 test -x "$TMP1/.local/bin/shuush"
 test -x "$TMP1/.local/bin/shuush-studio"
+test -f "$TMP1/.local/share/shuush/libexec/studio/ui/window.py"
 test -f "$TMP1/.config/voxtype/osd/kitsune-hud/KitsuneHud.qml"
 test -f "$TMP1/.config/voxtype/osd/kitsune-hud/pill.mjs"
 test -f "$TMP1/.local/share/applications/shuush-studio.desktop"
