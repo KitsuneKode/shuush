@@ -210,6 +210,223 @@ def test_voice_reply_stops_as_soon_as_dictation_starts(wake_world, monkeypatch):
     monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: Player())
     wake.play_reply(rt, "open settings")
     assert stopped == [True]
+    assert not (rt / wake.SPEAKING).exists()
+
+
+def test_play_reply_writes_atomic_speaking_marker_only_during_pw_play(wake_world, monkeypatch):
+    rt, _ = wake_world
+    (rt / "state").write_text("idle")
+    marker = rt / wake.SPEAKING
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    monkeypatch.setattr(do, "now_ms", lambda: 1700000123456)
+    replaces = []
+    real_replace = Path.replace
+
+    def track_replace(self, target):
+        replaces.append((self.parent, self.name, Path(target)))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", track_replace)
+    seen = {}
+
+    class Player:
+        def __enter__(self):
+            assert not marker.exists()
+            return self
+
+        def poll(self):
+            seen["exists"] = marker.exists()
+            seen["mode"] = marker.stat().st_mode & 0o777
+            seen["data"] = json.loads(marker.read_text(encoding="utf-8"))
+            seen["temps"] = [p.name for p in rt.iterdir() if p.name.endswith(".tmp")]
+            return 0
+
+        def __exit__(self, *args):
+            pass
+
+    def spawn(argv, **kw):
+        assert "pw-play" in argv
+        assert not marker.exists()
+        return Player()
+
+    monkeypatch.setattr(wake.subprocess, "Popen", spawn)
+    assert wake.play_reply(rt, "show calendar") is True
+    assert seen == {
+        "exists": True,
+        "mode": 0o600,
+        "data": {"at_ms": 1700000123456, "command": "show calendar"},
+        "temps": [],
+    }
+    assert len(replaces) == 1
+    assert replaces[0][0] == rt and replaces[0][1].startswith(f".{wake.SPEAKING}.") and replaces[0][2] == marker
+    assert not marker.exists()
+
+
+def test_play_reply_rejects_free_text_and_clears_stale_marker(wake_world, monkeypatch):
+    rt, _ = wake_world
+    (rt / "state").write_text("idle")
+    marker = rt / wake.SPEAKING
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    spawned = []
+    monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: spawned.append(a))
+    for bad in ("Open settings", "say hello world", "open launcher; rm -rf /", ""):
+        marker.write_text('{"at_ms": 1, "command": "open settings"}')
+        assert wake.play_reply(rt, bad) is False
+        assert not marker.exists()
+    assert spawned == []
+
+
+def test_play_reply_removes_marker_on_privacy_cancel_error_and_interrupt(wake_world, monkeypatch):
+    rt, _ = wake_world
+    (rt / "state").write_text("idle")
+    marker = rt / wake.SPEAKING
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+
+    def run_interrupt(trigger):
+        killed = []
+        seen = []
+
+        class Player:
+            def __enter__(self):
+                return self
+
+            def poll(self):
+                seen.append(json.loads(marker.read_text(encoding="utf-8")))
+                trigger(seen[-1])
+                return None
+
+            def kill(self):
+                killed.append(True)
+
+            def __exit__(self, *args):
+                pass
+
+        monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: Player())
+        res = wake.play_reply(rt, "show system")
+        assert res is False and killed == [True]
+        assert seen == [{"at_ms": seen[0]["at_ms"], "command": "show system"}]
+        assert not marker.exists()
+
+    run_interrupt(lambda _: (rt / "sensitive_field").touch())
+    (rt / "sensitive_field").unlink()
+
+    lock_flag = rt.parent / "kuwai" / "locked-fake"
+    lock_flag.parent.mkdir(exist_ok=True)
+    run_interrupt(lambda _: lock_flag.touch())
+    lock_flag.unlink()
+
+    run_interrupt(lambda doc: (rt / "wake.cancel").write_text(str(doc["at_ms"])))
+    (rt / "wake.cancel").unlink()
+
+    spawned = []
+    monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: spawned.append(a))
+    (rt / "wake.cancel").write_text("777")
+    marker.write_text('{"at_ms": 1, "command": "open settings"}')
+    assert wake.play_reply(rt, "open settings", turn=("777", 999999)) is False
+    assert spawned == [] and not marker.exists()
+    (rt / "wake.cancel").unlink()
+
+    marker.write_text('{"at_ms": 1, "command": "open settings"}')
+    def boom(*a, **kw):
+        raise OSError("no pw-play")
+    monkeypatch.setattr(wake.subprocess, "Popen", boom)
+    wake.play_reply(rt, "open settings")
+    assert not marker.exists()
+
+    killed = []
+    class SlowPlayer:
+        def __enter__(self):
+            return self
+
+        def poll(self):
+            assert marker.exists()
+            return None
+
+        def kill(self):
+            killed.append(True)
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: SlowPlayer())
+    monkeypatch.setattr(wake.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        wake.play_reply(rt, "open controls")
+    assert killed == [True] and not marker.exists()
+
+
+def test_listen_clears_stale_speaking_marker_and_stops_repeat_on_reply_cancel(wake_world, monkeypatch):
+    rt, desk = wake_world
+    (rt / "state").write_text("idle")
+    marker = rt / wake.SPEAKING
+    marker.write_text('{"at_ms": 1, "command": "open launcher"}')
+    monkeypatch.setenv("XDG_CACHE_HOME", str(rt.parent))
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    monkeypatch.setattr(do, "adapter", lambda: desk)
+    events = []
+    seen_doc = {}
+
+    class Mic:
+        stdout = None
+
+        def __enter__(self):
+            assert not marker.exists()
+            events.append("open")
+            self.stdout = (rt / "state").open("rb")
+            return self
+
+        def terminate(self):
+            self.stdout.close()
+
+        def wait(self, timeout):
+            pass
+
+        def __exit__(self, *args):
+            events.append("close")
+
+    class Detector:
+        phrase = wake.CUSTOM
+        frame_bytes = 1
+
+        def reset(self):
+            self.vad = self
+            self.actions = iter(("wake", "show displays"))
+
+        def feed(self, frame):
+            return next(self.actions)
+
+    class Player:
+        def __enter__(self):
+            return self
+
+        def poll(self):
+            seen_doc.update(json.loads(marker.read_text(encoding="utf-8")))
+            (rt / "wake.cancel").write_text(str(seen_doc["at_ms"]))
+            return None
+
+        def kill(self):
+            events.append("kill")
+
+        def __exit__(self, *args):
+            pass
+
+    def spawn(argv, **kw):
+        if "pw-record" in argv:
+            return Mic()
+        events.append("play")
+        return Player()
+
+    monkeypatch.setattr(wake.subprocess, "Popen", spawn)
+    wake.listen(Detector(), rt, hands_free=True, speak=True, repeat=True)
+    assert events == ["open", "close", "play", "kill"]
+    assert seen_doc["command"] == "show displays" and isinstance(seen_doc["at_ms"], int)
+    assert not marker.exists()
+
+    (rt / "wake.cancel").unlink()
+    events.clear()
+    wake.listen(Detector(), rt, hands_free=True, speak=False, repeat=False)
+    assert events == ["open", "close"]
+    assert not marker.exists()
 
 
 def test_wake_confirmation_cannot_interrupt_a_new_take(wake_world, monkeypatch):

@@ -1,9 +1,11 @@
 """Opt-in local navigation. The wake microphone can never answer a card."""
 import argparse
 import fcntl
+import json
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,7 @@ COMMANDS = ("open launcher", "open settings", "show shortcuts", "show system",
 RATE = 16000
 WINDOW = 5
 CUSTOM = "hey kuwai"
+SPEAKING = "wake-speaking.json"
 REPLIES = {"open launcher": "What shall we open?", "open settings": "Settings are open.",
            "show shortcuts": "Here are your shortcuts.", "show system": "Here's your system.",
            "show calendar": "Here's your calendar.", "show displays": "Here are your displays.",
@@ -225,19 +228,66 @@ def capture(detector, rt, flag):
                 mic.kill()
 
 
-def play_reply(rt, words):
-    if not current(rt, None) or not unlocked(rt) or not current(rt, None):
-        return
+def _write_speaking(path, at_ms, words):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", suffix=".tmp", delete=False) as f:
+            tmp = Path(f.name)
+            json.dump({"at_ms": at_ms, "command": words}, f)
+        tmp.replace(path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def play_reply(rt, words, turn=None, *, cancel_stamps=()):
+    marker = rt / SPEAKING
+    marker.unlink(missing_ok=True)
+    if words not in COMMANDS:
+        return False
+    stamps = {str(s) for s in cancel_stamps if s}
+    if turn is not None and turn[0]:
+        stamps.add(str(turn[0]))
+    cancel_before = do._read(rt / "wake.cancel")
+    if (cancel_before and cancel_before in stamps) or not current(rt, None) or not unlocked(rt) or not current(rt, None):
+        return False
+    cancel_after = do._read(rt / "wake.cancel")
+    if cancel_after and (cancel_after != cancel_before or cancel_after in stamps):
+        return False
     try:
         with subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "pw-play", str(reply_path(words))]) as player:
-            end = time.monotonic() + 7
-            while player.poll() is None:
-                if not current(rt, None) or time.monotonic() >= end:
-                    player.kill()
-                    return
-                time.sleep(0.05)
+            try:
+                at_ms = do.now_ms()
+                stamps.add(str(at_ms))
+                _write_speaking(marker, at_ms, words)
+                end = time.monotonic() + 7
+                while player.poll() is None:
+                    cancel = do._read(rt / "wake.cancel")
+                    if (not current(rt, None)
+                            or (cancel and (cancel != cancel_after or cancel in stamps))
+                            or time.monotonic() >= end):
+                        player.kill()
+                        return False
+                    time.sleep(0.05)
+            except BaseException:
+                kill = getattr(player, "kill", None)
+                if kill is not None:
+                    try:
+                        kill()
+                    except OSError:
+                        pass
+                raise
     except OSError:
         print("Voice reply unavailable.", file=sys.stderr)
+    finally:
+        marker.unlink(missing_ok=True)
+    return True
+
+
+def _stop(signum, frame):
+    raise SystemExit(0)
 
 
 def listen(detector, rt, *, hands_free=False, speak=False, repeat=False):
@@ -246,25 +296,30 @@ def listen(detector, rt, *, hands_free=False, speak=False, repeat=False):
     session = os.environ["HYPRLAND_INSTANCE_SIGNATURE"]
     flag = rt.parent / "kuwai" / f"locked-{session}"
     with do._lock(rt, "wake.lock", fcntl.LOCK_EX | fcntl.LOCK_NB):
-        print(f'Listening locally for "{detector.phrase}". Ctrl+C stops the microphone.', flush=True)
-        while idle(rt) and not flag.exists():
-            captured = capture(detector, rt, flag)
-            if not captured or not idle(rt) or not unlocked(rt):
-                return
-            result, turn = captured
-            if result == "timeout":
-                do.emit("cancelled", rt=rt, verb="wake", say="No command")
-            elif not hands_free:
-                propose(rt, result, turn)
-                return
-            else:
-                receipt = navigate(rt, result, turn=turn)
-                if not receipt or receipt["result"] != "did":
+        (rt / SPEAKING).unlink(missing_ok=True)
+        try:
+            print(f'Listening locally for "{detector.phrase}". Ctrl+C stops the microphone.', flush=True)
+            while idle(rt) and not flag.exists():
+                captured = capture(detector, rt, flag)
+                if not captured or not idle(rt) or not unlocked(rt):
                     return
-                if speak:
-                    play_reply(rt, result)
-            if not repeat or not unlocked(rt):
-                return
+                result, turn = captured
+                if result == "timeout":
+                    do.emit("cancelled", rt=rt, verb="wake", say="No command")
+                elif not hands_free:
+                    propose(rt, result, turn)
+                    return
+                else:
+                    receipt = navigate(rt, result, turn=turn)
+                    if not receipt or receipt["result"] != "did":
+                        return
+                    if speak and not play_reply(rt, result, turn=turn,
+                                                cancel_stamps=(str(receipt.get("at_ms", "")),)):
+                        return
+                if not repeat or not unlocked(rt):
+                    return
+        finally:
+            (rt / SPEAKING).unlink(missing_ok=True)
 
 
 def main():
@@ -310,6 +365,7 @@ def main():
                     if result:
                         print(result)
         else:
+            signal.signal(signal.SIGTERM, _stop)
             listen(detector, do.runtime(), hands_free=args.hands_free, speak=args.speak, repeat=args.repeat)
     except ImportError:
         parser.error("Install pocketsphinx 5.1.1 and numpy for Hey Kuwai.")

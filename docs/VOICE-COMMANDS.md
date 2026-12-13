@@ -140,9 +140,10 @@ Use mono 16 kHz signed 16-bit PCM with silence between phrases and at the end.
 `uv` may fetch dependencies the first time; add `--offline` after installation.
 With matching Shuush and kuwai installed, replace `--check` with `--listen` to
 open the default PipeWire input in the foreground. Say **Hey Kuwai**, pause for
-Kuu the fox, then within five seconds say **open launcher**, **open settings**,
-**show shortcuts**, **show system**, **show calendar**, **show displays**,
-**open controls** or **show sound**. Use the whole phrase, not just the noun.
+Kuu (kuwai's floating desktop companion), then within five seconds say
+**open launcher**, **open settings**, **show shortcuts**, **show system**,
+**show calendar**, **show displays**, **open controls** or **show sound**. Use
+the whole phrase, not just the noun.
 
 `--listen` proposes one card. Click it or hold F10 to say yes. The old
 `--phrase "hey desktop"` PocketSphinx grammar stays card-only. Add
@@ -170,6 +171,11 @@ uv run --no-project --with pocketsphinx==5.1.1 --with numpy bin/shuush wake --li
 The first command only renders WAVs into `$XDG_CACHE_HOME/shuush/voice`
 (default `~/.cache/shuush/voice`). Only the second opens the mic. It closes
 the input before dispatch, then plays a fixed reply via `pw-play` on success.
+While `pw-play` runs, Shuush atomically writes
+`$XDG_RUNTIME_DIR/voxtype/wake-speaking.json` with only `at_ms` and the exact
+lowercase navigation command (no free text) so kuwai's floating Kuu companion
+can react to spoken replies, and removes it as soon as playback finishes, is
+cancelled (including right-clicking Kuu), or is interrupted.
 It never reads screen text aloud or holds a speech synthesizer in memory.
 
 ### Reproduce the acoustic model
