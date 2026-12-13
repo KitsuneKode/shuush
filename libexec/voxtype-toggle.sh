@@ -4,8 +4,8 @@
 #
 #   voxtype-toggle.sh            toggle (Super+Ctrl+D, the Copilot key)
 #   voxtype-toggle.sh hold       F9 down: start; while hands-free, stop
-#   voxtype-toggle.sh release    F9 up: stop; after a tap (under 300 ms) keep
-#                                listening hands-free until F9 is pressed again
+#   voxtype-toggle.sh release    F9 up: stop; double-tap to keep listening
+#                                hands-free until F9 is pressed again
 #   voxtype-toggle.sh command    edit the selection by voice (again to stop):
 #                                say "shorter", "translate to Hindi", …
 #
@@ -61,6 +61,7 @@ exec 9>"$rt/shuush-start.lock"
 flock 9 || exit 1
 state=$(cat "$rt/state" 2>/dev/null || echo idle)
 now_ms() { date +%s%3N; }
+double_ms=350
 
 # What the running voxtype can do (shuush-caps: asked of the daemon's own
 # binary, cached until it changes). Anything off falls back to what stock
@@ -163,6 +164,30 @@ privacy_known() {  # take dir
 
 set_privacy() {  # take dir, verdict
     printf '%s' "$2" > "$1/privacy.tmp" && mv -f "$1/privacy.tmp" "$1/privacy"
+}
+
+# Keep the first press's audio. The timer owns neither the lock while asleep
+# nor any take other than the one that armed it.
+arm_tap() {  # release ms, take
+    local token="$1 $2"
+    printf '%s\n' "$token" > "$rt/tap_pending" || exit 1
+    (
+        sleep "0.$double_ms"
+        exec 9>"$rt/shuush-start.lock"
+        flock 9 || exit 1
+        [ -f "$rt/tap_pending" ] && [ "$(<"$rt/tap_pending")" = "$token" ] || exit 0
+        rm -f "$rt/tap_pending"
+        [ "$(<"$rt/current_capture")" = "$2" ] && [ ! -e "$rt/do_take" ] \
+            && [ ! -e "$rt/takes/$2/disposition" ] || exit 0
+        case "$(cat "$rt/state" 2>/dev/null)" in
+            recording|streaming) ;;
+            *) [ -e "$rt/start_requested" ] || exit 0 ;;
+        esac
+        voxtype record cancel || exit 1
+        "$SCRIPT_DIR/voxtype-outline.sh" off
+        if ime=$(ime_bin); then "$ime" release; fi
+        "${PY[@]}" "$SCRIPT_DIR/shuush_reliability.py" receipt "$2" cancelled
+    ) 9>&- </dev/null >/dev/null 2>&1 &
 }
 
 # Queued dictation (voxtype-fork, [audio] queue_dictations): allow a new hold
@@ -268,8 +293,7 @@ start() {  # [profile]
         rm -f "$rt/released"
     fi
     if [[ "$released" =~ ^[0-9]+$ ]] && [ "$released" -ge "$event_ms" ]; then
-        # The key came up before this press got to run. A tap still means
-        # hands-free; a hold that is already over records nothing.
+        # A hold that was already over before its press ran records nothing.
         [ $(( released - event_ms )) -lt "${VOXTYPE_TAP_MS:-300}" ] || exit 0
         early_tap=1
     fi
@@ -298,7 +322,7 @@ start() {  # [profile]
             exit 0
         fi
     fi
-    rm -f "$rt/handsfree"
+    rm -f "$rt/handsfree" "$rt/tap_pending"
     # What the last take ended in goes into the reliability ledger before this one
     # overwrites outcome.json (background, no text, no wait).
     "${PY[@]}" "$SCRIPT_DIR/shuush_reliability.py" record 9>&- </dev/null >/dev/null 2>&1 &
@@ -355,7 +379,7 @@ start() {  # [profile]
     printf '%s\n' "$(( ${EPOCHREALTIME/./} / 1000 - event_ms ))" > "$dir/start_ms"
     if [ "$early_tap" = 1 ]; then
         rm -f "$rt/hold_start"
-        now_ms > "$rt/handsfree"
+        arm_tap "$released" "$take"
     fi
 
     local terminal=0 is_kitty=0
@@ -431,6 +455,9 @@ start() {  # [profile]
             set_privacy "$dir" "unknown:focus moved"
             exit 0
         fi
+        if field=$(jq -ce '.field | objects' <<< "$ctx"); then
+            printf '%s' "$field" > "$dir/target_field.tmp" && mv "$dir/target_field.tmp" "$dir/target_field"
+        fi
         set_privacy "$dir" "$verdict"
         if [ "${1:-}" = command ]; then
             timeout 0.4 wl-paste --primary --no-newline 2>/dev/null | head -c 12000 > "$dir/command_selection"
@@ -502,19 +529,42 @@ start() {  # [profile]
     exit 0
 }
 
+# Uptime and process start are quantized to 10 ms. Adjacent events can
+# appear a few ms reversed even when both handlers ran in the right order.
+if [ "$verb" = hold ] && [ -f "$rt/tap_pending" ]; then
+    read -r tap_at tap_take < "$rt/tap_pending"
+    if [[ "$tap_at" =~ ^[0-9]+$ && "$tap_take" =~ ^[0-9]+$ ]] \
+        && [ "$(<"$rt/current_capture")" = "$tap_take" ] && [ ! -e "$rt/do_take" ] \
+        && [ ! -e "$rt/takes/$tap_take/disposition" ] \
+        && (( event_ms + 10 >= tap_at && event_ms - tap_at <= double_ms )); then
+        rm -f "$rt/tap_pending"
+        printf '%s %s second\n' "$event_ms" "$tap_take" > "$rt/hold_start"
+        released=""
+        [ -r "$rt/released" ] && read -r released < "$rt/released"
+        rm -f "$rt/released"
+        [[ "$released" =~ ^[0-9]+$ ]] && (( released + 10 >= event_ms )) || exit 0
+        event_ms=$released
+        verb=release
+    fi
+fi
+
 case "$verb" in
     toggle)
         case "$state" in
             transcribing) polishing_now ;;
             idle|"") start ;;
             *)
-                rm -f "$rt/handsfree" "$rt/hold_start"
+                rm -f "$rt/handsfree" "$rt/hold_start" "$rt/tap_pending"
                 mark_timing key_release daemon_stop
                 settle_take
                 exec voxtype record toggle ;;
         esac ;;
 
-    hold)
+    hold|finish)
+        if [ "$verb" = finish ]; then
+            [[ "$state" = recording || "$state" = streaming ]] && [ -n "${2:-}" ] \
+                && [ "$(<"$rt/current_capture")" = "$2" ] || exit 0
+        fi
         case "$state" in
             idle|"")
                 rm -f "$rt/hold_ignore_release"
@@ -528,10 +578,15 @@ case "$verb" in
                     exit 0
                 fi ;;
             recording|streaming)
+                [ ! -e "$rt/do_take" ] || exit 0
+                if [ "$verb" = hold ] && [ -f "$rt/hold_start" ]; then
+                    read -r _ down_take _ < "$rt/hold_start"
+                    [ -n "$down_take" ] && [ "$down_take" = "$(<"$rt/current_capture")" ] && exit 0
+                fi
                 # Hands-free (or a toggle take): this press ends it, and
                 # its release must not count as a tap.
                 : > "$rt/hold_ignore_release"
-                rm -f "$rt/handsfree" "$rt/hold_start"
+                rm -f "$rt/handsfree" "$rt/hold_start" "$rt/tap_pending"
                 mark_timing key_release daemon_stop
                 settle_take
                 exec voxtype record stop ;;
@@ -548,9 +603,9 @@ case "$verb" in
         # The press this release belongs to (its event time and take). The
         # press held the lock until its start was submitted, so it is here
         # unless the press had not run yet: then it reads `released`.
-        pressed="" hold_take=""
-        [ -r "$rt/hold_start" ] && read -r pressed hold_take < "$rt/hold_start"
-        if ! [[ "$pressed" =~ ^[0-9]+$ ]] || [ "$event_ms" -lt "$pressed" ]; then
+        pressed="" hold_take="" phase=""
+        [ -r "$rt/hold_start" ] && read -r pressed hold_take phase < "$rt/hold_start"
+        if ! [[ "$pressed" =~ ^[0-9]+$ ]] || (( event_ms + 10 < pressed )); then
             printf '%s\n' "$event_ms" > "$rt/released"
             exit 0
         fi
@@ -559,11 +614,14 @@ case "$verb" in
         if [ -n "$hold_take" ] && [ "$(cat "$rt/current_capture" 2>/dev/null)" != "$hold_take" ]; then
             exit 0
         fi
+        [ "$(cat "$rt/cancelled" 2>/dev/null || echo 0)" -ge "$pressed" ] 2>/dev/null && exit 0
         held=$(( event_ms - pressed ))
-        if [ "$held" -lt "${VOXTYPE_TAP_MS:-300}" ]; then
-            # A tap: nothing worth transcribing was said yet, so it means
-            # "keep listening". The pill reads handsfree.
-            now_ms > "$rt/handsfree"
+        if [ "$held" -lt "${VOXTYPE_TAP_MS:-300}" ] && [[ "$hold_take" =~ ^[0-9]+$ ]]; then
+            if [ "$phase" = second ]; then
+                now_ms > "$rt/handsfree"
+            else
+                arm_tap "$event_ms" "$hold_take"
+            fi
             exit 0
         fi
         # Signals coalesce: a stop sent before the daemon has taken the start

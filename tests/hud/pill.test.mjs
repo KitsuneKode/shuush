@@ -134,6 +134,8 @@ describe("keys before the daemon", () => {
     });
     test("what each press leads to", () => {
         expect(P.guess("hold", "idle", 0)).toBe("recording");
+        expect(P.guess("hold", "recording", 220)).toBe("");
+        expect(P.guess("toggle", "recording", 220)).toBe("transcribing");
         expect(P.guess("release", "recording", 900)).toBe("transcribing");
         expect(P.guess("release", "recording", 120)).toBe("");
         expect(P.guess("cancel", "streaming", 0)).toBe("idle");
@@ -228,6 +230,8 @@ describe("the take's label", () => {
         expect(P.takeLabel("recording", "T3 Code", true)).toBe("Listening  ·  → T3 Code");
         expect(P.takeLabel("transcribing", "kitty", true)).toBe("Polishing  ·  → kitty");
         expect(P.takeLabel("streaming", "", true)).toBe("Listening");
+        expect(P.takeLabel("streaming", "Zen", false, true)).toBe("Hands-free  ·  F9 to finish  ·  Zen");
+        expect(P.takeLabel("transcribing", "", false, true)).toBe("Polishing");
     });
 });
 

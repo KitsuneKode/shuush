@@ -504,6 +504,16 @@ Item {
     }
     Timer { id: armedTimer; onTriggered: root.cancelArmed = false }
 
+    property double handsFreeAt: 0
+    FileView {
+        path: root.listening && root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/handsfree" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root.handsFreeAt = Number(text().trim()) || 0
+        onLoadFailed: root.handsFreeAt = 0
+    }
+
     FileView {
         id: takeFile
         blockAllReads: true
@@ -1260,7 +1270,7 @@ Item {
         if (!kind || islandHidden) return;
         const now = Date.now();
         const g = P.guess(kind, vstate, now - pressAt);
-        if ((kind === "hold" || kind === "toggle" || kind === "command") && g === "recording") pressAt = now;
+        if (kind === "hold" || ((kind === "toggle" || kind === "command") && g === "recording")) pressAt = now;
         if (g === "") return;
         guessed = true;
         pressEnd.restart();
@@ -1578,7 +1588,8 @@ Item {
     // Silence is shown by dimming the bars, not by swapping the label — VAD
     // toggles on room noise and a flickering label reads as broken.
     function _labelFor(s) {
-        return P.takeLabel(s, onTarget ? "" : destClass, hostAway);
+        return P.takeLabel(s, onTarget ? "" : destClass, hostAway,
+                           handsFreeAt > 0 && handsFreeAt >= startedAt - 100);
     }
     readonly property string label: { hostAway; return _labelFor(vstate); }
     property string shownLabel: label

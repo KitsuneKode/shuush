@@ -36,14 +36,14 @@ def _press_then_release(box, tmp_path, after_s):
             down.wait()
 
 
-def test_a_50_ms_tap_during_a_slow_start_keeps_listening(tmp_path, box):
+def test_a_50_ms_tap_during_a_slow_start_arms_a_second_tap(tmp_path, box):
     """The release runs while the press is still starting: it waits for the
-    start, measures the 50 ms tap from the key events and goes hands-free."""
+    start and measures the 50 ms tap from the key events."""
     _slow_start(tmp_path, 0.3)
     _press_then_release(box, tmp_path, 0.05)
     rt = tmp_path / "rt/voxtype"
     assert _commands(tmp_path) == ["record start --profile terminal"]
-    assert (rt / "handsfree").exists()
+    assert (rt / "tap_pending").exists() and not (rt / "handsfree").exists()
     assert not (rt / "hold_start").exists()
 
 
@@ -61,14 +61,14 @@ def test_a_short_hold_during_a_slow_start_stops_its_own_take(tmp_path, box):
 @pytest.mark.parametrize("released_after_ms,starts", [(80, True), (900, False)])
 def test_a_release_that_ran_before_its_press(tmp_path, box, released_after_ms, starts):
     """The compositor spawned the release before the press got to run: the
-    press reads `released` and either starts hands-free (a tap) or not at all."""
+    press reads `released` and either arms a second tap or starts nothing."""
     rt = tmp_path / "rt/voxtype"
     rt.mkdir(parents=True, exist_ok=True)
     pressed = time.time_ns() // 1_000_000
     (rt / "released").write_text(f"{pressed + released_after_ms}\n")
     run(box, TOGGLE, "hold")
     assert _commands(tmp_path) == (["record start --profile terminal"] if starts else [])
-    assert (rt / "handsfree").exists() == starts
+    assert (rt / "tap_pending").exists() == starts and not (rt / "handsfree").exists()
     assert not (rt / "released").exists() and not (rt / "hold_start").exists()
 
 
@@ -79,6 +79,58 @@ def test_a_stale_release_does_not_touch_a_new_press(tmp_path, box):
     run(box, TOGGLE, "hold")
     assert _commands(tmp_path) == ["record start --profile terminal"]
     assert not (rt / "handsfree").exists() and (rt / "hold_start").exists()
+
+
+def first_tap(tmp_path, box):
+    rt = tmp_path / "rt/voxtype"
+    _write_exec(tmp_path / "bin/voxtype",
+                '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/commands"\n'
+                'case "$2" in start) echo recording;; *) echo idle;; esac > "$XDG_RUNTIME_DIR/voxtype/state"\n')
+    _press_then_release(box, tmp_path, 0.05)
+    assert (rt / "tap_pending").exists() and not (rt / "handsfree").exists()
+    return rt, (rt / "current_capture").read_text()
+
+
+def test_double_tap_keeps_the_original_recording_and_a_tap_finishes_once(tmp_path, box):
+    rt, take = first_tap(tmp_path, box)
+    run(box, TOGGLE, "hold")
+    run(box, TOGGLE, "release")
+    time.sleep(0.45)
+    assert (rt / "handsfree").exists() and not (rt / "tap_pending").exists()
+    assert (rt / "current_capture").read_text() == take
+    assert _commands(tmp_path) == ["record start --profile terminal"]
+    run(box, TOGGLE, "hold")
+    run(box, TOGGLE, "release")
+    assert _commands(tmp_path) == ["record start --profile terminal", "record stop"]
+    assert not any((rt / f).exists() for f in ("handsfree", "hold_start", "hold_ignore_release", "tap_pending"))
+
+
+@pytest.mark.parametrize("change", ["none", "superseded", "command", "ended", "finish"])
+def test_lone_tap_expires_only_its_own_recording(tmp_path, box, change):
+    rt, take = first_tap(tmp_path, box)
+    if change == "superseded":
+        (rt / "current_capture").write_text("456")
+    elif change == "command":
+        (rt / "do_take").touch()
+    elif change == "ended":
+        (rt / "takes" / take / "disposition").write_text("cancelled")
+    elif change == "finish":
+        run(box, TOGGLE, "finish", take)
+    time.sleep(0.6)
+    assert not (rt / "handsfree").exists() and not (rt / "tap_pending").exists()
+    end = {"none": ["record cancel"], "finish": ["record stop"]}.get(change, [])
+    assert _commands(tmp_path) == ["record start --profile terminal", *end]
+
+
+def test_holding_the_second_press_is_still_push_to_talk(tmp_path, box):
+    rt, take = first_tap(tmp_path, box)
+    run(box, TOGGLE, "hold")
+    run(box, TOGGLE, "hold")  # repeated down without a release
+    time.sleep(0.36)
+    run(box, TOGGLE, "release")
+    assert (rt / "current_capture").read_text() == take
+    assert not (rt / "handsfree").exists()
+    assert _commands(tmp_path) == ["record start --profile terminal", "record stop"]
 
 
 def test_the_recorder_starts_before_context_is_read(tmp_path, box):

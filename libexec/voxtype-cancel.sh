@@ -33,7 +33,7 @@ if [ "${1:-}" != now ]; then
     exit 0
   fi
 fi
-rm -f "$RT/cancel_armed" "$RT/handsfree" "$RT/command_selection"
+rm -f "$RT/cancel_armed" "$RT/handsfree" "$RT/command_selection" "$RT/tap_pending" "$RT/hold_start"
 echo "$now" > "$RT/cancelled"
 # A command take (the Do key held): nothing was typed and nothing runs; the
 # dictation take before it keeps its own receipt.

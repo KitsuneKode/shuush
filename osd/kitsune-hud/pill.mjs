@@ -263,7 +263,8 @@ export function guess(kind, real, heldMs) {
     const idle = !real || real === 'idle';
     const live = real === 'recording' || real === 'streaming';
     switch (kind) {
-    case 'hold': case 'toggle': return idle ? 'recording' : live ? 'transcribing' : '';
+    case 'hold': return idle ? 'recording' : '';
+    case 'toggle': return idle ? 'recording' : live ? 'transcribing' : '';
     case 'command': return idle ? 'recording' : '';
     case 'release': return live && heldMs >= TAP_MS ? 'transcribing' : '';
     case 'cancel': return live || real === 'transcribing' ? 'idle' : '';
@@ -300,8 +301,8 @@ export function tick(prev, next, n) {
 
 // What the pill says while a take runs: where it goes. The text goes there
 // even when you are somewhere else by then ("→ App").
-export function takeLabel(state, app, away) {
-    const base = state === 'transcribing' ? 'Polishing' : 'Listening';
+export function takeLabel(state, app, away, handsFree) {
+    const base = state === 'transcribing' ? 'Polishing' : handsFree ? 'Hands-free  ·  F9 to finish' : 'Listening';
     if (!app) return base;
     return base + '  ·  ' + (away ? '→ ' + app : app);
 }
