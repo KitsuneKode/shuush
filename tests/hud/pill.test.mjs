@@ -11,6 +11,7 @@ describe("command receipts", () => {
             .toEqual({ state: "listening", at: now - 10, take: "7", cls: "kitty", ask: "" });
         expect(P.doLive({ result: "hearing", at_ms: now - 30000, take_id: "7" }, now)).toBeNull();
         expect(P.doLive({ result: "did", at_ms: now }, now)).toBeNull();
+        expect(P.doLive({ result: "listening", verb: "wake", at_ms: now }, now)).toBeNull();
     });
 
     test("a tap's result is an ending of its own", () => {

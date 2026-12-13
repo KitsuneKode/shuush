@@ -76,7 +76,7 @@ export function tail(text, n) {
 
 // do.json while a command take runs: {state: listening|hearing, take, at, cls, ask}.
 export function doLive(rec, now) {
-    if (!rec || typeof rec !== 'object') return null;
+    if (!rec || typeof rec !== 'object' || rec.verb === 'wake') return null;
     const state = String(rec.result || '');
     const at = Number(rec.at_ms) || 0;
     if (!LIVE_MS[state] || !(at > 0) || (Number(now) || 0) - at > LIVE_MS[state]) return null;

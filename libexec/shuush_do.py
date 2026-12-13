@@ -1296,7 +1296,7 @@ def _same(doc: dict, ask_id: str | None) -> bool:
 
 
 def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str = "", options: list[str] | None = None,
-        verb: str = "", voice: bool = False, what: str = "") -> dict:
+        verb: str = "", voice: bool = False, what: str = "", wake_turn=None) -> dict:
     """A card. `voice`: answered only by saying it (yes, confirm, a number) or a click, never a tap."""
     until = now_ms() + int(os.environ.get("SHUUSH_DO_ASK_MS", ASK_MS) or ASK_MS)
     kid = "k" + secrets.token_hex(8)
@@ -1304,8 +1304,10 @@ def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str =
                for i, p in enumerate(plans)]
     try:
         with _lock(rt):
-            if verb == "wake" and (pending_ask(rt) or (rt / "do_down").exists() or (rt / "do_take").exists()):
-                return {"result": "not"}
+            if verb == "wake":
+                import shuush_wake
+                if not shuush_wake.current(rt, wake_turn):
+                    return {"result": "not"}
             _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
                                                    "plans": plans, "verb": verb, "voice": voice, "id": kid,
                                                    "choices": choices}))

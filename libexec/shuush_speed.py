@@ -49,6 +49,7 @@ import re
 import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 LIBEXEC = Path(__file__).resolve().parent
@@ -207,11 +208,17 @@ def local_keep_alive(conf: Path | None = None, env_text: str | None = None) -> s
         toml_text = (cdir / "config.toml").read_text(encoding="utf-8", errors="replace")
     except OSError:
         toml_text = ""
-    vals = re.findall(r"(?m)^\s*idle_unload_secs\s*=\s*(\d+)\b", toml_text)
-    if vals:
-        secs = int(vals[-1])
-        if secs > 0:
-            return f"{secs}s"
+    if toml_text:
+        try:
+            parsed = tomllib.loads(toml_text)
+            pk = parsed.get("parakeet")
+            if isinstance(pk, dict):
+                val = pk.get("idle_unload_secs")
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                    return f"{val}s"
+            return f"{DEFAULT_KEEP_ALIVE_SECS}s"
+        except tomllib.TOMLDecodeError:
+            pass
     return f"{DEFAULT_KEEP_ALIVE_SECS}s"
 
 

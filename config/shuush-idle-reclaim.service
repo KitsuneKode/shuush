@@ -1,0 +1,10 @@
+[Unit]
+Description=Shuush guarded voxtype idle memory reclaim (800 MiB budget)
+PartOf=voxtype.service
+After=voxtype.service graphical-session.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 -I @LIBEXEC@/shuush_idle_memory.py reclaim --budget-mib 800 --grace-secs 60 --cooldown-secs 600

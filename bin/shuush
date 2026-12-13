@@ -73,6 +73,8 @@ Usage:
   shuush wire [--dry-run] [--delivery daemon|shuush]
                            Set [output.post_process], profiles & OSD in config.toml (voxtype config set) and record the old values
   shuush wire --status     Which wired keys are still as Shuush set them
+  shuush idle-memory status [--json]   Inspect idle recognition memory and unload settings
+  shuush idle-memory tune --dry-run    Preview reversible native unload settings
   shuush unwire [--dry-run]  Put every wired key back as it was before
   shuush recover           Copy the latest recovered text, or bring back a cancelled take
   shuush recover --list    The last takes (the durable journal) and which can be brought back
@@ -81,7 +83,8 @@ Usage:
                            The Do key: a tap sends (Enter in the last take's window, once it is typed);
                            hold for commands such as "scratch that" (verified fields only)
   shuush wake --check      Check the optional offline wake detector without using the microphone
-  shuush wake --listen     Foreground only: "Hey desktop", pause, then a navigation command
+  shuush wake --listen     Foreground only: "Hey Kuwai", pause, then a navigation command
+  shuush wake --listen --hands-free [--repeat] [--speak]   Eight panel shortcuts only
   shuush build-wtype [--check|--dry-run]  Build the patched wtype (fast, exact typing) into ~/.local/bin
   shuush build-ime [--check|--dry-run]    Build shuush-ime (live preedit, IME commit, field text) into ~/.local/bin
   shuush wire-config       Same as wire (kept for the installer and old scripts)
@@ -359,6 +362,7 @@ case "$cmd" in
   wire|wire-config) wire_config "$@" ;;
   unwire)      unwire_config "$@" ;;
   caps)        exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
+  idle-memory) exec python3 -I "$LIBEXEC/shuush_idle_memory.py" "$@" ;;
   mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
   recover)     recover "$@" ;;
   do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;

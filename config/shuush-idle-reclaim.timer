@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodically check voxtype idle recognition memory budget
+PartOf=voxtype.service
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=3min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Unit=shuush-idle-reclaim.service
+
+[Install]
+WantedBy=timers.target

@@ -1,5 +1,26 @@
 # Speed: from the key going up to text in the field
 
+## Idle recognition memory
+
+`shuush idle-memory status` reports the daemon's PSS plus proportional swap
+when available, the configured timeout, and any take blocking reclamation.
+Compare a warm reading after a few takes with another after leaving the
+recorder idle past that timeout. A warm model is not an idle leak.
+
+`shuush idle-memory tune --idle-secs 120 --dry-run` previews a shorter
+window. Removing `--dry-run` writes supported settings with `voxtype config
+set`, recording prior values for `shuush unwire` (which restores **all**
+wired keys). It keeps shorter positive windows unless forced. The trade-off
+is a cold first take after a break; measure that before keeping a change.
+The local cleanup model follows the Parakeet window unless `PP_LOCAL_KEEP_ALIVE`
+overrides it. A stock build without native idle unload is not switched to
+per-take loading.
+
+`shuush idle-memory reclaim --dry-run` checks eligibility without restarting
+anything. Without `--dry-run` it can restart the user voxtype service; use it
+only when intentionally troubleshooting a daemon still over budget after the
+unload window. No restart timer is installed or enabled by default.
+
 ## Where the time goes
 
 Measured on 375 recorded takes (`~/.local/state/voxtype/history.jsonl`: `pp_ms`, `llm_ms`), plus the fork's own constants where a stage is not recorded yet. `tests/bench_speed.py` replays the takes through this model.

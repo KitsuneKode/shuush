@@ -372,6 +372,26 @@ def cmd_wire(a) -> int:
         extra_restore_keys = [k for k in DELIVERY_ONLY_KEYS if delivery != "shuush" and k in man["keys"]]
         probe_items = list(items) + [{"key": k} for k in extra_restore_keys] + giveback
         keys, cur = current_values(vox, probe_items)
+        if a.idle_unload_secs is not None or a.cuda_limit_mb is not None:
+            import shuush_idle_memory
+            filevals = {k: v.get("file_value") for k, v in keys.items()}
+            idle_items = shuush_idle_memory.plan_idle_keys(
+                schema_keys=keys,
+                file_values=filevals,
+                cfg_path=conf_dir() / "config.toml",
+                idle_secs=a.idle_unload_secs if a.idle_unload_secs is not None else shuush_idle_memory.DEFAULT_IDLE_SECS,
+                cuda_limit_mb=a.cuda_limit_mb,
+                force=a.force,
+            )
+            requested = set()
+            if a.idle_unload_secs is not None:
+                requested.update(("parakeet.idle_unload_secs", "whisper.cold_model_timeout_secs"))
+            if a.cuda_limit_mb is not None:
+                requested.add("parakeet.cuda_memory_limit_mb")
+            idle_items = [it for it in idle_items if it["key"] in requested]
+            for it in idle_items:
+                cur[it["key"]] = filevals.get(it["key"])
+            items.extend(idle_items)
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
         print(f"shuush wire: {e}", file=sys.stderr)
         return 1
@@ -387,6 +407,9 @@ def cmd_wire(a) -> int:
         entry = man["keys"].get(it["key"])
         if it.get("via") != "toml" and it["key"] not in keys:
             rows.append({**it, "action": "skip", "why": "this voxtype does not know the key", "now": None})
+            continue
+        if it.get("keep_tighter"):
+            rows.append({**it, "action": "ok", "why": it["note"], "now": cur[it["key"]]})
             continue
         action, why = decide(it, cur[it["key"]], entry, a.force)
         rows.append({**it, "action": action, "why": why, "now": cur[it["key"]]})
@@ -437,7 +460,7 @@ def cmd_wire(a) -> int:
             del man["keys"][r["key"]]
             continue
         if r["action"] not in ("set", "unset"):
-            if r["action"] == "ok" and r["key"] in man["keys"]:
+            if r["action"] == "ok" and not r.get("keep_tighter") and r["key"] in man["keys"]:
                 man["keys"][r["key"]]["new"] = r["value"]
             continue
         entry = man["keys"].get(r["key"])
@@ -589,6 +612,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--command", default="", help="path of the post-process script (wire)")
     ap.add_argument("--delivery", choices=("daemon", "shuush"), default=None,
                     help="delivery mode to wire for (default: PP_DELIVERY from postprocess.env)")
+    ap.add_argument("--idle-unload-secs", type=int, default=None,
+                    help="opt-in hot-path-safe idle unload timeout in seconds (30..3600)")
+    ap.add_argument("--cuda-limit-mb", type=int, default=None,
+                    help="opt-in Parakeet CUDA arena limit in MiB (512..65536)")
     a = ap.parse_args(argv)
     if a.action == "wire" and not a.command:
         a.command = str(Path(os.path.abspath(__file__)).with_name("voxtype-postprocess.sh"))

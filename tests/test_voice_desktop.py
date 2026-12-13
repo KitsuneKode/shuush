@@ -4,6 +4,7 @@ command profile's vocabulary. A fake desk (tests/commands/desk.py) records what 
 be done: no compositor, shell, player or app is ever reached."""
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -47,15 +48,23 @@ def world(tmp_path):
     return rt, fake.Desk()
 
 
+@pytest.fixture
+def wake_world(world, monkeypatch):
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "fake")
+    return world
+
+
 def test_wake_cannot_answer_or_supersede_an_existing_card(world, monkeypatch):
     rt, desk = world
     (rt / "state").write_text("idle")
     monkeypatch.setattr(wake, "unlocked", lambda rt: True)
     for words in ("yes", "send", "allow", "tell codex run it", "open settings then reboot"):
         assert wake.propose(rt, words) is None
+        assert wake.navigate(rt, words, desk) is None
     assert not do.pending_ask(rt)
     original = do.ask(rt, "", "", "Allow?", [{"do": "agent_answer"}], voice=True)
     assert wake.propose(rt, "open settings") is None
+    assert wake.navigate(rt, "open settings", desk) is None
     assert do.card_id(rt) == original["ask_id"] and not desk.done and not desk.kuwai.done
 
 
@@ -85,6 +94,141 @@ def test_wake_yields_to_dictation_and_private_fields(world, marker, monkeypatch)
     (rt / "state").write_text("idle")
     (rt / marker).touch()
     assert wake.propose(rt, "open launcher") is None and not do.pending_ask(rt)
+    assert wake.navigate(rt, "open launcher", world[1]) is None
+
+
+def test_hands_free_only_routes_fixed_island_destinations(wake_world, monkeypatch):
+    rt, desk = wake_world
+    (rt / "state").write_text("idle")
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    for phrase in wake.COMMANDS:
+        assert wake.navigate(rt, phrase, desk)["result"] == "did"
+    assert desk.kuwai.done == [
+        "ipc:island open launcher", "ipc:island settings", "ipc:island open keys",
+        "ipc:island open system", "ipc:island open calendar", "ipc:island settings displays",
+        "ipc:island open controls", "ipc:island open sound"]
+    assert not desk.done and not do.pending_ask(rt)
+
+
+def test_hands_free_rechecks_after_unlock_probe(wake_world, monkeypatch):
+    rt, desk = wake_world
+    (rt / "state").write_text("idle")
+    turn = ("123", time.clock_gettime(time.CLOCK_BOOTTIME) + 5)
+    monkeypatch.setattr(wake, "unlocked", lambda rt: False)
+    assert wake.navigate(rt, "show sound", desk, turn) is None
+    for marker in ("wake.cancel", "start_requested", "do_down", "sensitive_field"):
+        def probe(rt):
+            (rt / marker).write_text("123")
+            return True
+        monkeypatch.setattr(wake, "unlocked", probe)
+        assert wake.navigate(rt, "show sound", desk, turn) is None
+        (rt / marker).unlink()
+    assert wake.navigate(rt, "show sound", desk, ("123", 0)) is None
+    assert not desk.done and not desk.kuwai.done
+
+
+def test_repeat_plays_fixed_reply_only_after_mic_closes_and_stops_on_card(world, monkeypatch):
+    rt, desk = world
+    (rt / "state").write_text("idle")
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "fake")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(rt.parent))
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    monkeypatch.setattr(do, "adapter", lambda: desk)
+    events = []
+    class Mic:
+        stdout = None
+
+        def __enter__(self):
+            events.append("open")
+            self.stdout = (rt / "state").open("rb")
+            return self
+
+        def terminate(self):
+            self.stdout.close()
+
+        def wait(self, timeout):
+            pass
+
+        def __exit__(self, *args):
+            events.append("close")
+
+    class Detector:
+        phrase = wake.CUSTOM
+        frame_bytes = 1
+
+        def reset(self):
+            self.vad = self
+            self.actions = iter(("wake", "show displays"))
+
+        def feed(self, frame):
+            if events.count("open") == 2:
+                do.ask(rt, "", "", "Allow?", [{"do": "agent_answer"}], voice=True)
+            return next(self.actions)
+
+    class Player:
+        def __enter__(self):
+            return self
+
+        def poll(self):
+            return 0
+
+        def __exit__(self, *args):
+            pass
+
+    def spawn(argv, **kw):
+        if "pw-record" in argv:
+            return Mic()
+        events.append(argv[-2:])
+        return Player()
+
+    monkeypatch.setattr(wake.subprocess, "Popen", spawn)
+    wake.listen(Detector(), rt, hands_free=True, speak=True, repeat=True)
+    assert events == ["open", "close", ["pw-play", str(rt.parent / "shuush/voice/show-displays.wav")], "open", "close"]
+    assert do.pending_ask(rt)["say"] == "Allow?"
+    assert desk.kuwai.done == ["ipc:island settings displays"] and not desk.done
+
+
+def test_voice_reply_stops_as_soon_as_dictation_starts(wake_world, monkeypatch):
+    rt, _ = wake_world
+    (rt / "state").write_text("idle")
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    stopped = []
+
+    class Player:
+        def __enter__(self):
+            return self
+
+        def poll(self):
+            (rt / "start_requested").touch()
+
+        def kill(self):
+            stopped.append(True)
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(wake.subprocess, "Popen", lambda *a, **kw: Player())
+    wake.play_reply(rt, "open settings")
+    assert stopped == [True]
+
+
+def test_wake_confirmation_cannot_interrupt_a_new_take(wake_world, monkeypatch):
+    rt, desk = wake_world
+    monkeypatch.setattr(do, "_run", lambda *a, **kw: (0, "unlocked"))
+    (rt / "state").write_text("idle")
+    card = wake.propose(rt, "open settings")
+    (rt / "state").write_text("recording")
+    assert do.confirm(rt, desk, ask_id=card["ask_id"])["result"] == "not"
+    assert not desk.done and not desk.kuwai.done
+
+
+def test_custom_model_rejects_silence_and_unbounded_speech():
+    pytest.importorskip("numpy")
+    import shuush_wake_model as acoustic
+    assert acoustic.LABELS == (wake.CUSTOM, *wake.COMMANDS)
+    classifier = acoustic.Classifier()
+    assert not classifier.predict(bytes(32000))
+    assert not classifier.predict(b"\x12\x34" * 48000)
 
 
 CONFUSION = table("confusion.tsv")

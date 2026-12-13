@@ -127,16 +127,70 @@ When Cider is not answering, nothing else is played.
 
 ## Optional wake phrase (kuwai, experimental)
 
-Off by default. No service, autostart or GPU model. From the Shuush checkout with `uv`, check PocketSphinx 5.1.1 and try a local file without touching the microphone or desktop:
+**Hey Kuwai** (hey koo-WHY) is off by default. There is no service, autostart,
+GPU model or network inference. From the Shuush checkout, check the detector or
+try a local file without touching the microphone or desktop:
 
 ```sh
-uv run --no-project --with pocketsphinx==5.1.1 bin/shuush wake --check
-uv run --no-project --with pocketsphinx==5.1.1 bin/shuush wake --wav sample.wav
+uv run --no-project --with pocketsphinx==5.1.1 --with numpy bin/shuush wake --check
+uv run --no-project --with pocketsphinx==5.1.1 --with numpy bin/shuush wake --wav sample.wav
 ```
 
-Use mono 16 kHz, signed 16-bit PCM with silence between phrases and at the end. To try the microphone after installing the matching Shuush and F10 handler, replace `--check` with `--listen`. This opens the default PipeWire input in the foreground. Ctrl+C stops it. No audio or free transcript is saved. The normal Do receipts still record the action. The listener exits on a kuwai lock flag, a busy recorder, a sensitive-field marker, a pending card, a command or the five-second command timeout.
+Use mono 16 kHz signed 16-bit PCM with silence between phrases and at the end.
+`uv` may fetch dependencies the first time; add `--offline` after installation.
+With matching Shuush and kuwai installed, replace `--check` with `--listen` to
+open the default PipeWire input in the foreground. Say **Hey Kuwai**, pause for
+Kuu the fox, then within five seconds say **open launcher**, **open settings**,
+**show shortcuts**, **show system**, **show calendar**, **show displays**,
+**open controls** or **show sound**. Use the whole phrase, not just the noun.
 
-Say **Hey desktop**, pause for the listening indicator, then say **open launcher**, **open settings**, **show shortcuts**, **show system**, **show calendar**, **show displays**, **open controls** or **show sound**. Override the wake phrase with `--phrase "two words"` using English dictionary words. The tiny grammar can mistake unrelated speech for a listed command. It only proposes a card: click it or hold F10 to say yes. The wake microphone cannot confirm, type, send, start apps, control agents or use the model. Restart the foreground command for another trial. Validate false wakes, missed words and battery drain with your own voice and room noise before relying on it.
+`--listen` proposes one card. Click it or hold F10 to say yes. The old
+`--phrase "hey desktop"` PocketSphinx grammar stays card-only. Add
+`--hands-free` to skip the card **only for the eight Hey Kuwai destinations**.
+Add `--repeat` to keep listening for a fresh wake after navigation or timeout.
+Ctrl+C stops the listener. Right-click Kuu during a request to cancel it and
+stop listening. A kuwai lock flag, busy recorder, sensitive-field marker,
+pending card or long scheduling gap ends the session. The listener is not a
+password-field detector or speaker authentication. Anyone nearby or recorded
+audio could open a panel and change focus. No audio or free transcript is
+saved; normal Do receipts still record the action. No arbitrary text, aliases,
+agent actions, Enter, approval or destructive commands are reachable by wake.
+
+### Optional local voice
+
+Generate eight short replies once. Use a trusted local Piper voice and its
+adjacent `.onnx.json` file. To obtain the example voice (network required),
+run `uv run --python 3.12 --no-project --with piper-tts==1.9.1 python -m piper.download_voices --download-dir "$HOME/.cache" en_US-amy-low`.
+
+```sh
+uv run --python 3.12 --no-project --with piper-tts==1.9.1 bin/shuush wake --prepare-voice "$HOME/.cache/en_US-amy-low.onnx"
+uv run --no-project --with pocketsphinx==5.1.1 --with numpy bin/shuush wake --listen --hands-free --repeat --speak
+```
+
+The first command only renders WAVs into `$XDG_CACHE_HOME/shuush/voice`
+(default `~/.cache/shuush/voice`). Only the second opens the mic. It closes
+the input before dispatch, then plays a fixed reply via `pw-play` on success.
+It never reads screen text aloud or holds a speech synthesizer in memory.
+
+### Reproduce the acoustic model
+
+`libexec/kuwai-voice.npz` is a quadratic kernel ridge classifier trained on
+synthetic speech, not a personalized model. PocketSphinx 5.1.1 segments
+speech, NumPy pools spectral features, and the model rejects low scores,
+ambiguous matches and wake candidates too close to negative templates. This
+is separate from the optional F10 text intent model. Training replaces the
+model file unless you supply `--model PATH`. With `espeak-ng` and local
+Piper voices, from the repository root:
+
+```sh
+uv run --no-project --python 3.12 --with piper-tts==1.9.1 --with numpy python tests/eval/wake_audio.py --train --voice en_US-lessac-medium.onnx --voice en_GB-alan-low.onnx
+uv run --no-project --with pocketsphinx==5.1.1 --with numpy python tests/eval/wake_audio.py
+```
+
+The regression set includes synthetic accents used during tuning. Its
+negative clips are repeated at two speeds with clean and noisy variants,
+not independent real-world trials. Test your voice and unrelated room audio
+with `--wav` before relying on hands-free mode.
 
 ## A local model, only when asked
 

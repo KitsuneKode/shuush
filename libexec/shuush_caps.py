@@ -75,6 +75,8 @@ CAPS: dict[str, tuple[str, str]] = {
     "final_pass": ("key:parakeet.streaming_final_pass", "offline pass over a streamed take"),
     "vocab_rescoring": ("key:parakeet.vocabulary_file", "acoustic vocabulary rescoring"),
     "idle_unload": ("key:parakeet.idle_unload_secs", "model unloaded from VRAM when idle"),
+    "decoder_on_cpu": ("key:parakeet.decoder_on_cpu", "Parakeet decoder_joint on CPU to avoid a second CUDA arena"),
+    "cuda_memory_limit": ("key:parakeet.cuda_memory_limit_mb", "optional CUDA ORT arena cap in MiB"),
     "last_take": ("mark:last_take.wav", "last_take.wav: the last recording, for replay and real WPM"),
     "record_recover": ("cli:record recover", "`voxtype record recover`: bring back a cancelled take"),
     "skip_post_process": ("help:record stop::--no-post-process", "`record stop --no-post-process`: skip the cleanup while it runs"),

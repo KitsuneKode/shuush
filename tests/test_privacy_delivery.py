@@ -406,6 +406,8 @@ def test_spoken_punctuation_reaches_cleanup_and_delivery(tmp_path, box, cloud, p
     """The daemon's spoken_punctuation is off on purpose; Shuush turns the words
     into marks before any provider sees the take, and the offline path too."""
     url, calls = cloud
+    # This tests formatting, not the live field probe or its 350 ms deadline.
+    (tmp_path / "rt/voxtype/take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
     (tmp_path / "config/voxtype/postprocess.env").write_text(
         f"PP_ORDER={provider}\nPP_GROQ_PROXY={url}\nPP_LOCAL_URL={url}\nPP_STREAM=0\n"
         "PP_SCREEN_CONTEXT=0\nPP_TERMINAL_COMMANDS=0\n")
