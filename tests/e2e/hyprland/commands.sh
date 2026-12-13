@@ -190,7 +190,8 @@ if [ -x "$KU/bin/kuwai-agents" ]; then
     cmd "$C" "yes";                   sleep 0.4
     ok "allow over the agent's window: its hook got allow with the request's id" "did|Allowed · Run: npm test|hook w$CPID.1 9999aaaa0000bbbb allow" \
         "$(do_res)|$(do_say)|$(tail -1 "$AG/answers.log")"
-    cmd "$C" "slash compact";         sleep 0.4
+    cmd "$C" "slash compact";         ok "slash compact asks before typing" "ask|true" "$(do_res)|$(jq -r .voice "$RT/do.json")"
+    cmd "$C" "yes";                   sleep 0.4
     ok "slash compact: /compact and Enter into the agent's window, by window" "did|ENTER 1 · V 8" "$(do_res)|$(title_of "$C" | sed -n 's/.*\(ENTER [0-9]*\) · K .* · \(V [0-9]*\)$/\1 · \2/p')"
     cmd "$C" "slash clear";           ok "slash clear asks first, by voice" "ask|true|ENTER 1" "$(do_res)|$(jq -r .voice "$RT/do.json")|$(title_of "$C" | grep -o 'ENTER [0-9]*')"
     e2e_env shuush do tap >/dev/null 2>&1; sleep 0.4

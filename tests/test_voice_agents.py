@@ -371,6 +371,10 @@ def test_go_to_an_app_stays_the_cores(agents_world):
 def test_tell_types_the_words_into_that_agents_prompt_and_logs_none(agents_world):
     w = agents_world
     r = w.say("Tell codecs to run the tests again, please.", take=w.capture([CLAUDE, CODEX, THREAD]))
+    assert r["result"] == "ask" and r["voice"] and r["what"] == "run the tests again, please."
+    assert r["say"] == "Tell Codex · shuush?" and "tests" not in w.ledger()
+    assert do.tap(w.rt, w.desk)["result"] == "not" and not w.acted()
+    r = w.say("yes")
     assert r["result"] == "did" and r["say"] == "Told Codex · shuush"
     assert w.acted() == [{"args": ["tell", "kitty", "w14.2"], "stdin": "run the tests again, please."}]
     assert "tests" not in w.ledger() and "tests" not in (w.rt / "do.json").read_text()
@@ -379,12 +383,28 @@ def test_tell_types_the_words_into_that_agents_prompt_and_logs_none(agents_world
 def test_tell_takes_the_longest_name_that_fits_as_well(agents_world):
     w = agents_world
     r = w.say("tell shush codecs run the tests", take=w.capture([CLAUDE, CODEX, THREAD]))
+    assert r["result"] == "ask" and not w.acted()
+    r = w.say("yes")
     assert r["say"] == "Told Codex · shuush" and w.acted()[-1]["stdin"] == "run the tests"
     free = dict(CLAUDE, ask=None)
     w.set([free, CODEX])
     r = w.say("tell claude fix the kuwai bug", take=w.capture([free, CODEX], "5101"))
+    assert r["what"] == "fix the kuwai bug"
+    r = w.say("yes")
     assert r["say"] == "Told Claude · kuwai"
     assert w.acted()[-1] == {"args": ["tell", "kitty", "w14.1"], "stdin": "fix the kuwai bug"}
+
+
+def test_tell_does_not_preview_private_or_truncated_text_or_send_after_cancel(agents_world):
+    w = agents_world
+    take = w.capture([CODEX])
+    r = do.route("tell codex private words", AGENT, w.rt, w.desk, take=take, private=True)
+    assert r["result"] == "not" and "private words" not in (w.rt / "do.json").read_text()
+    assert w.say("tell codex " + "words " * 20, take=take)["result"] == "not"
+    assert not do.pending_ask(w.rt)
+    assert w.say("tell codex run tests", take=take)["result"] == "ask"
+    w.say("no")
+    assert not do.pending_ask(w.rt) and not w.acted()
 
 
 def test_tell_a_name_that_fits_two_sends_nothing(agents_world):
@@ -433,15 +453,20 @@ def test_status_is_a_short_summary_and_reads_aloud_only_when_turned_on(agents_wo
     assert w.acted() == []
 
 
-def test_slash_goes_to_the_agent_in_front_and_clear_asks(agents_world, monkeypatch):
+def test_slash_requires_confirmation_and_rechecks_the_agent(agents_world, monkeypatch):
     w = agents_world
+    w.set([CODEX])
     monkeypatch.setattr(do, "agent_in", lambda win: "claude")
     r = w.say("slash compact", take=w.capture([CODEX]))
+    assert r["result"] == "ask" and r["voice"] and not w.desk.keys
+    r = w.say("yes")
     keys = [k for _, k, _ in w.desk.keys]
     assert r["result"] == "did" and r["say"] == "/compact" and keys == ["slash", "c", "o", "m", "p", "a", "c", "t", "Return"]
     w.desk.keys.clear()
     r = w.say("slash clear", take=w.capture([CODEX], "8002"))
     assert r["result"] == "ask" and r["voice"] is True and w.desk.keys == []
+    w.set([CLAUDE, CODEX])
+    assert w.say("yes")["result"] == "not" and not w.desk.keys
     r = w.say("slash compact", take=w.capture([CLAUDE], "8003"))
     assert r["say"] == "Not now · it’s asking" and w.desk.keys == []
     monkeypatch.setattr(do, "agent_in", lambda win: "")
@@ -666,4 +691,6 @@ def test_tell_into_a_pane_where_the_agent_is_no_longer_in_front_says_so(agents_w
     w = agents_world
     monkeypatch.setattr(ag, "_cli", lambda args, stdin=None, timeout=12.0: {"ok": False, "why": "away"})
     r = w.say("tell codex run the tests", take=w.capture([CLAUDE, CODEX]))
+    assert r["result"] == "ask"
+    r = w.say("yes")
     assert r["result"] == "not" and r["say"] == "Not sent · the agent isn’t in front"

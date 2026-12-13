@@ -10,10 +10,10 @@ unchanged). It claims only its own heads; anything else is left to the core.
     agent 3 · go to agent kuwai          an agent by the number the island shows, or
     go to kuwai claude                   by name (claimed from the core's "go to" only
                                          when it names an agent and no app)
-    tell codex run the tests again       the words, typed into that agent's prompt and sent
+    tell codex run the tests again       preview the words before sending to that agent
     stop claude · stop agent             Escape to that agent (asks first)
     status · what are agents doing       a short summary in the island
-    slash compact · slash clear          a slash command to the agent in front (clear asks)
+    slash compact · slash clear          preview a slash command to the agent in front
 
 The agents come from kuwai (`kuwai-agents list`, `SHUUSH_AGENTS_BIN`), captured
 when the take starts (the command take's agents.json): "allow" acts on what was
@@ -59,10 +59,8 @@ STATUS = ("status", "agent status", "agents status", "agents", "what are agents 
           "how are my agents doing", "where are the agents", "agent update")
 STOP = ("stop", "interrupt")
 HERE_WORDS = ("agent", "the agent", "this agent", "that agent")
-SLASH = {"compact": False, "clear": True, "model": False, "cost": False, "context": False, "status": False,
-         "help": False, "review": False, "usage": False, "init": False, "resume": True, "rewind": True,
-         "memory": False, "agents": False, "mcp": False, "permissions": False, "export": False, "config": False,
-         "doctor": False, "todos": False}
+SLASH = ("compact", "clear", "model", "cost", "context", "status", "help", "review", "usage", "init",
+         "resume", "rewind", "memory", "agents", "mcp", "permissions", "export", "config", "doctor", "todos")
 SPOKEN = {"claude": ("cloud", "clod", "clawed", "claud", "claude's", "clyde", "claud code", "claude code"),
           "codex": ("code x", "codecs", "kodex", "codex's", "code ex"),
           "kiro": ("kero", "kira", "keira", "kyro"), "gemini": ("jemini", "gemini cli"),
@@ -188,7 +186,7 @@ def parse(text: str) -> dict | None:
     m = re.fullmatch(r"(?:slash|forward slash) (?:command )?(?P<c>[a-z ]+)", t)
     if m:
         c = m.group("c").replace(" ", "")
-        best = difflib.get_close_matches(c, list(SLASH), n=1, cutoff=0.8)
+        best = difflib.get_close_matches(c, SLASH, n=1, cutoff=0.8)
         return {"verb": "slash", "command": best[0]} if best else {"verb": "slash", "command": "", "heard": c}
     return None
 
@@ -406,6 +404,8 @@ def route(text: str, ctx: dict) -> dict | None:
     rt, ad, win, take = ctx["rt"], ctx["ad"], ctx["win"], ctx["take"]
     cls, heard, private = str(win.get("class") or ""), ctx["heard"], ctx["private"]
     v = p["verb"]
+    if private and v in ("tell", "slash"):
+        return do.emit("not", take, cls, rt=rt, verb=v, say="Not sent in private mode")
     snap = captured(rt, take)
     if p.get("soft"):
         if snap is None:
@@ -612,8 +612,15 @@ def _tell(text: str, p: dict, agents: list[dict], ctx: dict) -> dict:
     if not grammar.normalise(tail):
         return do.emit("not", take, cls, rt=rt, verb="tell", say="Say what to tell it")
     a = hits[0]
-    plan = _plan("agent_tell", a, "tell", clip("Told " + who(a)), cls)
-    return act(plan, rt, ctx["ad"], take, do=do, text=tail)
+    if a.get("src") != "kitty":
+        return do.emit("not", take, cls, rt=rt, verb="tell", say="Not for T3 Code yet")
+    if a.get("ask"):
+        return do.emit("not", take, cls, rt=rt, verb="tell", say=WHY["asking"])
+    question = f"Tell {who(a)}?"
+    if len(question) > SAY_MAX or len(tail) > SHOWN or not tail.isprintable():
+        return do.emit("not", take, cls, rt=rt, verb="tell", say="Can't preview it all · go to it")
+    plan = _plan("agent_tell", a, "tell", "Told " + who(a), cls, text=tail)
+    return do.ask(rt, take, cls, question, [plan], verb="tell", voice=True, what=tail)
 
 
 def _stop(p: dict, agents: list[dict], ctx: dict) -> dict:
@@ -651,12 +658,10 @@ def _slash(p: dict, ctx: dict, snap: list[dict] | None) -> dict:
         return do.emit("not", take, cls, rt=rt, verb="slash", say="No agent in this window")
     if snap and any(a.get("ask") for a in in_window(snap, win) if a.get("src") == "kitty"):
         return do.emit("not", take, cls, rt=rt, verb="slash", say="Not now · it’s asking")
-    steps = [do.step([], "slash")] + [do.step([], ch) for ch in c] + [do.step([], "Return")]
-    plan = do.keys_plan(win, f"/{c}", "slash", steps)
-    if SLASH[c]:
-        return do.ask(rt, take, cls, f"Send /{c} to {do.friendly(cls) or 'this agent'}?", [plan], ctx["heard"],
-                      verb="slash", voice=True)
-    return do.act(plan, rt, ad, take)
+    plan = {"do": "agent_slash", "verb": "slash", "command": c, "class": cls, "address": addr,
+            "pid": win.get("pid"), "focus": ctx.get("focus")}
+    return do.ask(rt, take, cls, f"Send /{c} to {do.friendly(cls) or 'this agent'}?", [plan],
+                  verb="slash", voice=True)
 
 
 # ── acting: kuwai does it, after checking the request is still the one heard ─────
@@ -667,7 +672,7 @@ WHY = {"changed": "Not done · it changed", "gone": "Not done · it’s gone", "
        "away": "Not sent · the agent isn’t in front"}
 
 
-def act(plan: dict, rt: Path, ad, take: str = "", do=None, text: str = "") -> dict | None:
+def act(plan: dict, rt: Path, ad, take: str = "", do=None) -> dict | None:
     """A plan this module made, run through kuwai. None for a plan that is not this module's."""
     if do is None:
         import shuush_do as do
@@ -690,9 +695,22 @@ def act(plan: dict, rt: Path, ad, take: str = "", do=None, text: str = "") -> di
     elif kind == "agent_go":
         r = _cli(["go", src, key])
     elif kind == "agent_tell":
+        text = plan.get("text")
         if not text:
             return do.emit("not", take, cls, rt=rt, verb=verb, ref=ref, say="Say what to tell it")
         r = _cli(["tell", src, key], stdin=text)
+    elif kind == "agent_slash":
+        c, addr = plan.get("command"), plan.get("address")
+        win = next((w for w in ad.windows() if w.get("address") == addr), None)
+        if (c not in SLASH or not win or ad.focused() != addr or win.get("pid") != plan.get("pid")
+                or win.get("class") != cls or (do.is_terminal(cls) and not do.agent_in(win))
+                or (plan.get("focus") and do.focus_of(win, do.kitty_focus(win) or "") != plan["focus"])):
+            return do.emit("not", take, cls, rt=rt, verb=verb, say=do.CHANGED)
+        agents = listing()
+        if agents is None or any(a.get("ask") for a in in_window(agents, win)):
+            return do.emit("not", take, cls, rt=rt, verb=verb, say=do.CHANGED)
+        steps = [do.step([], "slash")] + [do.step([], ch) for ch in c] + [do.step([], "Return")]
+        return do.act(do.keys_plan(win, f"/{c}", verb, steps), rt, ad, take)
     elif kind == "agent_stop":
         r = _cli(["stop", src, key])
     else:
