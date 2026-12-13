@@ -1102,7 +1102,7 @@ Item {
     // words matched at release instead of typed. shuush says how it goes in
     // do.json: "listening" (written before the daemon starts, with the take's
     // id), "hearing" once the key is up, then the result. The take is drawn in
-    // the command colour with the words heard; after it the meter scans until
+    // the command colour with the words heard; after it the highlight orbits until
     // the result lands, and the result is an ending.
     //
     // An ending (`note`) is anything the pill says once a take is over, and
@@ -1124,7 +1124,11 @@ Item {
     }
     // Until its result lands, a command keeps its own words ("One moment").
     readonly property bool commanding: cmdTake && (active || cmdWaiting)
-    readonly property string cmdLine: commanding ? P.line(listening ? "do-listening" : "do-working", { heard: hideWords ? "" : liveText }) : ""
+    readonly property bool cmdProcessing: commanding && (polishing || cmdWaiting
+        || (doing !== null && doing.state === "hearing" && (!takeId || doing.take === takeId)))
+    readonly property bool cmdOrb: commanding && !noteOn && !marked && !flat && !cancelArmed && !terminalLabel
+        && !(listening && (micDead || tooQuiet))
+    readonly property string cmdLine: commanding ? P.line(cmdProcessing ? "do-working" : "do-listening", { heard: hideWords ? "" : liveText }) : ""
     // While a command listens over an agent, the approval "allow" would answer.
     readonly property string cmdAsk: commanding && doing && doing.ask && !hidden ? doing.ask : ""
     readonly property bool noteOn: note !== null && !active
@@ -1458,13 +1462,15 @@ Item {
         repeat: true
         running: root.listening && !root.islandHidden
         onTriggered: {
-            const r = P.meterRipple(root.ripple, root.level, 2 * root.centerBar + 1);
-            if (r !== root.ripple) root.ripple = r;
-            if (root.calmMeter) {
-                const b = P.meterBars(root.bars, r, root.level, root.profile, root.barCount);
-                if (b !== root.bars) root.bars = b;
-                const g = P.meterGlow(root.glow, root.level);
-                if (g !== root.glow) root.glow = g;
+            if (!root.cmdOrb) {
+                const r = P.meterRipple(root.ripple, root.level, 2 * root.centerBar + 1);
+                if (r !== root.ripple) root.ripple = r;
+                if (root.calmMeter) {
+                    const b = P.meterBars(root.bars, r, root.level, root.profile, root.barCount);
+                    if (b !== root.bars) root.bars = b;
+                    const g = P.meterGlow(root.glow, root.level);
+                    if (g !== root.glow) root.glow = g;
+                }
             }
             const now = Date.now();
             root.speaking = now - root.speechAt < 450;
@@ -1479,12 +1485,12 @@ Item {
                 : root.meterMode === "thinking"   ? 90
                 :                                   500
         repeat: true
-        running: (root.active || root.lingering) && !root.islandHidden && !root.reducedMotion && root.meterMode !== "speaking" && !root.flat
+        running: (root.active || root.lingering) && !root.islandHidden && !root.reducedMotion && !root.cmdOrb && root.meterMode !== "speaking" && !root.flat
         onTriggered: root.tick++
     }
 
     function _highlighted(i) {
-        if (flat) return false;
+        if (flat || cmdOrb) return false;
         const n = barCount;
         switch (meterMode) {
         case "speaking":
@@ -1506,7 +1512,7 @@ Item {
 
     function _barHeight(i) {
         const maxH = 16 * ts, minH = 3;
-        if (flat) return minH;
+        if (flat || cmdOrb) return minH;
         if (calmMeter && (meterMode === "speaking" || meterMode === "listening")) {
             const b = bars.length === barCount ? bars[i] : 0;
             return Math.max(minH, Math.min(maxH, minH + b * (maxH - minH)));
@@ -1850,6 +1856,7 @@ Item {
         // -- meter ------------------------------------------------------
         Row {
             id: meter
+            visible: !root.cmdOrb
             anchors.left: parent.left
             anchors.leftMargin: root.padX
             anchors.verticalCenter: parent.verticalCenter
@@ -1883,6 +1890,47 @@ Item {
             }
         }
 
+        Rectangle {
+            id: orb
+            anchors.centerIn: meter
+            visible: root.cmdOrb && card.opacity > 0 && inner.opacity > 0
+            readonly property bool moving: visible && !root.reducedMotion
+            readonly property real voice: moving && !root.cmdProcessing && root.feeding ? root.level : 0
+            width: Math.round(22 * root.ts)
+            height: width
+            radius: width / 2
+            color: Qt.alpha(root.cmdColor, root.reducedTransparency ? 0.48 : 0.18)
+            border.color: Qt.alpha(root.cmdColor, root.hostContrast ? 1 : 0.65)
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width * 0.72
+                height: width
+                radius: width / 2
+                scale: 0.58 + 0.42 * orb.voice
+                color: Qt.lighter(root.cmdColor, 1.25)
+                border.color: root.cmdColor
+            }
+            Item {
+                id: orbit
+                anchors.fill: parent
+                visible: root.cmdProcessing
+                NumberAnimation on rotation {
+                    running: orbit.visible && orb.moving
+                    from: 0; to: 360
+                    duration: 1200
+                    loops: Animation.Infinite
+                }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: -height / 2
+                    width: Math.round(4 * root.ts)
+                    height: width
+                    radius: width / 2
+                    color: Qt.lighter(root.cmdColor, 1.4)
+                }
+            }
+        }
+
         // Voice glow (calm meter): a soft light behind the bars that rides the
         // slow level, so loud speech reads at a glance even in the eye's corner.
         RectangularShadow {
@@ -1892,7 +1940,7 @@ Item {
             radius: height / 2
             blur: 10
             color: root.shownAccent
-            opacity: root.calmMeter && root.meterMode === "speaking" && !root.marked ? Math.min(0.35, 0.4 * root.glow) : 0
+            opacity: !root.cmdOrb && root.calmMeter && root.meterMode === "speaking" && !root.marked ? Math.min(0.35, 0.4 * root.glow) : 0
             visible: opacity > 0.01
         }
         // Between words (calm meter) the bars lie down into one line that
@@ -1900,10 +1948,10 @@ Item {
         // sends nothing gets a still amber line. Reduced motion: still.
         Rectangle {
             id: calmLine
-            readonly property bool on: root.calmMeter && root.listening && root.meterMode === "listening" && !root.wasCancelled
+            readonly property bool on: !root.cmdOrb && root.calmMeter && root.listening && root.meterMode === "listening" && !root.wasCancelled
             property real breath: 0.5
             SequentialAnimation on breath {
-                running: calmLine.on && !root.micDead && !root.reducedMotion
+                running: root.visible && calmLine.on && !root.micDead && !root.reducedMotion
                 loops: Animation.Infinite
                 NumberAnimation { to: 1; duration: 1800; easing.type: Easing.InOutSine }
                 NumberAnimation { to: 0; duration: 1800; easing.type: Easing.InOutSine }
@@ -1918,7 +1966,7 @@ Item {
             radius: 1
             color: root.micDead ? root.warnColor : root.tooQuiet ? root.warnColor : root.fg
             opacity: shown * (root.micDead ? 0.6 : 0.3 + 0.2 * b)
-            visible: opacity > 0.01
+            visible: !root.cmdOrb && opacity > 0.01
         }
 
         // -- delivered badge ------------------------------------------
@@ -2083,7 +2131,7 @@ Item {
                     : root.cancelArmed ? "Esc again to cancel"
                     : root.micWarn ? root.micSaid.line
                     : root.micDead && root.listening ? "No mic input"
-                    : root.commanding ? root.cmdLine
+                    : root.commanding && !root.tooQuiet ? root.cmdLine
                     : root.privateShown ? "Private"
                     : root.deliveredRaw ? P.line("raw", { note: root.takeNote })
                     : root.tooQuiet ? "Too quiet · speak up"
@@ -2467,7 +2515,7 @@ Item {
         }
         Item {
             id: shimmer
-            readonly property bool on: root.polishing && !root.finalShown && !root.reducedMotion
+            readonly property bool on: root.visible && root.polishing && !root.commanding && !root.finalShown && !root.reducedMotion
             anchors.fill: content
             visible: on
             property real phase: 0
