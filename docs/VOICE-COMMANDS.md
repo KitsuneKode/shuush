@@ -192,6 +192,16 @@ negative clips are repeated at two speeds with clean and noisy variants,
 not independent real-world trials. Test your voice and unrelated room audio
 with `--wav` before relying on hands-free mode.
 
+To measure another voice without training on it, put nine separate mono
+16-bit WAV clips in a directory: `Hey Kuwai.wav`, `Open launcher.wav`,
+`Open settings.wav`, `Show shortcuts.wav`, `Show system.wav`,
+`Show calendar.wav`, `Show displays.wav`, `Open controls.wav` and
+`Show sound.wav`. Pass `--samples DIR` to the evaluation command. It
+resamples locally and varies the pause in 5 ms increments across one
+endpoint frame. The 48 trials reuse eight pairs, not 48 speakers.
+A missed wake, rejection or wrong destination exits nonzero. Nothing
+is dispatched and the model is not updated.
+
 ## A local model, only when asked
 
 `SHUUSH_DO_MODEL=qwen3:1.7b` lets a small model suggest a command when the

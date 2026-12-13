@@ -30,6 +30,8 @@ def synth(text, voice, speed):
 
 def resample(source):
     with wave.open(source) as f:
+        if f.getnchannels() != 1 or f.getsampwidth() != 2:
+            raise ValueError("Expected mono signed 16-bit PCM WAV samples")
         x = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
         return np.interp(np.arange(0, len(x), f.getframerate() / 16000), np.arange(len(x)), x).astype("<i2").tobytes()
 
@@ -66,7 +68,7 @@ def train(path, voices):
     print(len(x), "training clips;", path.stat().st_size, "bytes")
 
 
-def evaluate(path):
+def evaluate(path, samples=None):
     from shuush_wake import Detector
     model = Classifier(path)
     silence = bytes(16000)
@@ -79,6 +81,32 @@ def evaluate(path):
         size = detector.vad.frame_bytes
         return [event for i in range(0, len(data) - size + 1, size)
                 if (event := detector.feed(data[i:i + size]))]
+
+    if samples:
+        def read_clip(label):
+            return resample(str(samples / (label + ".wav")))
+
+        keyword = read_clip("Hey Kuwai")
+        hits = wrong = missed_wake = rejected = 0
+        offsets = range(0, 30, 5)
+        for command in COMMANDS:
+            clip = read_clip(command.capitalize())
+            correct = 0
+            for ms in offsets:
+                events = run(keyword, bytes(32 * ms) + clip)
+                if events == ["wake", command]:
+                    correct += 1
+                elif "wake" not in events:
+                    missed_wake += 1
+                elif any(e in COMMANDS for e in events):
+                    wrong += 1
+                else:
+                    rejected += 1
+            hits += correct
+            print(command, correct, "/", len(offsets))
+        print("timing variants", hits, "/", len(COMMANDS) * len(offsets),
+              "missed wake", missed_wake, "rejected command", rejected, "wrong navigation", wrong)
+        return int(bool(wrong or rejected or missed_wake))
 
     negatives = [x.strip() for x in (Path(__file__).parents[1] / "commands/unsaid.txt").read_text().splitlines()
                  if x.strip() and not x.startswith("#")]
@@ -114,11 +142,13 @@ def evaluate(path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--train", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--train", action="store_true")
+    mode.add_argument("--samples", type=Path, help="check a separate directory of nine WAV clips without training")
     parser.add_argument("--voice", action="append", type=Path, default=[], help="also train on a local Piper voice")
     parser.add_argument("--model", type=Path, default=MODEL)
     args = parser.parse_args()
     if args.train:
         train(args.model, args.voice)
     else:
-        sys.exit(evaluate(args.model))
+        sys.exit(evaluate(args.model, args.samples))
