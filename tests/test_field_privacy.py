@@ -108,6 +108,54 @@ def probe(fixture, pid, cls, title="", **kw):
     return sc.collect(pid, cls, title, sensitivity_only=True, atspi=atspi, **kw)
 
 
+@pytest.mark.parametrize("case", ["exact", "different", "extra_space", "selected", "moved", "new_field",
+                                  "password", "no_edit", "failed", "no_change", "missing_caret", "superseded"])
+def test_range_edit_is_bound_to_the_original_field_and_verified(tmp_path, case):
+    rt = tmp_path / "voxtype"
+    folder = rt / "takes/123"
+    folder.mkdir(parents=True)
+    (rt / "current_capture").write_text("456" if case == "superseded" else "123")
+    api = FakeAtspi("firefox-textarea")
+    field = api.desktop.kids[0].kids[0].kids[0].kids[1]
+    field.path, field.app = "/field", SimpleNamespace(bus_name=":1.90")
+    field.d.update(text="draft|tail", caret=5)
+    field.get_editable_text_iface = lambda: None if case == "no_edit" else field
+    api.Text = SimpleNamespace(**{**vars(api.Text), "get_caret_offset": lambda n: n.d["caret"],
+                                  "get_n_selections": lambda n: n.d.get("selections", 0)})
+    edits = []
+
+    def remove(node, start, end):
+        edits.append((node, start, end))
+        if case not in ("failed", "no_change"):
+            node.d.update(text=node.d["text"][:start] + node.d["text"][end:], caret=start)
+        return case != "failed"
+
+    api.EditableText = SimpleNamespace(delete_text=remove)
+    (folder / "target_window").write_text(json.dumps({"pid": 100, "class": "firefox"}))
+    stamp = sc.collect(100, "firefox", "", sensitivity_only=True, atspi=api)["field"]
+    assert stamp == {"bus": ":1.90", "path": "/field", "caret": 5, "count": 10}
+    if case == "missing_caret":
+        del stamp["caret"]
+    (folder / "target_field").write_text(json.dumps(stamp))
+    expected = " e\u0301 \U0001f44b" * 25
+    shown = {"different": expected[:-1] + "x", "extra_space": expected + " "}.get(case, expected)
+    field.d.update(text="draft" + shown + "|tail", caret=5 + len(shown) - int(case == "moved"),
+                   selections=int(case == "selected"))
+    if case == "new_field":
+        field.path = "/another"
+    if case == "password":
+        field.d["attrs"] = {"text-input-type": "password"}
+    assert sc.check_destination(folder, atspi=api) == (case not in ("new_field", "password"))
+    assert sc.check_destination(folder, expected, api) == (case == "exact")
+    if case in ("exact", "failed", "no_change"):
+        assert edits == [(field, 5, 5 + len(expected))]
+    else:
+        assert not edits
+    if case == "exact":
+        assert field.d["text"] == "draft|tail"
+        assert not sc.check_destination(folder, expected, api) and len(edits) == 1
+
+
 # ── B1: the AT-SPI probe ─────────────────────────────────────────────────────────
 
 

@@ -35,6 +35,9 @@ from test_formatting import _daemon_run  # noqa: E402
     ("the port is 8080 sorry I meant 8081", "the port is 8081"),
     ("move the standup to 10 am no wait 11 am", "move the standup to 11 AM"),
     ("deploy to staging scratch that deploy to production", "Deploy to production"),
+    ("Keep this. Remove this. Scratch that! Try again.", "Keep this. Try again."),
+    ("Do not, scratch that, do this now.", "Do this now."),
+    ("I don't want scratch that I want the red one", "I want the red one"),
     ("call mom tomorrow I mean today", "call mom today"),
     ("set it to blue no wait red", "set it to red"),
     ("send it to rahul I meant to priya", "send it to priya"),
@@ -89,6 +92,11 @@ FALSE_POSITIVES = [
     "actually I think we should ship",
     "sorry about the delay",
     "scratch that off the list",
+    "we should not scratch that or move it",
+    "Don't scratch that paint.",
+    "Don\u2019t scratch that paint.",
+    "never strike that line",
+    "how do I say scratch that in French",
     "the tax correction applies next month",
 ]
 

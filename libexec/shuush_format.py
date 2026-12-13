@@ -273,6 +273,7 @@ _NO_WAIT_AFTER = frozenset("time times list lists period periods required needed
 _WAIT_NO_AFTER = frozenset("longer more further".split())
 # "scratch that off the list", "strike that from the record".
 _SCRATCH_AFTER = frozenset("off out from itch into onto with".split())
+_SCRATCH_LITERAL = re.compile(r"\b(?:not|never|cannot|dont|\w+n['’]t|say|said|saying|spell|write|type)\s+$", re.I)
 _DETERMINERS = frozenset("the a an my our your their his her its this that these those".split())
 # Said before a slot again, they stand for what it names ("the one from Sneha",
 # "just to Priya").
@@ -336,7 +337,7 @@ def _cue_ok(text: str, m: re.Match) -> bool:
         return False
     if marker == "wait no" and nxt in _WAIT_NO_AFTER:
         return False
-    if marker in ("scratch that", "strike that") and nxt in _SCRATCH_AFTER:
+    if marker in ("scratch that", "strike that") and (nxt in _SCRATCH_AFTER or _SCRATCH_LITERAL.search(text[:m.start()])):
         return False
     if marker == "actually" and prev in _ACTUALLY_BEFORE \
             and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:m.start()], re.I):
@@ -415,7 +416,7 @@ def _backtrack_once(text: str) -> str:
         right = right.strip(" ,")
         if marker in ("scratch that", "strike that", "let me rephrase"):
             keep = text[:start].rstrip()
-            rest = right_full.strip(" ,")
+            rest = right_full.lstrip(" ,!?:;").rstrip(" ,")
             if rest:
                 rest = rest[0].upper() + rest[1:] if not keep or keep.endswith((".", "!", "?")) else rest
                 return (keep + " " + rest).strip() if keep else rest

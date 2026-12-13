@@ -48,6 +48,7 @@ shuush — context-aware cleanup, self-learning & GTK4 Studio for voxtype
 Usage:
   shuush studio [--view today|takes|teach|rules|meetings|health|settings]
   shuush toggle | hold | release | command
+                           Hold F9 to dictate, double-tap for hands-free, tap again to finish
   shuush cancel [now]
   shuush skip              Skip cleanup on the active take and deliver raw text (PP_DELIVERY=shuush)
   shuush postprocess [default|terminal|chat|command]
@@ -78,7 +79,7 @@ Usage:
   shuush recover N         Copy take N of that list (or a take id)
   shuush do press|release|tap
                            The Do key: a tap sends (Enter in the last take's window, once it is typed);
-                           a hold is for spoken commands (not yet)
+                           hold for commands such as "scratch that" (verified fields only)
   shuush build-wtype [--check|--dry-run]  Build the patched wtype (fast, exact typing) into ~/.local/bin
   shuush build-ime [--check|--dry-run]    Build shuush-ime (live preedit, IME commit, field text) into ~/.local/bin
   shuush wire-config       Same as wire (kept for the installer and old scripts)
@@ -297,16 +298,24 @@ unwire_config() {
 # The daemon's own binary, so `record recover` talks to the build that can answer it.
 # `--list`: the last takes from the journal; `N` (from the list) or a take id copies
 # that take's words, kept or from history.
+copy_take() {
+  local words
+  # Keep trailing newlines, and never open the clipboard for a refused take.
+  words=$(python3 -I "$LIBEXEC/shuush_reliability.py" "$1" "$2" && printf .) || {
+    echo "Nothing to bring back for that take." >&2
+    exit 1
+  }
+  printf '%s' "${words%.}" | wl-copy --sensitive --type text/plain || exit 1
+  notify-send -a Voxtype "Dictation copied" >/dev/null 2>&1 || true
+  exit 0
+}
+
 recover() {
   case "${1:-}" in
     --list|-l|list)
       exec python3 -I "$LIBEXEC/shuush_reliability.py" journal --last "${2:-5}" ;;
     [0-9]*)
-      local words
-      words=$(python3 -I "$LIBEXEC/shuush_reliability.py" words "$1") || { echo "Nothing to bring back for that take." >&2; exit 1; }
-      printf '%s' "$words" | wl-copy --sensitive --type text/plain || exit 1
-      notify-send -a Voxtype "Dictation copied" >/dev/null 2>&1 || true
-      exit 0 ;;
+      copy_take words "$1" ;;
   esac
   local rt take dir
   rt="${XDG_RUNTIME_DIR:-/run/user/$UID}/voxtype"
@@ -314,10 +323,8 @@ recover() {
   if [[ "$take" =~ ^[0-9]+$ ]]; then
     dir="$rt/takes/$take"
     if [ -e "$dir/shuush_delivery" ] || python3 -I "$LIBEXEC/shuush_caps.py" has take_identity take_recovery; then
-      if [ ! -e "$dir/pp_private" ] && [ "$(cat "$dir/disposition" 2>/dev/null)" = recovered ] && [ -s "$dir/recovered.txt" ]; then
-        wl-copy --sensitive --type text/plain < "$dir/recovered.txt" || exit 1
-        notify-send -a Voxtype "Recovered dictation copied" >/dev/null 2>&1 || true
-        exit 0
+      if [[ "$(cat "$dir/disposition" 2>/dev/null)" =~ ^(recovered|failed|clipboard_only)$ ]] && [ -s "$dir/recovered.txt" ]; then
+        copy_take kept "$take"
       fi
     fi
   fi

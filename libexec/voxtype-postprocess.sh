@@ -222,6 +222,14 @@ active_window_json() {
 target_still_focused() {
   [ "$BAD_ID" = 0 ] || return 1
   [ -n "$TAKE" ] || [ -f "$TARGET" ] || return 0
+  if [ -e "$CAPTURE/target_field" ] || [ -e "$CAPTURE/kitty_pane" ]; then
+    timeout 0.8 python3 -I "$SCRIPT_DIR/voxtype_screen_ctx.py" --check-field "$CAPTURE" </dev/null || return 1
+  elif [ "$VIA" != private ] && [ -n "$TAKE" ] && [ -e "$CAPTURE/take_window" ]; then
+    # The fork can visit a window, but cannot restore an individual field or pane.
+    [ "$(cat "$RT/../kuwai/keys" 2>/dev/null)" != panel ]
+    return
+  fi
+  [ "$(cat "$RT/../kuwai/keys" 2>/dev/null)" != panel ] || return 1
   local addr pid current
   addr=$(jq -er '.address | select(type == "string" and length > 0 and . != "null" and . != "0x0")' "$TARGET" 2>/dev/null) || {
     # An unsupported legacy compositor never supplied a target identity.
@@ -523,11 +531,7 @@ emit() {
     exit 0
   fi
   if current_take; then "$SCRIPT_DIR/voxtype-outline.sh" off >/dev/null 2>&1 || true; fi
-  # The fork takes the text to the take's window itself (`[output]
-  # take_window`: it marked the take): a focus change is no reason to keep it.
-  if [ -n "$text" ] && [ "$VIA" != private ] && [ -n "$TAKE" ] && [ -e "$CAPTURE/take_window" ]; then
-    :
-  elif [ -n "$text" ] && ! target_still_focused; then
+  if [ -n "$text" ] && ! target_still_focused; then
     disposition=recovered
     message="Target changed · open Shuush Studio to copy this take"
     if [ "$VIA" = private ]; then
@@ -539,8 +543,9 @@ emit() {
   fi
   if [ -n "$disposition" ]; then
     ime_end
-    if [ "$disposition" = recovered ] && [ -n "${VOXTYPE_TAKE_ID:-}" ]; then
+    if [ "$disposition" = recovered ] && [ "$BAD_ID" = 0 ] && [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ]; then
       printf '%s' "$text" > "$CAPTURE/recovered.tmp.$$" && mv "$CAPTURE/recovered.tmp.$$" "$CAPTURE/recovered.txt" || disposition=failed
+      [ -n "${VOXTYPE_TAKE_ID:-}" ] || : > "$CAPTURE/shuush_delivery"
     fi
     [ -z "$TAKE" ] || [ "$CAPTURE" = "$RT" ] || printf '%s\n' "$disposition" > "$CAPTURE/disposition"
     if [ -n "$message" ] && { [ -z "${VOXTYPE_TAKE_ID:-}" ] || ! current_take; }; then notify-send -a Voxtype "$message" </dev/null >/dev/null 2>&1 & fi

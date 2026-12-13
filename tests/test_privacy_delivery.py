@@ -183,6 +183,49 @@ def test_a_take_the_fork_takes_to_its_window_is_passed_on_after_a_focus_change(t
         assert not (d / "disposition").exists()
 
 
+@pytest.mark.parametrize("marker", ["panel", "target_field", "kitty_pane"])
+def test_same_window_but_lost_destination_is_kept_even_with_take_window(tmp_path, box, marker):
+    rt = tmp_path / "rt/voxtype"
+    run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
+    take = (rt / "take_id").read_text()
+    d = rt / "takes" / take
+    (d / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (d / "privacy").write_text("known:atspi")
+    (d / "take_window").touch()
+    if marker == "panel":
+        (rt.parent / "kuwai").mkdir()
+        (rt.parent / "kuwai/keys").write_text("panel")
+    else:
+        (d / marker).write_text("9")
+    result = run(dict(box, VOXTYPE_TAKE_ID=take, SHUUSH_NO_ATSPI="1"),
+                 LIBEXEC / "voxtype-postprocess.sh", text="Example")
+    assert result.stdout == "" and not (tmp_path / "home/copied").exists()
+    assert (d / "disposition").read_text().strip() == "recovered"
+    assert (d / "recovered.txt").read_text() == "Example"
+
+
+def test_recovery_respects_late_privacy_and_preserves_newlines(tmp_path, box):
+    rt = tmp_path / "rt/voxtype"
+    take = "123456789"
+    d = rt / "takes" / take
+    d.mkdir(parents=True)
+    (rt / "current_capture").write_text(take)
+    (d / "shuush_delivery").touch()
+    (d / "disposition").write_text("failed")
+    (d / "recovered.txt").write_text("Two lines.\n\n")
+    run(box, ROOT / "bin/shuush", "recover")
+    clip = tmp_path / "home/copied"
+    assert clip.read_text() == "Two lines.\n\n"
+    clip.write_text("untouched")
+    state = tmp_path / "state/shuush"
+    state.mkdir(exist_ok=True)
+    (state / "outcomes.jsonl").write_text(json.dumps({"take_id": take, "private": True}) + "\n")
+    for args in ([], ["1"], ["0"], [take]):
+        with pytest.raises(subprocess.CalledProcessError):
+            run(box, ROOT / "bin/shuush", "recover", *args)
+        assert clip.read_text() == "untouched"
+
+
 def test_bring_back_and_studio_see_late_recovery(tmp_path, box, monkeypatch):
     studio = _load_module("studio_recovery", LIBEXEC / "voxtype-studio.py")
     rt = tmp_path / "rt/voxtype"

@@ -209,7 +209,7 @@ class Fake:
         return self.ok, "fake"
 
     def active(self):
-        return {"address": self.focus or "", "class": "kitty"}
+        return {"address": self.focus or "", "class": "kitty", "pid": 7}
 
 
 def idle_world(tmp_path, monkeypatch):
@@ -240,6 +240,17 @@ def test_a_tap_does_nothing_when_the_window_closed(tmp_path, monkeypatch):
     ad = Fake(windows=[], focus="0xdef")
     assert do.tap(rt, ad)["result"] == "gone" and ad.sent == []
     assert json.loads((rt / "do.json").read_text())["result"] == "gone"
+
+
+def test_send_refuses_a_reused_address_or_changed_field(tmp_path, monkeypatch):
+    rt, t = idle_world(tmp_path, monkeypatch)
+    ad = Fake()
+    monkeypatch.setattr(ad, "active", lambda: {"address": "0xabc", "pid": 88})
+    assert do.tap(rt, ad)["result"] == "moved" and not ad.sent
+    (rt / "takes" / t / "target_field").touch()
+    ad = Fake()
+    monkeypatch.setattr(do.rel, "check_field", lambda d: False)
+    assert do.tap(rt, ad)["result"] == "moved" and not ad.sent
 
 
 def test_a_tap_does_nothing_when_another_window_has_focus(tmp_path, monkeypatch):

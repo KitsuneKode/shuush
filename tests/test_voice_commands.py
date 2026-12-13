@@ -398,7 +398,8 @@ def last_take(rt, chars=24, text="So we ship it on Friday.", addr="0xa1"):
     t = str(int((time.time() - 5) * 1e9))
     d = rt / "takes" / t
     d.mkdir(parents=True)
-    (d / "target_window").write_text(json.dumps({"address": addr, "class": "com.t3tools.t3code"}))
+    (d / "target_window").write_text(json.dumps(dict(T3, address=addr)))
+    (d / "target_field").write_text("{}")
     (d / "disposition").write_text("delivered")
     (rt / "current_capture").write_text(t)
     h = rel.default_history()
@@ -407,13 +408,18 @@ def last_take(rt, chars=24, text="So we ship it on Friday.", addr="0xa1"):
     return t, d
 
 
-def test_scratch_that_removes_the_last_take_from_its_own_window(world):
+def test_scratch_that_removes_the_last_take_from_its_own_window(world, monkeypatch):
     rt, desk = world
-    t, d = last_take(rt)
+    text = "  Long take " * 25
+    t, d = last_take(rt, text=text, chars=len(text))
+    calls = []
+    monkeypatch.setattr(do.rel, "check_field", lambda folder, scratch: calls.append((folder, scratch)) or True)
     r = do.route("scratch that", T3, rt, desk)
-    assert r["result"] == "did" and r["say"] == "Removed the last take" and desk.keys == [("0xa1", "BackSpace", 24)]
+    assert r["result"] == "did" and r["say"] == "Removed the last take" and desk.keys == []
     assert (d / "scratched").exists()
-    assert do.route("scratch that", T3, rt, desk)["say"] == "Nothing to remove here" and len(desk.keys) == 1
+    assert do.route("scratch that", T3, rt, desk)["say"] == "Nothing to remove here"
+    assert do.send(t, rt, desk)["result"] == "unsent"
+    assert calls == [(d, text)] and not desk.keys
 
 
 def test_scratch_that_in_another_window_does_nothing(world):
@@ -423,14 +429,46 @@ def test_scratch_that_in_another_window_does_nothing(world):
     assert r["result"] == "not" and desk.keys == []
 
 
-def test_scratch_that_refuses_when_the_field_no_longer_ends_with_the_take(world, monkeypatch):
+@pytest.mark.parametrize("receipt", ["delivered", "recovered", ""])
+def test_command_outcome_cannot_stand_in_for_a_dictation_receipt(world, monkeypatch, receipt):
     rt, desk = world
-    last_take(rt)
-    monkeypatch.setattr(do, "before_caret", lambda w: "So we ship it on Friday. And then more typed by hand")
-    r = do.route("scratch that", T3, rt, desk)
-    assert r["say"] == "Not removed · the text changed" and desk.keys == []
-    monkeypatch.setattr(do, "before_caret", lambda w: "Earlier text. So we ship it on Friday. ")
-    assert do.route("scratch that", T3, rt, desk)["result"] == "did"
+    t, d = last_take(rt)
+    (d / "disposition").unlink()
+    (rt / "outcome.json").write_text(json.dumps({"take_id": "456", "outcome": "ok"}))
+    h = rel.default_history()
+    h.write_text(json.dumps(dict(json.loads(h.read_text()), outcome=receipt)))
+    edits = []
+    monkeypatch.setattr(do.rel, "check_field", lambda folder, scratch: edits.append(folder) or True)
+    do.route("scratch that", T3, rt, desk, take="456")
+    assert edits == ([d] if receipt == "delivered" else []) and not desk.keys
+
+
+@pytest.mark.parametrize("case", ["sent", "pp_private", "private", "moved", "missing", "panel", "pid",
+                                  "unreadable", "untyped", "mismatch", "no_history", "secret"])
+def test_scratch_that_never_falls_back_to_keystrokes(world, monkeypatch, case):
+    rt, desk = world
+    t, d = last_take(rt, chars=2 if case == "mismatch" else 24)
+    if case in ("sent", "pp_private"):
+        (d / case).touch()
+    elif case == "moved":
+        desk.focus_on = ZEN["address"]
+    elif case == "missing":
+        (d / "target_field").unlink()
+    elif case == "panel":
+        monkeypatch.setattr(do, "panel_has_keys", lambda: True)
+    elif case == "pid":
+        desk.wins[0]["pid"] = 22
+    elif case == "untyped":
+        (d / "disposition").write_text("recovered")
+    elif case == "no_history":
+        rel.default_history().unlink()
+    elif case == "secret":
+        (rt / "sensitive_field").touch()
+    calls = []
+    monkeypatch.setattr(do.rel, "check_field", lambda folder, scratch: calls.append(folder) or False)
+    r = do.route("scratch that", T3, rt, desk, private=case == "private")
+    assert r["result"] == "not" and not desk.keys and not (d / "scratched").exists()
+    assert calls == ([d] if case == "unreadable" else [])
 
 
 def test_scratch_that_in_a_terminal_needs_the_take_seen_at_the_caret(world, monkeypatch):
@@ -439,10 +477,8 @@ def test_scratch_that_in_a_terminal_needs_the_take_seen_at_the_caret(world, monk
     last_take(rt, chars=20, text="fix the build please", addr=AGENT["address"])
     r = do.route("scratch that", AGENT, rt, desk)
     assert r["result"] == "not" and r["say"] == "Can’t undo here" and desk.keys == []
-    monkeypatch.setattr(do, "before_caret", lambda w: "> fix the build please and more")
-    assert do.route("scratch that", AGENT, rt, desk)["say"] == "Not removed · the text changed" and desk.keys == []
     monkeypatch.setattr(do, "before_caret", lambda w: "> fix the build please")
-    assert do.route("scratch that", AGENT, rt, desk)["result"] == "did" and desk.keys == [("0xd4", "BackSpace", 20)]
+    assert do.route("scratch that", AGENT, rt, desk)["result"] == "not" and desk.keys == []
 
 
 def test_delete_the_last_sentence_in_a_terminal_never_guesses(world):
@@ -604,7 +640,8 @@ def test_a_released_key_before_the_arm_starts_nothing(take_world):
 
 def test_a_tap_that_outlived_the_arm_drops_the_take_and_sends(take_world, monkeypatch):
     rt, desk = take_world
-    t, _ = last_take(rt)
+    t, d = last_take(rt)
+    (d / "target_field").unlink()
     armed, started, dropped = [], [], []
     do.press(rt, desk, arm=armed.append)
     do.arm(armed[0], rt, sleep=lambda s: None, start=lambda d: started.append(d) or True)

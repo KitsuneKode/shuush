@@ -633,7 +633,7 @@ def kitty_focus(win: dict) -> str | None:
     doc = _json(["kitten", "@", "--to", f"unix:{sock}", "ls", "--match", "state:focused"])
     ids = [w.get("id") for o in doc or [] for t in o.get("tabs") or [] for w in t.get("windows") or []] \
         if isinstance(doc, list) else []
-    return str(ids[0]) if ids and isinstance(ids[0], int) else None
+    return str(ids[0]) if len(ids) == 1 and isinstance(ids[0], int) else None
 
 
 def kitty_enter(win: dict, pane: str) -> bool:
@@ -664,6 +664,11 @@ def receipt_of(take: str, rt: Path) -> tuple[str, float | None]:
 
 
 def send(take: str, rt: Path, ad=None, spoken: bool = False) -> dict:
+    with _lock(rt, "take-edit.lock"):
+        return _send(take, rt, ad, spoken)
+
+
+def _send(take: str, rt: Path, ad, spoken: bool) -> dict:
     """Enter into the take's own window: only if it still exists and still has focus. `spoken`: the
     take ended with a spoken "send" (shuush_spoken_send.py); in a terminal it goes only to an agent
     still in front of the take's pane."""
@@ -685,17 +690,23 @@ def send(take: str, rt: Path, ad=None, spoken: bool = False) -> dict:
         return emit("moved", take, cls, "a panel has the keyboard", rt=rt)
     d = rt / "takes" / take
     kind, at = receipt_of(take, rt)
-    if kind != "delivered":
+    if kind != "delivered" or (d / "scratched").exists() or (d / "pp_private").exists():
         return emit("unsent", take, cls, "the take has no receipt that it was typed", rt=rt)
     if at is None or time.time() - at > SEND_FOR_S:
         return emit("none", take, cls, "the take is too old to send", rt=rt)
     pane = ""
-    if _kitty_sock(w):
+    if _kitty_sock(w) or (d / "kitty_pane").exists():
         pane = _read(d / "kitty_pane")
         if not pane or kitty_focus(w) != pane:
             return emit("moved", take, cls, "not the pane the take went into", rt=rt)
     if spoken and is_terminal(cls) and not agent_in(w, pane or None):
         return emit("prompt", take, cls, "no agent in front of the take's pane", rt=rt)
+    if (d / "target_field").exists() and not rel.check_field(d):
+        return emit("moved", take, cls, "the field changed", rt=rt)
+    active = ad.active()
+    if (active.get("address") != addr or (w.get("pid") and active.get("pid") != w["pid"])
+            or panel_has_keys() or (rt / "sensitive_field").exists()):
+        return emit("moved", take, cls, "the destination changed", rt=rt)
     try:
         os.close(os.open(d / "sent", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
@@ -721,7 +732,11 @@ def ended(take: str, rt: Path) -> str:
             doc = json.loads((rt / "outcome.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return "failed"
-        kind = rel.CANON.get(str(doc.get("outcome") or ""), "failed") if isinstance(doc, dict) else "failed"
+        if not isinstance(doc, dict) or str(doc.get("take_id") or "") != take:
+            return ""
+        if doc.get("private"):
+            return "private_not_inserted"
+        kind = rel.CANON.get(str(doc.get("outcome") or ""), "failed")
         if kind == "cancelled" and doc.get("delivery_mode") is None and worker(take):
             return ""
         return kind
@@ -768,10 +783,10 @@ def send_after(take: str, rt: Path, clock=time.monotonic, sleep=time.sleep, wait
     return send(take, rt, ad, spoken=spoken)
 
 
-def finish_take(rt: Path) -> None:
+def finish_take(take: str) -> None:
     """Stop a running take the way the dictation key's second press does."""
     toggle = Path(__file__).with_name("voxtype-toggle.sh")
-    _run([str(toggle), "hold"], timeout=5)
+    _run([str(toggle), "finish", take], timeout=5)
 
 
 def tap(rt: Path | None = None, ad=None, card: str | None = None, at: int | None = None, **kw) -> dict:
@@ -792,7 +807,7 @@ def tap(rt: Path | None = None, ad=None, card: str | None = None, at: int | None
     if state in LIVE:
         if (d / "send_after").exists():
             return {"result": "waiting", "take_id": take}
-        finish_take(rt)
+        finish_take(take)
         return send_after(take, rt, ad=ad, **kw)
     young = time.time() - int(take) / 1e9 < WAIT_S
     if state == "transcribing" or (young and (d / "shuush_delivery").exists() and not ended(take, rt)):
@@ -1362,6 +1377,8 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
         if ad.exists(addr) is False:
             return emit("not", take, cls, rt=rt, verb=verb, say="Not done · window closed")
     if kind == "keys":
+        if verb == "scratch":
+            return emit("not", take, cls, rt=rt, verb=verb, say="Can't verify the last take")
         front = ad.focused()
         if front is None:
             return emit("not", take, cls, rt=rt, verb=verb, say="Not done · can’t tell what’s in front")
@@ -1378,9 +1395,6 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
             ok, via = ad.send_keys(addr, list(step.get("mods") or []), str(step.get("key") or ""), int(step.get("times") or 1))
             if not ok:
                 return emit("failed", take, cls, "the key could not be sent", rt=rt, verb=verb, say="Couldn’t press that")
-        if plan.get("mark"):
-            with contextlib.suppress(OSError):
-                Path(plan["mark"]).write_text("1")
         return emit("did", take, cls, via=via, rt=rt, verb=verb, say=say)
     if kind == "focus":
         ok = ad.focus(addr)
@@ -1464,30 +1478,35 @@ def keep_miss(heard: str, cls: str, near: str) -> None:
         pass
 
 
-def last_take(rt: Path, addr: str) -> dict | None:
-    """The last dictation take, when it went into this window, was typed, and is recent:
-    {take, chars, text}. Anything else: None."""
+def scratch(rt: Path, win: dict, ad) -> str:
+    """Called under take-edit.lock: a send and a scratch can't both claim a take."""
     take = _read(rt / "current_capture")
     d = rt / "takes" / take
-    if not take.isdigit() or not d.is_dir() or (d / "scratched").exists():
-        return None
-    if str(rel._take_window(d).get("address") or "") != addr or time.time() - int(take) / 1e9 > SCRATCH_MAX_S:
-        return None
-    text, chars, typed = "", 0, ended(take, rt) == "delivered"
-    for r in rel._rows(rel.default_history()):
-        if str(r.get("take_id") or "") == take:
-            text = str(r.get("clean") or r.get("raw") or "")
-            chars = r.get("chars") if isinstance(r.get("chars"), int) else len(text)
-            typed = typed or rel.CANON.get(str(r.get("outcome") or "")) == "delivered"
-    if not typed:
-        return None
-    if not chars:
-        doc = _jread(rt / "outcome.json")
-        if isinstance(doc, dict) and str(doc.get("take_id") or "") == take and isinstance(doc.get("chars"), int):
-            chars = doc["chars"]
-    if not chars or chars > SCRATCH_MAX_CHARS:
-        return None
-    return {"take": take, "chars": chars, "text": text, "dir": str(d)}
+    if (not take.isdigit() or not 0 <= time.time() - int(take) / 1e9 <= SCRATCH_MAX_S
+            or any((d / f).exists() for f in ("scratched", "sent", "pp_private", "command"))):
+        return "Nothing to remove here"
+    original = rel._take_window(d)
+    if (not original.get("pid") or not (d / "target_field").is_file()
+            or any(win.get(k) != original.get(k) for k in ("address", "pid", "class"))):
+        return "Can't verify the original field"
+    row = next((r for r in reversed(rel._rows(rel.default_history())) if str(r.get("take_id")) == take), {})
+    text = row.get("clean")
+    # The command itself can already have replaced the daemon's one-slot outcome.
+    kind, _ = receipt_of(take, rt)
+    recorded = rel.CANON.get(str(row.get("outcome") or ""))
+    if (row.get("private") or not isinstance(text, str) or not text.strip() or len(text) > SCRATCH_MAX_CHARS
+            or row.get("chars", len(text)) != len(text)
+            or (kind or recorded) != "delivered" or (row.get("outcome") and recorded != "delivered")):
+        return "Can't verify the last take"
+    active = ad.active()
+    if (any(active.get(k) != original.get(k) for k in ("address", "pid", "class"))
+            or panel_has_keys() or (rt / "sensitive_field").exists() or _read(rt / "current_capture") != take):
+        return "The destination changed"
+    if not rel.check_field(d, scratch=text):
+        return "Couldn't verify the edit"
+    with contextlib.suppress(OSError):
+        (d / "scratched").touch(mode=0o600)
+    return ""
 
 
 def before_caret(win: dict) -> str | None:
@@ -1547,9 +1566,9 @@ def agent_in(win: dict, pane: str | None = None) -> str | None:
     return None
 
 
-def keys_plan(win: dict, say: str, verb: str, steps: list[dict], mark: str = "") -> dict:
+def keys_plan(win: dict, say: str, verb: str, steps: list[dict]) -> dict:
     return {"do": "keys", "address": str(win.get("address") or ""), "class": str(win.get("class") or ""),
-            "say": say, "verb": verb, "steps": steps, "mark": mark}
+            "say": say, "verb": verb, "steps": steps}
 
 
 def step(mods: list[str], key: str, times: int = 1) -> dict:
@@ -1712,25 +1731,17 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         steps = [step(["CTRL"], "u")] if term else [step(["SHIFT"], "Home"), step([], "BackSpace")]
         return act(keys_plan(win, "Deleted the line", "delete_line", steps), rt, ad, take)
     if v == "delete_sentence":
-        text_before = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
-        if text_before is None and not term:
-            lt = last_take(rt, addr)
-            text_before = lt["text"] if lt and lt["text"] else None
+        text_before = before_caret(win) if not private and ad.focused() == addr else None
         n = last_sentence_len(text_before) if text_before else 0
         if not n:
             return emit("not", take, cls, rt=rt, verb="delete_sentence", say="Can’t see the text here")
         return act(keys_plan(win, "Deleted the last sentence", "delete_sentence", [step([], "BackSpace", n)]), rt, ad, take)
     if v == "scratch":
-        lt = last_take(rt, addr)
-        if not lt:
-            return emit("not", take, cls, rt=rt, verb="scratch", say="Nothing to remove here")
-        seen = before_caret(win) if not ad.needs_focus or ad.focused() == addr else None
-        if term and (seen is None or not lt["text"].strip()):
+        if private or term or here is not True:
             return emit("not", take, cls, rt=rt, verb="scratch", say="Can’t undo here")
-        if seen is not None and lt["text"].strip() and not seen.rstrip().endswith(lt["text"].strip()):
-            return emit("not", take, cls, rt=rt, verb="scratch", say="Not removed · the text changed")
-        return act(keys_plan(win, "Removed the last take", "scratch", [step([], "BackSpace", lt["chars"])],
-                             mark=str(Path(lt["dir"]) / "scratched")), rt, ad, take)
+        with _lock(rt, "take-edit.lock"):
+            reason = scratch(rt, win, ad)
+        return emit("not" if reason else "did", take, cls, rt=rt, verb=v, say=reason or "Removed the last take")
     return emit("miss", take, cls, rt=rt, verb="miss", heard=heard)
 
 

@@ -888,6 +888,22 @@ def test_cancel_and_skip_in_shuush_delivery_mode(tmp_path: Path) -> None:
         th.join(timeout=2)
 
 
+def test_paste_rechecks_after_clipboard_ownership_changes(tmp_path, monkeypatch):
+    import shuush_deliver as sd
+    job = sd.TakeJob(take_id="123", seq=1, raw="words", mode="default", profile="", session_id="s",
+                     capture_dir=tmp_path, transcript_ready_ms=0)
+    events = []
+    monkeypatch.setattr(sd, "is_private_take", lambda *a: False)
+    monkeypatch.setattr(sd, "target_still_focused", lambda *a, **kw: not events)
+    monkeypatch.setattr(sd.shutil, "which", lambda _: "fake")
+    monkeypatch.setattr(sd, "wl_copy_text", lambda text: events.append("copy") or True)
+    monkeypatch.setattr(sd, "send_paste_keys", lambda *a: events.append("paste") or (True, ""))
+    srv = sd.DeliveryServer(tmp_path / "sock")
+    monkeypatch.setattr(srv, "_finalize_target_lost", lambda job, text, *a, **kw: events.append(("kept", text)))
+    srv._deliver_whole(job, "words", {}, {"PP_PASTE_OVER_CHARS": "1", "PP_SMART_JOIN": "0"}, tmp_path, {})
+    assert events == ["copy", ("kept", "words")]
+
+
 def test_auto_submit_presses_enter_only_while_the_target_still_has_focus(tmp_path: Path, monkeypatch) -> None:
     """Typing can cross a focus change: Enter is re-checked against the take's window right before it goes."""
     import shuush_deliver as sd

@@ -43,6 +43,7 @@ from pathlib import Path
 LIBEXEC = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIBEXEC))
 import shuush_caps  # noqa: E402
+import shuush_reliability as reliability  # noqa: E402
 import shuush_speed  # noqa: E402
 import shuush_timing  # noqa: E402
 
@@ -253,15 +254,17 @@ def target_still_focused(capture_dir: Path | None, *, bad_id: bool = False, tagg
     if bad_id or panel_has_keys():
         return False
     if capture_dir is None:
-        return True
+        return not tagged
     target_path = capture_dir / "target_window"
     if not target_path.is_file():
-        return True
+        return not tagged
     target = read_target_window(target_path) or {}
     addr = target.get("address")
     if not isinstance(addr, str) or not addr or addr in ("null", "0x0"):
         return not tagged
     pid = str(target.get("pid") or 0)
+    if not reliability.check_field(capture_dir) or panel_has_keys():
+        return False
     cur = active_window_json()
     if cur.get("address") != addr:
         return False
@@ -549,6 +552,7 @@ def paste_text(
     app_family: str,
     toml_doc: dict,
     keep_on_clipboard: bool,
+    job: TakeJob | None = None,
 ) -> tuple[bool, str, str]:
     """Paste text via wl-copy + paste keystroke.
 
@@ -556,6 +560,9 @@ def paste_text(
     current clipboard carries x-kde-passwordManagerHint, refuses to touch the
     clipboard and falls back to typing!
     """
+    def changed():
+        return job is not None and not target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged)
+
     if not shutil.which("wl-copy"):
         ok, err = type_text(text, env)
         return ok, ("type" if ok else "failed"), err
@@ -569,16 +576,21 @@ def paste_text(
         saved_status, saved_bytes, saved_mime = pending or snapshot_clipboard()
         if saved_status == "secret":
             # Never clobber or read a password manager clipboard when user opted out of clipboard writes.
+            if changed():
+                return False, "moved", "moved"
             ok, err = type_text(text, env)
             return ok, ("type" if ok else "failed"), err
 
     record_self_clipboard_hash(rt, text)
     if not wl_copy_text(text):
+        if changed():
+            return False, "moved", "moved"
         ok, err = type_text(text, env)
         return ok, ("type" if ok else "failed"), err
 
     combo = resolve_paste_keys(env, app_family, toml_doc)
-    ok, err = send_paste_keys(combo, env)
+    moved = changed()
+    ok, err = (False, "moved") if moved else send_paste_keys(combo, env)
 
     if not keep_on_clipboard:
         # After the paste, off its path (as Hex does): the text is in the
@@ -590,7 +602,7 @@ def paste_text(
             generation = _RESTORE["generation"]
         threading.Thread(target=_restore_clipboard, daemon=False, args=(text, env, generation)).start()
 
-    return ok, ("paste" if ok else "failed"), err
+    return ok, ("paste" if ok else "moved" if moved else "failed"), err
 
 
 # The clipboard a paste replaced, waiting to come back (Hex's ClipboardRestore,
@@ -979,13 +991,18 @@ class DeliveryServer:
         held_parts: list[str] = []
         paste_over = _int_opt(env, "PP_PASTE_OVER_CHARS", DEFAULT_PASTE_OVER_CHARS)
         family = shuush_timing.classify_app_family(self._app_class(job, {}), mode=job.mode)
-        writer = shuush_speed.PartWriter(
-            paste_over > 0 and len(job.raw) > paste_over,
-            lambda t: type_text(t, env),
-            # A take that turned private never reaches the clipboard.
-            lambda t: (False, "private") if is_private_take(rt, job.capture_dir) else
-            paste_text(t, rt, env, app_family=family, toml_doc=toml_doc,
-                       keep_on_clipboard=_bool_opt(env, "PP_KEEP_ON_CLIPBOARD", True))[::2])
+
+        def paste_part(t):
+            nonlocal lost_target
+            if is_private_take(rt, job.capture_dir):
+                return False, "private"
+            ok, method, err = paste_text(t, rt, env, app_family=family, toml_doc=toml_doc, job=job,
+                                         keep_on_clipboard=_bool_opt(env, "PP_KEEP_ON_CLIPBOARD", True))
+            lost_target = method == "moved"
+            return ok, err
+
+        writer = shuush_speed.PartWriter(paste_over > 0 and len(job.raw) > paste_over,
+                                         lambda t: type_text(t, env), paste_part)
         deadline = time.monotonic() + timeout_s
         try:
             assert p.stdin is not None and p.stdout is not None
@@ -1070,7 +1087,7 @@ class DeliveryServer:
         if held_parts:
             rest = "".join(held_parts)
             if lost_target or driver_failed or job.cancel_event.is_set():
-                untyped_parts.append(rest)
+                untyped_parts.insert(0, rest)
             elif not target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
                 lost_target = True
                 untyped_parts.append(rest)
@@ -1232,7 +1249,7 @@ class DeliveryServer:
         elif use_paste:
             ok, method, _err = paste_text(
                 text, rt, env,
-                app_family=app_family, toml_doc=toml_doc, keep_on_clipboard=keep_clip,
+                app_family=app_family, toml_doc=toml_doc, keep_on_clipboard=keep_clip, job=job,
             )
             if ok and do_submit and target_still_focused(job.capture_dir, bad_id=job.bad_id, tagged=job.tagged):
                 send_return(env)
@@ -1251,6 +1268,8 @@ class DeliveryServer:
                 disposition="delivered", method=method, private=private,
                 already_on_clipboard=(method == "paste" and keep_clip),
             )
+        elif method == "moved":
+            self._finalize_target_lost(job, text, meta, env, rt, private=private)
         else:
             self._finalize_driver_failed(job, text, meta, env, rt, private=private)
 

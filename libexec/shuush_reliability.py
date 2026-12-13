@@ -45,6 +45,7 @@ import argparse
 import datetime
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -143,6 +144,18 @@ def _take_window(take_dir: Path) -> dict:
 
 def _take_class(take_dir: Path) -> str:
     return str(_take_window(take_dir).get("class") or "")
+
+
+def check_field(folder: Path, scratch: str | None = None) -> bool:
+    if scratch is None and not any((folder / f).exists() for f in ("target_field", "kitty_pane")):
+        return True
+    mode = "--check-field" if scratch is None else "--scratch"
+    try:
+        result = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("voxtype_screen_ctx.py")),
+                                 mode, str(folder)], input=scratch or "", text=True, timeout=0.8, capture_output=True)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _read(path: Path) -> str:
@@ -488,6 +501,7 @@ def journal(outcomes: Path | None = None, history: Path | None = None, runtime: 
     for r in _rows(history):
         tid = str(r.get("take_id") or "")
         if tid in takes:
+            takes[tid]["private"] |= bool(r.get("private"))
             kind = CANON.get(str(r.get("outcome") or ""), "")
             if kind:
                 takes[tid]["outcome"] = kind
@@ -495,7 +509,10 @@ def journal(outcomes: Path | None = None, history: Path | None = None, runtime: 
                 takes[tid]["words_in"] = "history"
     for tid, t in takes.items():
         d = runtime / "takes" / tid
-        if not t["private"] and (d / "recovered.txt").is_file():
+        t["private"] |= (d / "pp_private").exists() or t["outcome"] == "private_not_inserted"
+        if t["private"]:
+            t.pop("words_in", None)
+        elif (d / "recovered.txt").is_file():
             t["words_in"] = "kept"
         if not t["outcome"]:
             t["outcome"] = "running" if (d.is_dir() and _read(runtime / "current_capture") == tid) else "no_receipt"
@@ -503,24 +520,30 @@ def journal(outcomes: Path | None = None, history: Path | None = None, runtime: 
     return [takes[k] for k in reversed(order)][: max(1, last)]
 
 
-def words_of(take: str, history: Path | None = None, runtime: Path | None = None) -> str | None:
+def words_of(take: str, history: Path | None = None, runtime: Path | None = None,
+             outcomes: Path | None = None, *, kept_only: bool = False) -> str | None:
     """The words of one take for `shuush recover TAKE`: the kept text, else history's."""
     history = history or default_history()
     runtime = runtime or runtime_dir()
     d = runtime / "takes" / take
-    if (d / "pp_private").exists():
+    if not take.isdigit() or (d / "pp_private").exists() or _read(d / "disposition") == "private_not_inserted":
         return None
+    found = None
+    for path in (outcomes or default_outcomes(), history):
+        for r in _rows(path):
+            if str(r.get("take_id") or "") != take:
+                continue
+            if r.get("private") or r.get("outcome") == "private_not_inserted":
+                return None
+            if path == history:
+                found = r.get("clean") or r.get("raw") or found
     try:
         t = (d / "recovered.txt").read_text(encoding="utf-8")
         if t.strip():
             return t
     except OSError:
         pass
-    found = None
-    for r in _rows(history):
-        if str(r.get("take_id") or "") == take and not r.get("private"):
-            found = r.get("clean") or r.get("raw") or found
-    return found
+    return None if kept_only else found
 
 
 # ── report ────────────────────────────────────────────────────────────────────────
@@ -700,7 +723,7 @@ def format_journal(rows: list[dict]) -> str:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="shuush-reliability")
     ap.add_argument("action", nargs="?", default="report",
-                    choices=("report", "record", "doctor", "start", "receipt", "settle", "journal", "words"))
+                    choices=("report", "record", "doctor", "start", "receipt", "settle", "journal", "words", "kept"))
     ap.add_argument("take", nargs="?", default="")
     ap.add_argument("kind", nargs="?", default="")
     ap.add_argument("--days", type=float, default=7.0)
@@ -724,12 +747,16 @@ def main(argv: list[str]) -> int:
         rows = journal(outcomes, history, runtime, a.last)
         print(json.dumps(rows, indent=2) if a.json else format_journal(rows))
         return 0
-    if a.action == "words":
-        rows = journal(outcomes, history, runtime, max(a.last, 50))
+    if a.action in ("words", "kept"):
         pick = a.take
-        if pick.isdigit() and int(pick) <= len(rows) and len(pick) < 6:
+        if not pick.isdigit() or len(pick) > 24 or int(pick) == 0:
+            return 1
+        if a.action == "words" and len(pick) < 6:
+            rows = journal(outcomes, history, runtime, max(a.last, int(pick)))
+            if int(pick) > len(rows):
+                return 1
             pick = rows[int(pick) - 1]["take_id"]
-        w = words_of(pick, history, runtime) if pick.isdigit() else None
+        w = words_of(pick, history, runtime, outcomes, kept_only=a.action == "kept")
         if not w:
             return 1
         sys.stdout.write(w)

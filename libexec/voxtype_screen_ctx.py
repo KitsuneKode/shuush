@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import termios
 import time
@@ -582,10 +583,33 @@ def nearby_conversation(focused, Atspi, deadline: float) -> str:
     return gate.screen_block("\n".join(reversed(list(lines)[:8])), lines=8, limit=1200)
 
 
+def field_stamp(node, api, pid: int) -> dict | None:
+    """An object identity and insertion point, never the field's contents."""
+    try:
+        if pid <= 0 or node.get_process_id() != pid or not node.app.bus_name or not node.path:
+            return None
+        states = node.get_state_set()
+        if (not states.contains(api.StateType.FOCUSED) or not states.contains(api.StateType.EDITABLE)
+                or states.contains(api.StateType.DEFUNCT) or _is_password(node, _role(node, api))):
+            return None
+        stamp = {"bus": node.app.bus_name, "path": node.path}
+    except Exception:
+        return None
+    try:
+        text = node.get_text_iface()
+        count = api.Text.get_character_count(text)
+        caret = api.Text.get_caret_offset(text)
+        if 0 <= caret <= count and api.Text.get_n_selections(text) == 0:
+            stamp.update(caret=caret, count=count)
+    except Exception:
+        pass
+    return stamp
+
+
 def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: int = 500,
             sensitivity_only: bool = False, atspi=None, proc: str = "/proc",
             box_out: tuple[str, str] | None = None,
-            captured_tty: str | None = None) -> dict | None:
+            captured_tty: str | None = None, field_out: list | None = None) -> dict | None:
     """What the field the take goes into is, and (unless sensitivity_only) the
     text around it. None when there is no accessibility bus and nothing else
     tells the field's kind; callers treat that as private. box_out (path,
@@ -666,6 +690,9 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         return {"password": password, "private": True, "known": "", "why": why,
                 "draft": "", "screen": "", "source": "atspi" if password else "none"}
 
+    field = field_stamp(focused, Atspi, pid) if focused is not None and not terminal else None
+    if field and field_out is not None:
+        field_out.append(focused)
     draft = screen = before_caret = ""
     if focused is not None and not sensitivity_only:
         raw_draft = _safe_text(focused, Atspi.Text, 450)
@@ -680,6 +707,7 @@ def collect(pid: int, cls: str, title: str, budget_s: float = 0.25, max_nodes: i
         "private": False,
         "known": known,
         "why": "",
+        "field": field,
         "draft": draft,
         "screen": screen,
         "source": "atspi" if (draft or screen) else "none",
@@ -739,7 +767,56 @@ def focused_field(pid: int, cls: str, title: str, budget_s: float = 0.4,
     return None
 
 
+def check_destination(folder: Path, expected: str | None = None, atspi=None) -> bool:
+    """Recheck a captured pane/field. Scratch only via that object's own range edit."""
+    try:
+        win = json.loads((folder / "target_window").read_text())
+        pid = int(win["pid"])
+        if pid <= 0:
+            return False
+        if (folder / "kitty_pane").exists():
+            if expected is not None:
+                return False
+            sock = folder.parents[2] / f"mykitty-{pid}"
+            p = subprocess.run(["kitten", "@", "--to", f"unix:{sock}", "ls", "--match", "state:focused"],
+                               capture_output=True, check=True, timeout=0.25)
+            panes = [str(w["id"]) for o in json.loads(p.stdout) for t in o["tabs"] for w in t["windows"]]
+            return panes == [(folder / "kitty_pane").read_text().strip()]
+        stamp = json.loads((folder / "target_field").read_text())
+        api = atspi or _load_atspi()
+        if not api:
+            return False
+        nodes = []
+        doc = collect(pid, win["class"], win.get("title", ""), sensitivity_only=True, atspi=api, field_out=nodes)
+        if not nodes or not doc or doc["private"]:
+            return False
+        current = doc["field"]
+        if any(current[k] != stamp[k] for k in ("bus", "path")):
+            return False
+        if expected is None:
+            return True
+        node = nodes[0]
+        start = stamp["caret"]
+        end = start + len(expected)
+        text, edit = node.get_text_iface(), node.get_editable_text_iface()
+        rt = folder.parent.parent
+        keys = rt.parent / "kuwai/keys"
+        if (not edit or not expected.strip() or current["caret"] != end
+                or current["count"] != stamp["count"] + len(expected)
+                or api.Text.get_text(text, start, end) != expected
+                or field_stamp(node, api, pid) != current or (folder / "pp_private").exists()
+                or (rt / "sensitive_field").exists() or (keys.exists() and keys.read_text().strip() == "panel")
+                or (rt / "current_capture").read_text().strip() != folder.name):
+            return False
+        return bool(api.EditableText.delete_text(edit, start, end) and field_stamp(node, api, pid) == stamp)
+    except Exception:
+        return False
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] in ("--check-field", "--scratch"):
+        expected = sys.stdin.read() if argv[1] == "--scratch" else None
+        return 0 if check_destination(Path(argv[2]), expected) else 1
     pid = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 0
     cls = argv[2] if len(argv) > 2 else ""
     title = argv[3] if len(argv) > 3 else ""
