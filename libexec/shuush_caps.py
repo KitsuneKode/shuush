@@ -362,6 +362,10 @@ def has(names: list[str], binary: str | None = None) -> int:
     if unknown:
         print(f"shuush-caps: unknown capability {unknown[0]}", file=sys.stderr)
         return 2
+    # F9 needs this marker before recording, not a cold schema and CLI inventory.
+    if names == ["take_identity"]:
+        path = binary or resolve_binary()[0]
+        return 0 if path and evaluate(CAPS["take_identity"][0], set(), {}, path, {}) else 1
     caps = capabilities(binary)["caps"] if any(n in CAPS for n in names) else {}
     if any(n in HELPER_CAPS for n in names):
         caps = {**caps, **helper_caps()}

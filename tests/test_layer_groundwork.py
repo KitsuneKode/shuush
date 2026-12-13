@@ -98,6 +98,17 @@ def test_fork_daemon_has_them(tmp_path: Path) -> None:
     assert caps(env, "has", "preedit", "release_tail_ms").returncode == 1
 
 
+def test_cold_take_identity_does_not_start_the_daemon_binary(tmp_path: Path) -> None:
+    log = tmp_path / "probes"
+    daemon = tmp_path / "voxtype"
+    env = sandbox(tmp_path, SHUUSH_VOXTYPE_BIN=str(daemon), FAKE_LOG=str(log))
+    for marker, expected in (("", 1), ("VOXTYPE_TAKE_ID", 0)):
+        daemon.write_text(FAKE.read_text() + f"\n# {marker}\n")
+        daemon.chmod(0o700)
+        assert caps(env, "has", "take_identity").returncode == expected
+        assert not log.exists()
+
+
 def test_has_exit_codes_and_unknown_name(tmp_path: Path) -> None:
     env = sandbox(tmp_path)
     assert caps(env, "has", "handoff").returncode == 0
