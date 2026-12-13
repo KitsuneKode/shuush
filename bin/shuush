@@ -80,6 +80,8 @@ Usage:
   shuush do press|release|tap
                            The Do key: a tap sends (Enter in the last take's window, once it is typed);
                            hold for commands such as "scratch that" (verified fields only)
+  shuush wake --check      Check the optional offline wake detector without using the microphone
+  shuush wake --listen     Foreground only: "Hey desktop", pause, then a navigation command
   shuush build-wtype [--check|--dry-run]  Build the patched wtype (fast, exact typing) into ~/.local/bin
   shuush build-ime [--check|--dry-run]    Build shuush-ime (live preedit, IME commit, field text) into ~/.local/bin
   shuush wire-config       Same as wire (kept for the installer and old scripts)
@@ -360,6 +362,7 @@ case "$cmd" in
   mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
   recover)     recover "$@" ;;
   do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;
+  wake)        exec python3 -I "$LIBEXEC/shuush_wake.py" "$@" ;;
   build-wtype) exec "$LIBEXEC/shuush-build-wtype.sh" "$@" ;;
   build-ime)   exec "$LIBEXEC/shuush-build-ime.sh" "$@" ;;
   -h|--help|help) usage ;;

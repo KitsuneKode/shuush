@@ -125,6 +125,19 @@ Cider without "on Cider"; play, pause, next and the track keys go to Cider when
 its config is there, to the current player (playerctl) otherwise.
 When Cider is not answering, nothing else is played.
 
+## Optional wake phrase (kuwai, experimental)
+
+Off by default. No service, autostart or GPU model. From the Shuush checkout with `uv`, check PocketSphinx 5.1.1 and try a local file without touching the microphone or desktop:
+
+```sh
+uv run --no-project --with pocketsphinx==5.1.1 bin/shuush wake --check
+uv run --no-project --with pocketsphinx==5.1.1 bin/shuush wake --wav sample.wav
+```
+
+Use mono 16 kHz, signed 16-bit PCM with silence between phrases and at the end. To try the microphone after installing the matching Shuush and F10 handler, replace `--check` with `--listen`. This opens the default PipeWire input in the foreground. Ctrl+C stops it. No audio or free transcript is saved. The normal Do receipts still record the action. The listener exits on a kuwai lock flag, a busy recorder, a sensitive-field marker, a pending card, a command or the five-second command timeout.
+
+Say **Hey desktop**, pause for the listening indicator, then say **open launcher**, **open settings**, **show shortcuts**, **show system**, **show calendar**, **show displays**, **open controls** or **show sound**. Override the wake phrase with `--phrase "two words"` using English dictionary words. The tiny grammar can mistake unrelated speech for a listed command. It only proposes a card: click it or hold F10 to say yes. The wake microphone cannot confirm, type, send, start apps, control agents or use the model. Restart the foreground command for another trial. Validate false wakes, missed words and battery drain with your own voice and room noise before relying on it.
+
 ## A local model, only when asked
 
 `SHUUSH_DO_MODEL=qwen3:1.7b` lets a small model suggest a command when the

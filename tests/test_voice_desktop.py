@@ -15,6 +15,7 @@ import desk as fake  # noqa: E402
 import shuush_command as g  # noqa: E402
 import shuush_do as do  # noqa: E402
 import shuush_do_desktop as dd  # noqa: E402
+import shuush_wake as wake  # noqa: E402
 
 LISTS = ROOT / "tests" / "commands"
 
@@ -44,6 +45,46 @@ def world(tmp_path):
     rt = tmp_path / "voxtype"
     rt.mkdir()
     return rt, fake.Desk()
+
+
+def test_wake_cannot_answer_or_supersede_an_existing_card(world, monkeypatch):
+    rt, desk = world
+    (rt / "state").write_text("idle")
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    for words in ("yes", "send", "allow", "tell codex run it", "open settings then reboot"):
+        assert wake.propose(rt, words) is None
+    assert not do.pending_ask(rt)
+    original = do.ask(rt, "", "", "Allow?", [{"do": "agent_answer"}], voice=True)
+    assert wake.propose(rt, "open settings") is None
+    assert do.card_id(rt) == original["ask_id"] and not desk.done and not desk.kuwai.done
+
+
+def test_wake_only_proposes_and_rechecks_lock_on_confirm(world, monkeypatch):
+    rt, desk = world
+    (rt / "state").write_text("idle")
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "test")
+    monkeypatch.setattr(do, "_run", lambda *a, **kw: (0, "unlocked"))
+    card = wake.propose(rt, "show displays")
+    assert card["voice"] and do.tap(rt, desk)["result"] == "not"
+    assert not desk.done and not desk.kuwai.done
+    flag = rt.parent / "kuwai" / "locked-test"
+    flag.parent.mkdir()
+    flag.touch()
+    assert do.confirm(rt, desk, ask_id=card["ask_id"])["result"] == "not"
+    assert not desk.done and not desk.kuwai.done
+    flag.unlink()
+    card = wake.propose(rt, "show displays")
+    assert do.confirm(rt, desk, ask_id=card["ask_id"])["result"] == "did"
+    assert desk.kuwai.done == ["ipc:island settings displays"]
+
+
+@pytest.mark.parametrize("marker", ["sensitive_field", "do_take", "do_down", "start_requested"])
+def test_wake_yields_to_dictation_and_private_fields(world, marker, monkeypatch):
+    rt, _ = world
+    monkeypatch.setattr(wake, "unlocked", lambda rt: True)
+    (rt / "state").write_text("idle")
+    (rt / marker).touch()
+    assert wake.propose(rt, "open launcher") is None and not do.pending_ask(rt)
 
 
 CONFUSION = table("confusion.tsv")

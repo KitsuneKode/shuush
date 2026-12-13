@@ -1304,6 +1304,8 @@ def ask(rt: Path, take: str, cls: str, say: str, plans: list[dict], heard: str =
                for i, p in enumerate(plans)]
     try:
         with _lock(rt):
+            if verb == "wake" and (pending_ask(rt) or (rt / "do_down").exists() or (rt / "do_take").exists()):
+                return {"result": "not"}
             _write(rt / "do_ask.json", json.dumps({"until_ms": until, "take_id": take, "class": cls, "say": say,
                                                    "plans": plans, "verb": verb, "voice": voice, "id": kid,
                                                    "choices": choices}))
@@ -1367,6 +1369,9 @@ def act(plan: dict, rt: Path, ad, take: str = "") -> dict:
         if r is not None:
             return r
     kind = plan.get("do")
+    if kind == "wake":
+        import shuush_wake
+        return shuush_wake.confirmed(plan, rt, ad)
     cls = str(plan.get("class") or "")
     say = str(plan.get("say") or "")
     verb = str(plan.get("verb") or kind or "")
