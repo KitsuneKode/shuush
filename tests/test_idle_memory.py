@@ -376,6 +376,20 @@ def test_reclaim_executes_only_when_all_gates_pass_and_enforces_cooldown(
     assert calls == [1]
 
 
+def test_rss_only_is_diagnostic_not_permission_to_restart(tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    env, rt, proc, cfg = make_env(tmp_path, schema=FORK, idle_age_secs=600, now=now)
+    apply_monkey_env(monkeypatch, env)
+    make_fake_proc(proc, 4242, use_status_only=True, rss_mib=1200)
+    rc, report = im.run_guarded_reclaim(
+        rt_root=rt, proc_root=proc, cfg_path=cfg, vox=shuush_wire.Voxtype(str(FAKE)),
+        restart_fn=lambda: pytest.fail("RSS counts shared pages in full"), now_fn=lambda: now,
+    )
+    assert rc == 0 and not report["executed"]
+    assert report["process"]["rss_kib"] == 1200 * 1024
+    assert report["decision"]["action"] == "blocked"
+
+
 def test_reclaim_noop_when_within_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     now = 1_800_000_000.0
     env, rt, proc, cfg = make_env(tmp_path, schema=FORK, pid=4242, state="idle", idle_age_secs=300.0, now=now)

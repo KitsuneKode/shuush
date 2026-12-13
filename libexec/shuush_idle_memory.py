@@ -33,9 +33,9 @@ import argparse
 import datetime
 import fcntl
 import json
+import math
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -597,6 +597,10 @@ def decide_reclaim(
 ) -> dict:
     ts_now = time.time() if now is None else now
     engine = cfg_audit["engine"]
+    if not math.isfinite(budget_mib) or budget_mib <= 0:
+        raise ValueError("Memory budget must be positive and finite")
+    if grace_secs < 0 or min_dwell_secs <= 0 or cooldown_secs <= 0:
+        raise ValueError("Grace cannot be negative; dwell and cooldown must be positive")
     pk = cfg_audit["parakeet"]
     eff_idle = pk["idle_unload_secs"] if engine == "parakeet" else 0
     required_dwell = max(min_dwell_secs, (eff_idle + grace_secs) if eff_idle > 0 else min_dwell_secs)
@@ -617,7 +621,9 @@ def decide_reclaim(
 
     if not proc.running:
         return {**base, "action": "noop", "reason": proc.error or "daemon_not_running", "reasons": [proc.error or "daemon_not_running"]}
-    if proc.total_mib is None:
+    if not proc.verified_voxtype:
+        return {**base, "action": "blocked", "reason": "pid_not_voxtype", "reasons": ["pid_not_voxtype"]}
+    if proc.total_mib is None or proc.pss_kib is None:
         return {**base, "action": "blocked", "reason": "memory_unreadable", "reasons": ["memory_unreadable"]}
     if proc.total_mib <= budget_mib:
         return {**base, "action": "noop", "reason": "within_budget", "reasons": ["within_budget"]}
@@ -765,7 +771,7 @@ def collect_status(
                 f"voxtype still holds {proc.total_mib:.1f} MiB PSS+swap after {safety.idle_age_secs:.0f}s idle "
                 f"(budget {budget_mib:.0f} MiB; idle_unload_secs={cfg_audit['parakeet']['idle_unload_secs']}s)"
             ),
-            "recommendation": "run guarded idle reclaim once idle, or update voxtype-fork so preloaded_shared drops before malloc_trim(0)",
+            "recommendation": "check the active daemon's unload settings and preview with shuush idle-memory reclaim --dry-run",
         })
     return {
         "binary": vox.binary if vox else None,
@@ -775,13 +781,6 @@ def collect_status(
         "config": cfg_audit,
         "decision": decision,
     }
-
-
-def _default_restart_cmd() -> list[str]:
-    override = os.environ.get("SHUUSH_IDLE_RESTART_CMD", "").strip()
-    if override:
-        return shlex.split(override)
-    return ["systemctl", "--user", "restart", "voxtype.service"]
 
 
 def run_guarded_reclaim(
@@ -865,7 +864,7 @@ def run_guarded_reclaim(
             return 0, {**locked, "executed": False, "dry_run": True}
 
         if restart_fn is None:
-            cmd = _default_restart_cmd()
+            cmd = ["systemctl", "--user", "try-restart", "voxtype.service"]
             def _exec() -> tuple[bool, str]:
                 try:
                     r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)

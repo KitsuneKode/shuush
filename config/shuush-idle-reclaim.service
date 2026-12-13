@@ -1,6 +1,5 @@
 [Unit]
 Description=Shuush guarded voxtype idle memory reclaim (800 MiB budget)
-PartOf=voxtype.service
 After=voxtype.service graphical-session.target
 
 [Service]
