@@ -219,6 +219,8 @@ def test_install_writes_the_version_marker():
     ("Let's name it Falcon. Actually, scratch that, let's call it Osprey.", "Let's call it Osprey."),
     ("Reply to Tanvi and say yes. Wait, no, say maybe.", "Reply to Tanvi and say maybe."),
     ("the budget is 5,000 dollars, I mean 6,000 dollars", "the budget is $6,000"),
+    ("put the logs in slash var slash log, actually make that slash tmp", "put the logs in /tmp"),
+    ("the error is on line 88 of main dot py, no wait, line 98", "the error is on line 98 of main.py"),
 ])
 def test_a_correction_replaces_what_it_corrects(heard, want):
     assert fmt.pre_llm(heard) == want
@@ -259,3 +261,15 @@ def test_a_correction_opening_a_sentence_stays_in_its_chunk():
          "Book the big room on Tuesday. No wait, I meant Wednesday. Also order pizza for twenty people.")
     parts = [c for c, _ in hedge.chunks(t, 12)]
     assert any("Tuesday" in c and "Wednesday" in c for c in parts)
+
+
+@pytest.mark.parametrize("cases,corrections,negatives", [
+    ("selfcorrect-heldout-2026-12-15.jsonl", 40, 21),
+    ("selfcorrect-blind-2026-12-15.jsonl", 21, 10),
+])
+def test_the_rules_hold_their_self_correction_scores(cases, corrections, negatives):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "eval"))
+    import selfcorrect_bench as bench
+    rows = bench.run(Path(__file__).resolve().parent.parent, bench.ev.load_cases(bench.CASES.with_name(cases)))["rows"]
+    assert sum(r["pass"] for r in rows if r["cat"] == "correction") >= corrections
+    assert sum(r["pass"] for r in rows if r["cat"] == "negative") == negatives

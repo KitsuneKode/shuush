@@ -4,6 +4,7 @@
     selfcorrect_bench.py [--root DIR] [--cases F] [--out F]                       rules only
     selfcorrect_bench.py --model M --replay FIXTURE                               S1-mini as recorded
     selfcorrect_bench.py --model M --record FIXTURE --upstream http://127.0.0.1:11434
+    ... --env PP_RULES_MAX_WORDS=0                                               every take to the model
 
 The model is reached through a loopback stand-in for Ollama: --replay answers
 each /api/generate from a fixture (a prompt not in it gets no answer, which the
@@ -98,7 +99,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(200, json.dumps(out).encode())
 
 
-def run(root: Path, cases: list[dict], model: str = "", fixture: dict | None = None, upstream: str = "") -> dict:
+def run(root: Path, cases: list[dict], model: str = "", fixture: dict | None = None, upstream: str = "",
+        extra: list[str] | None = None) -> dict:
     stand = None
     box = ev.make_sandbox(False, root)
     try:
@@ -113,6 +115,9 @@ def run(root: Path, cases: list[dict], model: str = "", fixture: dict | None = N
                         'PP_INTERACTIVE_BUDGET_MS=19500\nPP_LOCAL_PREWARM=0\nPP_HEDGE_MS=0\n')
             else:
                 f.write("PP_LOCAL_FALLBACK=0\n")
+            for line in extra or []:
+                assert re.fullmatch(r"PP_[A-Z0-9_]+=[\w.:-]*", line), line
+                f.write(line + "\n")
         rows = []
         for case in cases:
             r = ev.run_case(root, box, case)
@@ -146,6 +151,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--upstream", default="")
     p.add_argument("--out", type=Path)
     p.add_argument("--fails", action="store_true")
+    p.add_argument("--env", action="append", default=[], help="PP_NAME=value for the sandbox's postprocess.env")
     a = p.parse_args(argv)
     fixture: dict = {}
     upstream = ""
@@ -160,7 +166,7 @@ def main(argv: list[str]) -> int:
     elif a.replay:
         fixture = json.loads(a.replay.read_text())
     cases = ev.load_cases(a.cases)
-    res = run(a.root.resolve(), cases, a.model, fixture, upstream)
+    res = run(a.root.resolve(), cases, a.model, fixture, upstream, a.env)
     if a.record:
         a.record.write_text(json.dumps(fixture, indent=0, sort_keys=True) + "\n")
     summary = summarize(res["rows"])

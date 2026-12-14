@@ -1186,6 +1186,7 @@ route_policy() {
   if [ "$PP_OFFLINE" = 1 ]; then
     PP_ORDER=""
     [ -z "$has_local" ] && [ -z "$has_cloud" ] || PP_ORDER=local
+    # shellcheck disable=SC2034 # Read by the speed hooks (shuush_speed_hook.sh).
     PP_CLOUD_FALLBACK=off PP_HEDGE_MS=0 PP_SPEC_PROVIDER=local PP_FAST_MODEL="" PP_LOCAL_FALLBACK=0
     return 0
   fi

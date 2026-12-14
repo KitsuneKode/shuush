@@ -109,8 +109,9 @@ Reorder cleanup providers by drag-and-drop, flip **Air-gapped offline mode (Olla
 In Kuwai's **Super+V** clipboard, choose **Dictation** in the type filter. Press
 **Enter** to paste cleaned text or **Shift+Enter** to paste the raw transcript.
 The **Actions** menu can re-run cleanup locally, delete an entry, or clear
-dictations. Re-cleaning preserves the original transcript and uses
-`qwen3:1.7b` in Ollama on `127.0.0.1:11434`. Shuush clipboard copies use
+dictations. Re-cleaning preserves the original transcript and uses the local
+cleanup model (`PP_LOCAL_MODEL`, S1-mini by Superwhisper) in Ollama on
+`127.0.0.1:11434`, never a cloud provider. Shuush clipboard copies use
 the `wl-clipboard` 2.3+ sensitive offer so cliphist skips them.
 
 Run `shuush memory refresh` to build `~/.config/voxtype/memory.md` immediately.
@@ -180,7 +181,7 @@ shuush studio
 Electron apps (VS Code, Slack, Discord) only share their text with AT-SPI when started with `--force-renderer-accessibility`; the [companion fork](docs/voxtype-fork.md) reads the focused field through the input method instead.
 
 Then open **Settings (`Alt+7`)** in Studio to either:
-- Toggle **Air-gapped offline mode** (local Ollama `qwen3:4b` — zero cloud calls), **or**
+- Toggle **Local only** (`PP_OFFLINE=1`: rules and S1-mini by Superwhisper in Ollama; no cloud call for cleanup, edits, speculation or re-cleaning), **or**
 - Click **API keys** to add a Groq / OpenRouter / Cerebras key (saved locally with `chmod 600`).
 
 ---

@@ -21,12 +21,12 @@ PP_LOCAL_NUM_GPU=0
 |---|---|---|---|---|
 | 0 | **Rules** (`shuush_format`, the gate, widened `already_clean`) | none | Never leaves the computer | 2 ms; short clean takes skip the model |
 | 1 | **This computer**, `hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` (**S1-mini** by **Superwhisper**, Ollama, CPU) | none | Never leaves the computer | 175–224 ms p50, 254–760 ms p95 model time on CPU; 711 MB RAM, 0 VRAM; 5.90% WER on the 106-case bench (rules 7.40%) |
-| opt | **Groq** free, `qwen/qwen3.8-27b` (fallback only) | **Scheduled for 2026-12-14: 100 requests a day, 10 a minute** (announced; Groq's rate-limit page still listed 1,000 a day on 2026-12-04, so treat it as scheduled until the page changes); 200k tokens a day | Keeps nothing by default (Zero Data Retention optional) | 414 ms typical, 1.1 s slow (349 takes to 2026-11-30); never called unless listed in `PP_ORDER` |
+| opt | **Groq** free, `qwen/qwen3.8-27b` (fallback only) | **About 100 requests a day, 10 a minute, since 2026-12-14**; 200k tokens a day. `shuush doctor` shows what is left today from Groq's own rate-limit headers | Keeps nothing by default (Zero Data Retention optional) | 414 ms typical, 1.1 s slow (349 takes to 2026-11-30); only for a long prompt to an agent the local model did not answer, and only when listed in `PP_ORDER` |
 
-Shuush routes every take to the cheapest path that is good enough:
-- **Rules only** for short clean takes, trivial 1–2 word takes, and numbers-only takes.
-- **Local model** (`hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` on CPU, `num_gpu = 0`) for self-corrections, backtracking, lists, filler-heavy takes, long takes (>18 words), `email`/`docs` styles, and domain takes. `Super+Ctrl+E` / Do-key edit commands (`MODE=command`) automatically use `PP_LOCAL_COMMAND_MODEL` (`qwen3:4b-instruct-2507-q4_K_M`) because S1-mini is a transcript normalizer rather than a chat model.
-- **Optional cloud fallback** (e.g. `PP_ORDER="local groq openrouter"`): never enabled by default. When configured after `local`, `PP_CLOUD_FALLBACK=hard` (default) calls cloud **only** when `local` is unavailable and the take is long or hard, so short takes never burn cloud quota.
+Shuush routes every take to the cheapest path that is good enough (`shuush route` prints it for your settings; owner decision 2026-12-15):
+- **Rules only** for takes of up to `PP_RULES_MAX_WORDS` (8) words the rules finish, trivial 1–2 word takes, numbers-only takes, already clean sentences and shell commands. No model call.
+- **Local model** (`hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` on CPU, `num_gpu = 0`) for everything else: self-corrections the rules could not settle, backtracking, lists, filler-heavy and longer takes, `email`/`docs` styles, sound-alike hints. Edit commands (`MODE=command`) use `PP_LOCAL_COMMAND_MODEL` when it is set, because S1-mini is a transcript normalizer rather than a chat model; there is no default.
+- **Cloud fallback** (e.g. `PP_ORDER="local groq"`): only for a prompt of `PP_CLOUD_MIN_WORDS` (40) words or more to an agent's composer (T3 Code, Claude Code, Codex) that the local model did not answer, and for edits with no local edit model. It runs inside the take's own deadline (`PP_CLOUD_RESERVE_MS`), so it never makes a take wait longer. `PP_OFFLINE=1` turns it off everywhere.
 
 Ollama's `keep_alive` is matched to voxtype's `idle_unload_secs` in `config.toml` (fallback `120s`; override with `PP_LOCAL_KEEP_ALIVE`), so the local model unloads automatically and costs 0 MB RAM / 0 MB VRAM at rest. `voxtype-live-osd.sh` pre-warms it on CPU at key-down when `local` is first, hiding the 1–2 s cold load while you speak.
 
@@ -103,8 +103,9 @@ for private dictation.
      OLLAMA_MODELS="$HOME/.cache/kw/models/ollama" ollama serve
    # in another terminal:
    OLLAMA_HOST=127.0.0.1:11434 ollama pull hf.co/superwhisper/s1-mini-GGUF:Q4_K_M   # S1-mini by Superwhisper, 484 MB
-   # For Super+Ctrl+E edits (S1-mini is not a chat model):
-   OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3:4b-instruct-2507-q4_K_M
+   # Super+Ctrl+E edits need an instruction-following model (S1-mini is not a
+   # chat model): pull one and name it in PP_LOCAL_COMMAND_MODEL, or let a cloud
+   # provider in PP_ORDER take edits.
    ```
 
    A user service with the same environment keeps it running after login.
@@ -189,7 +190,7 @@ default.
 The local cleanup request sets Ollama's `num_gpu` to zero. The prompt
 primer runs after a take has finished and cancels as soon as a new start
 takes the recording lock. It uses a synthetic final message and the same
-fixed prefix as cleanup. The default enables priming for `qwen3:1.7b`.
+fixed prefix as cleanup. The default enables priming for S1-mini.
 Use `PP_LOCAL_PREWARM=1` to enable it for a different local model, or `0`
 to disable it.
 

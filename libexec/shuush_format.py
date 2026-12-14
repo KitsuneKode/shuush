@@ -628,6 +628,12 @@ def _resolve(left: str, right: str, weak: bool, marker: str, allow_head: bool = 
             if lk[q] == rk[j] and 0 < len(lk) - q - 1 <= 4 and _kind(lt[q + 1][0]) == _kind(rt[j + 1][0]):
                 return left[:lt[q][1]] + right[rt[j][1]:]
         break
+    # A labelled value said again: "line 88 of main.py, no wait, line 98" changes
+    # the number after "line" and keeps the rest.
+    if len(rk) == 2 and _kind(rt[1][0]) == "num" and rk[0] not in _FUNCTION:
+        for p in range(len(lk) - 2, -1, -1):
+            if lk[p] == rk[0] and _kind(lt[p + 1][0]) == "num":
+                return left[:lt[p][1]] + right + left[lt[p + 1][2]:]
     # A restart: the right side opens with words the left side has.
     for n in (3, 2, 1):
         if len(rk) < n:
@@ -646,6 +652,10 @@ def _resolve(left: str, right: str, weak: bool, marker: str, allow_head: bool = 
                     continue
             if len(lk) - p > 9:
                 continue
+            # A spoken path is one thing: "slash var slash log ... slash tmp"
+            # replaces the whole path.
+            while n == 1 and rk[0] == "slash" and p >= 2 and lk[p - 2] == "slash":
+                p -= 2
             return left[:lt[p][1]] + right
     # "Redis for the queue, sorry, NATS for the queue": the words said again
     # at the end anchor what the new head words replace.
@@ -685,6 +695,9 @@ def _resolve(left: str, right: str, weak: bool, marker: str, allow_head: bool = 
     # says the value again, so even a cautious cue replaces the last words.
     if cautious and not (restated and head == len(rk) <= 2):
         return None
+    # A number never stands in for words that are not one ("main dot py, no wait, line 98").
+    if any(_kind(t[0]) == "num" for t in rt[:head]) and not any(_kind(t[0]) == "num" for t in lt[-head:]):
+        return None
     if 1 <= head <= 3 and len(lk) >= head and all(k not in _FUNCTION for k in lk[-head:]):
         if weak and len(rk) > head and marker != "sorry" and head > 2:
             return None
@@ -723,6 +736,10 @@ EXTS = frozenset(
     "jpeg gif webp pdf qml nix service desktop patch diff zip gz tar".split())
 _SYMS = {"dot": ".", "slash": "/", "underscore": "_", "dash": "-", "hyphen": "-", "tilde": "~",
          "backslash": "\\", "at": "@"}
+_PATH_LEADS = frozenset("in into to at from under inside onto on of by with".split())
+_ROOT_DIRS = frozenset("tmp etc var usr opt home dev proc srv mnt run boot root bin lib".split())
+
+
 def entities(text: str) -> str:
     """Spoken emails, URLs, paths and flags, written as they are typed."""
     if not re.search(r"(?i)\b(?:dot|slash|underscore|tilde|backslash|dash|hyphen|colon)\b", text):
@@ -760,6 +777,10 @@ def _entity_at(toks: list, i: int, out: list[str]) -> tuple[int, str] | None:
     pieces: list[tuple[str, str]] = []
     j = i
     lead = ""
+    # "put the logs in slash tmp": the path starts at the slash, not at "in".
+    if toks[j][0] == "w" and toks[j][1].lower() in _PATH_LEADS and j + 1 < len(toks) \
+            and toks[j + 1][0] == "s" and toks[j + 1][1] in ("/", "~"):
+        return None
     if toks[j][0] == "s":
         if toks[j][1] not in ("~", "/"):
             return None
@@ -794,6 +815,9 @@ def _entity_at(toks: list, i: int, out: list[str]) -> tuple[int, str] | None:
             j -= 1
             trail = ""
         words = [p for k, p in pieces if k == "w"]
+        # "slash tmp": a top-level directory alone is a path too.
+        if len(pieces) == 2 and pieces[0] == ("s", "/") and words[0].lower() in _ROOT_DIRS:
+            return j, lead + "/" + words[0].lower() + trail
         if len(pieces) < 3 or len(words) < 1:
             return None
         kind, text = _classify(pieces, not out or out[-1].endswith((".", "!", "?")))

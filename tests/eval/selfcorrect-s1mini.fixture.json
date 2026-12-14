@@ -1,0 +1,572 @@
+{
+"00fd040dae84ed32acb7116d29b99137ae62f19e7c22ea819f4978cb8b3a93ec": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Set the retries to 5."
+},
+"036164618a57ab7de05a630914c4bd693c0bd7b0b018abf1bda3717f97c5ebac": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Let's name the project Falcon. Let's call it Osprey."
+},
+"0aab26810fec80903943b780742d70285d086a6e7f54ff98623986c5dabcd931": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The font should be Geist."
+},
+"0ad84c3289b0deaf1be8e3a61f614465df15d9a8f07a74c994de703b61ecfb14": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Invite Neha and Kiran."
+},
+"101d9dce45366bfd4fac918a11aafd95124c3e7228c6999dad23113c0f39d600": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The total is \u20b9350."
+},
+"123b97625b15480882db9d7b1e3b5475951b470a11f971868a69b28a2dd49abc": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The interview is on the 10th."
+},
+"181d4598ae675f52af1b33f4a8c77f37c282389f1e73739e920033bcb9e0c4e3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The PR number is 421."
+},
+"188fe75bfdc2f4066a2737f37b047fde32b0c6ed7d0ecfddc45f8156142b2ec5": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Can you check the logs for the billing service?"
+},
+"1b020b30b17621cc2b7809e85401b2883bc8edcb672b1da88b71a9eacbd81810": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Strike that from the minutes, please."
+},
+"1ba43fc043a04259e7cf225125ed3fbb081157d9dc6b5c1db49ad706ca3b3449": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The meeting has 15 people."
+},
+"1e142bdf6154dbd952359d5aec347c96c6563383eb7014053aa3ca832d0c9bc6": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Put the logs in /tmp."
+},
+"203ecb80384d1265a3f9c61a479daf70cd371e273d838e55fc136d6d0381c9d0": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Can you make the button blue?"
+},
+"21cdf3403e48a1781b5debb0c951315547ce8190c8b86da5fcc3716b7e0ec704": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Use both Redis and Postgres for this."
+},
+"228dfaabc0a93780dac039cbd66dfaa2bfb87d6fa1c583c8d34d81f0b15c598d": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Add two cups of flour."
+},
+"264c1d361ba56030bd3374aa046deb148922fb0d8e215445994504c8ec72722d": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The deadline is December 22."
+},
+"27fe6e276d60ea174c33ad08a4571b6c0201f992274e5385b562f515bc813768": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The room is booked for 8 people."
+},
+"2861438419f65869af51cdc5d34a1cf4ffd874c93009591611815fa7c0d1f216": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The room is booked for 8 people."
+},
+"2d7a23ab7199adde6e280e8963c8eb317d1f0f2070606404ce377e3ca6640071": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Set the font size to 16."
+},
+"30250305334917235517d2dc9beb012507429fce04f09d0d062d93dd17f78c4e": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The budget is $6,000."
+},
+"302c64b0f31e16f0c39cbe48ed2644fb2664d5f533bfe3eb73888b95485c4a11": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The meeting is at 5."
+},
+"323efa940e39c811e0a7d2bf2c25b5e218ddd5f211b25d73d6154e98e6632329": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Open the changelog."
+},
+"32da0a0e6fda44b982aed07aa283e3f4536b0049d319adff7e4b6f901f653ab1": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "There's no wait time at the clinic on Sundays."
+},
+"3388f7d4aabbb6d0ea80c1b57e94361a7a69970b21c47115b19cf719a4905d49": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The error is on line 98 of main.py."
+},
+"33f88b5c6cea18937b9817d3098621aa2ff52aae82e4f070d8e850fd0dbb2639": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The meeting is at 3 in room 5."
+},
+"3979ae81f7d2085e5698f5fae06706f02a038e18adab37afacca8ac97369d656": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Turn on light mode."
+},
+"3aea769cb30f9ce613307310adf706f3ce10089acb8fa1bf18d8992a9bee6158": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Ship it tomorrow morning."
+},
+"3e6d133f71d762d8d17790c95a7e16d73bf60f7726ab75ae26d9e37328c7d997": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Say no to the meeting, then wait for their reply."
+},
+"40662f9fc177ef859a2437341bfd49324f9ad9b085cfb2dbc9565d20db28f91c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The error is on line 88 of main line 98."
+},
+"425e627e1a0d9879052049d49522718d9d0911a3b346496630d185d431b954f9": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Can you actually check if the build passed?"
+},
+"43bad29a08af204b266171c22a3d15b89902494250835ec359ef1b699e2f849e": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The correction factor is 1.5."
+},
+"4448d64668d9ed92aade2095ca49350fc17c664ff4a19cdb439d4104f0dda2dd": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Tell them, I mean business."
+},
+"47b88047469d7aca631484f6761a743e50bc7eba69196da0f58f67c42728e3ca": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Increase the limit to 100."
+},
+"48f2ddeabeebc05e59faf3f58e5686995cd1afa5421b4008c573a11526833ec3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Set the volume to 40%."
+},
+"4b03182f827f52abcfa1066042e9b59f6feae02ee8f6fc56d95f4eb7c958e6e8": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I need 3 monitors."
+},
+"4dcc3bade00d8dcbc2b10319c02ce307c87d8a7510dfc8eb4275397ef3144a8f": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Sorry about the noise in the background."
+},
+"4ed9e928087a2b45f80f3f2641b8f93658eeb58d59d90231fbae2267a5a75987": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The port should be 3,000."
+},
+"512dd428311b739a2f09c002c26faead4a0c87bc11b9c4445c95880c72663466": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Rename it to load config."
+},
+"5666e642d3a9821b86951b4bee1a7b7d8bf1e2023ae8c0c9133b007d36c469d0": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We need 500 MB of cache."
+},
+"5717cddf3202a8e710f47758a9623b97bb3ba837f53f39c9294585686606af79": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Turn on light mode."
+},
+"57d841e07fd4d87bcb1496b164d3e0033d793763fcb7aaf3a9be335b3306d5bc": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We ship Tuesday, not Wednesday."
+},
+"58f681329c56c9b9b8854f7ca66e246a9fe8c156e428583aedcb970547d0ba1a": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Cc Aarav on the email."
+},
+"5bfed279ced7f981bdf1eca838e901240b81fe4fd2ce5c0a26b0d1a4bb670481": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The file is called todo.md."
+},
+"5da13d59d1d7d4a265eeba33174e27450e498a5f62bf3a10e982ca1512f5b1f3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I think we should hire three engineers."
+},
+"5e60cbfb46bfca93346824b7aa2d993c47961ffbfa0c82116026b35a99c1fc39": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "It was version 4.3."
+},
+"632ed6270f25027735a873a931452a8d37dba6a173ddd1fbf011c46d4927337c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "My flight lands at 9:45."
+},
+"63c9d5e88b75263639c14af35c11688599a7f45118e74f72df0eabd41d468cc7": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Go to Settings, then Security."
+},
+"66fb3016a8737313c13b2f989d1aa1d8b7cae2fff46c4a4db2f5c54ebe4f853d": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Correct, the tests pass on main."
+},
+"6b636e2d20723397a33f1a40fba27829ff998df9a95918ced35568a06be519e2": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We waited. No one came."
+},
+"71d77f6c71b08bda1834639af1c28feaffb4439943dee8d5b64edac994967efc": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We need 500 MB of cache."
+},
+"7597464af33361acc6ac5def85f9f09e3e595234dc3d4fe56c9ce0a6bb11b4c8": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I think we should hire three engineers."
+},
+"76b9bc01fdff03fb8636bda7893f88623255e0af84386da3de88386adc3f4754": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Ping Priya about the PR."
+},
+"7afd5940b9c9e9c4b938c77026f05a241f65b71b5be38b883e9d385ea6fd0914": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Sid on WhatsApp."
+},
+"7d956ed0247fd32258f07948c4dfbb88783546c3aa2e189ee9bb148e08f86932": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Move the standup to Friday."
+},
+"7f9a9592c074ce783a79eb139b7fd24e94109ae67336f27d479a9d2f574ff75a": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "No wait list for the course this year."
+},
+"810cc55c2df5a97f6c4221c648b99ea5a3cf61b5f810b4eca311a3933aba55df": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I meant every word of it."
+},
+"8284e07ed823021d3b872265d217a20a14a80d6631b52a84fac0772d0f5d7e3e": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "It works, but it's slow."
+},
+"86f881a051ae128402d26bea5e37ede1bb33a8b2b0b5a993b7a17362dba3fb43": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Email the report to Priyanka by Thursday."
+},
+"889015e9fe6915b39d097b40498d473d42c5834c6440ad572c079fce37d9e93a": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The meeting is at 5."
+},
+"8909cfb6ac47e76eece54ae1699073ec96445082436077fd353a2c045b26177b": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Send the invoice to Farhan."
+},
+"8a755c4f1edfea13c3ef92fe56b91a7f484bce05440429a84b7dfcfa6e1fc043": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Push it to main."
+},
+"8dbca9a8d69209b78dd8e31a51b7d5bce6d7b852a299626c4b91811215f720a3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The config lives in config/foot."
+},
+"93be5a2a2e5611936aaf8d176a35dab6519c3d105b4da93992c40dac74ff0633": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Let's grab dinner on Sunday."
+},
+"981eaa8e3bcb308c3712e96b1f0df34bbafa24125c97ba4775f4eeba857f9099": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Use pnpm, to install it."
+},
+"982c4f61599e951c9201d03f2887d58dbc953ced882b59b55cf41156d9947cdf": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Add two cups of flour."
+},
+"9d1bd2ff6e01c14bfb94655f3e629b0d2ae41c41ba865a1e36127c954599d9a7": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "No wait, that's my bad, the tests pass now."
+},
+"9fa646f6a465dfd222f4442501deb8c477a5fc9ccf922d59c21349313dd820c3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The bug is in src/client.ts."
+},
+"a0c8e707008a67d638f02b1d6766467012aaa16f5681e45fbc4ce465b6faa6ec": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Let's grab dinner on Sunday."
+},
+"a2353714dd24676381bfe046422cdb409b62a5de7e358ef386010a7b8dee406c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Move the standup to Friday."
+},
+"a3bbf89405eb668bcdbc31134ce5d4a39515bde36c0b1b2d9e4ebb9512ca4b41": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "He actually fixed it last night."
+},
+"a41348a308d4433cd08ab8574db87a578c5d8383228899d126e711ec7817a912": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Tell Rohan that the demo is on Tuesday."
+},
+"a4c47db215760e7acb46e63f6bcda96a766e597f22a62857da7e30b08eab5d5e": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Ask Kavya to review it."
+},
+"a65cf6a46d0e93bc7fda67fbcd4b1d84837c14540840cac3f33189d318e335b8": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I'll call you at 7."
+},
+"a7cf4dbc37a7e98b97dd742ae6ece3e92a5e4010242f606eb9ba414097a3ed12": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I'm sorry, I can't make it on Friday."
+},
+"a9fc4e42ccfc069f4c644c6199fed0e1c75df48a74579f747b6ff40ee70f42b8": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The test failed on line 44."
+},
+"aa5ee2df4935e4d9db2060efcce27cf53b431d395b0cfc5cc76195107e918780": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I actually prefer Tuesday over Wednesday."
+},
+"b18711cae8206167f48da29bde55c9362b07b72de998aa2f60ff979b17204ddc": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Scratch that off the list, we already did it."
+},
+"b3ae5cc4dda23c8cb71d92431141dc4026cd81cabf1bb240a0d4d3a8e4c19164": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Ping Priya about the PR."
+},
+"b52a3c358c4015d84e94fa2bb9aa0424e5267e14b043a28d2b3b3f8272c06517": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Let's do the release on the 14th."
+},
+"b58e6b4b8cc7118b725cdca4cb3c0e0a267cf4dd3f4964c2809cf12e2018a9de": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Merge it into develop."
+},
+"b68a77b48cd3340d5d8c92678c5b090494a6747ed50b76f8af2f976b5c740469": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Actually, can you send me the slides?"
+},
+"b6c1ef7cef4e7ca84cedd02dbac0057ec091c7fab17df09836b40bb142dedc15": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I mean it, this has to ship today."
+},
+"b978fa9767c881eb61171c23cabc53e7c3fdc95f45006311f57ee5ccfcf105af": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We have 4 open bugs."
+},
+"bdc936532192402bdf406b01b006cfca2b9d8bdbc3d806c734c64b0ecf32c584": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Increase the limit to 100."
+},
+"bdf03c187e87e1011bf1ab5a9670f45cf203d195f5d60cab7ebf9419d0f3462c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Let's call it Osprey."
+},
+"be16b4a671ca4871491acea194b185af66281f4d48598b88b9b45ea4eb7d59c7": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Book the flight for March 4."
+},
+"c12dde65e3f7a24014e7a6243451863cf31c60cf605472e1af3ecaa648d86605": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The budget is $6,000."
+},
+"c4937772635599a2038ea87ac7f3d1023ce76f6b755a831d7fecc574b069fffa": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "It's not Monday, it's Tuesday."
+},
+"c9cea8a7b201fbb41a4e1ccc5d31adff754e1e605835d6a05a051b98b8b48b87": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Can we push the review to Thursday afternoon?"
+},
+"cbfacdcd5f4742bb9a1438dbd7c11900863c1e0165193a2b5fb975520887d7e3": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Wait, did you push the fix?"
+},
+"cc92fdb6e3b47c0479f22201e9e244fefbb12af3cef4f164189d59dd75deed60": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Sid on WhatsApp."
+},
+"cd32766f35f8e6dff0f486bcc3b26cb826adb11cad5dc978bd4604493e13bac9": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The server is at 10.0.0.6."
+},
+"d18f899b7607ca65253961cf3f989da2d69ee2544e0df08377cec153eecf893c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Put the logs in /var/tmp."
+},
+"d328d97e18fa1aae424a54d237c4b7cc0c4c7397b6c2deed458437243d4f25c9": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Sorry for the delay, I'll send it tonight."
+},
+"d3d1de93b096b33fa8034b7da41760fbb44f38791cecd91f2f901508d64bdcdc": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Deploy to staging and then production."
+},
+"d4af4bbde19a16e1cc9020abea588ceb8f69043386dcbb1849a1bb16fb812403": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The test is actually flaky, not broken."
+},
+"d6981cf2b71de7fd7bf17380d1ff33daf9ce7088da0eefce4487fd7b54b1b6fa": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Vihaan."
+},
+"dbac3466150ed3b252cbfe9b548dde8608e5fb929a1325d627c91f8aa5ed5bbf": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Use the green theme."
+},
+"dbd674f35ad487aa9b7f59e0a7701f9a190580d56cd650a88731db9b9444876c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "It's 4, not 5."
+},
+"dc8ef5443cd53c7f565aea421420e3d29bc97ee64ab762075ad47f05ae5151de": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "I meant to reply yesterday but forgot."
+},
+"e083c5fe775989f96e68a1abca156c58fa16965b7439fd6faa80819c75fb1513": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The demo is on Wednesday."
+},
+"e2bd888f53d0a2be98becc30b7fe74a20797cb45e32052c5100fdbd6633744db": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Reply to Tanvi and say maybe."
+},
+"e3bf4c14f4d1ccd1edfe6bacdcf3921e6b25f4c8fe62c5eb4690f1a874d6fc08": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Send me the draft by 3pm."
+},
+"e4f8207b3096bd6a932683e1b2ff3c5ed589feb7334d68594f737f131254ac1c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We should write it in Rust."
+},
+"e968f027d3692f83fd9dc0841366826b677e8f5f4fd24d846484cc4673b11a5a": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The total is \u20b91,350."
+},
+"eab40ed61eaf2b3f8a0b8d822c09238a51551aaa95aae3512f0f70425a02822f": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Make that work before the demo."
+},
+"edcce7d49c7e6edff21b28250ff45b090721ea77f7e10b3b2060db908b6b37ec": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The price went from $40 to $50."
+},
+"f3391c8d9465c1c1e59a0de2dd0bf70dcb2c1b860c2b248b67ee220b06cb7ed7": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The font should be Geist."
+},
+"f4476eef9987eeab75dc7e741bd2fd7935de6be1030c67a9ce90b4c936c9029b": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Call the dentist on Monday at 12."
+},
+"f475c05ed1edf0b0f03eef74538a2d129e8b106b3c9049fc901a7e1af7fdde70": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "We're meeting at the cafe on 6th Street."
+},
+"f7c5ec226f544a9d4167f443cc8bb184d926cfa40226089cf7caddc84cdbd35b": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Rename the function to load_config."
+},
+"f89081a9f7ad7b614321164bf31b1870216fee32217b45d26913c75d38f73bc5": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Send the invoice to Farhan."
+},
+"f91d7147d7553e722c67443f9ebeb9d4e4ff8567a2be4d41804cef3ac685e94c": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The demo is on Wednesday."
+},
+"fdaf0a920ff0df28e6af2458fed689ff2bc73b37e7ae09cc85b4e599047540a8": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "The call is with the marketing team."
+},
+"fe74111c944334c459fa54a5e34e2e2f39cf8ffb0ee0af17b8befe1109f31212": {
+"message": null,
+"model": "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M",
+"response": "Schedule it for next Tuesday at 11."
+}
+}

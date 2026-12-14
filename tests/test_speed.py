@@ -476,7 +476,7 @@ def box(tmp_path, model):
     (tmp_path / "home/window").write_text(json.dumps({"address": "0xa", "pid": 1, "class": "zen"}))
     url, _ = model
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f"PP_SCREEN_CONTEXT=1\nPP_APP_CONTEXT=1\nPP_ORDER=\"groq openrouter\"\nPP_GROQ_PROXY={url}\n"
+        f"PP_SCREEN_CONTEXT=1\nPP_APP_CONTEXT=1\nPP_ORDER=\"groq openrouter\"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n"
         "PP_KEEP_ON_CLIPBOARD=0\nPP_SPECULATIVE=1\n")
     return env
 

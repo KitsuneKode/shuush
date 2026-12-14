@@ -108,3 +108,41 @@ The pill waits for the model, so a typical take is shorter than with Groq. Wheth
 5. `s1-mini:shuush-trial` can stay or go (`ollama rm s1-mini:shuush-trial`); it shares its weights with the new tag.
 
 Rollback: `PP_ORDER="groq local"` and `PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"` in `postprocess.env` restore the old behaviour without reinstalling.
+
+## 2026-12-15: route policy, self-corrections, doctor
+
+Owner decisions: rules only for short takes and shell commands, S1-mini on the CPU for the rest, Groq only as a fallback for a long prompt to an agent's composer (its free tier is about 100 requests a day since 2026-12-14), no Qwen3 anywhere.
+
+**Route, in code** (`shuush_speed.route_take`, `voxtype-postprocess.sh` `route_policy`; `shuush route` and `shuush doctor` print the same table from `shuush_route.py`):
+
+| Take | Goes to | Cloud fallback |
+|---|---|---|
+| 1–2 words, numbers only, already clean, a shell command | rules | no |
+| up to `PP_RULES_MAX_WORDS` (8) words with no correction the rules left, no sound-alike hint, not email/docs | rules | no |
+| everything else | S1-mini | no |
+| a prompt of `PP_CLOUD_MIN_WORDS` (40)+ words to an agent (T3 Code, Claude Code, Codex, ChatGPT) | S1-mini, then the cloud in `PP_ORDER` order | yes, inside the same deadline (`PP_CLOUD_RESERVE_MS`, 2500) |
+| an edit (`Super+Ctrl+E`) | `PP_LOCAL_COMMAND_MODEL` if set (no default), else the cloud | yes, unless offline |
+
+`PP_ORDER` is tried local first whatever its order (`PP_ROUTE_POLICY=order` restores the order as written, and the behaviour before this change). One deadline per take: an interactive take gets `PP_INTERACTIVE_BUDGET_MS` (3000) for everything (the local call, its chunks, any retry); a long agent prompt gets `PP_BUDGET_MS`, with the cloud's share reserved. A long take's chunked local pass now waits for a cold model inside that deadline instead of giving up at once. `PP_OFFLINE=1` is a hard rule: the order becomes `local`, and edits, speculation (`PP_SPEC_PROVIDER`), re-cleaning, the hedge, `PP_FAST_MODEL` and the key-down cloud warm-up all stay on this computer. Studio's **Local only** sets it.
+
+`PP_SMART_ROUTE` and `PP_SMART_LOCAL_WORDS` were never implemented anywhere in Shuush; `shuush doctor` now names them, and any other `PP_*` option this version does not read, without their values.
+
+**Why self-corrections were appended.** Three causes, found by running typed takes through the real pipeline and by asking S1-mini directly:
+
+1. *The rules read a run of cues as two cues and resolved the wrong one* (`shuush_format._backtrack_once`, before this change). In "on Tuesday, no wait, I meant Wednesday", "no wait" found nothing after it to resolve ("I meant Wednesday"), then "I meant" took "Tuesday, no wait" as the clause it corrects and replaced only "Tuesday": "on Wednesday, no wait". When the cue opened a sentence, as Parakeet punctuates it ("on Tuesday. No wait, I meant Wednesday."), "I meant" corrected the word "wait" and typed "on Tuesday. No Wednesday." Either way the rules called the correction resolved, so the model was not told one was there.
+2. *The gate put back what the model correctly removed* (`voxtype_pp_gate.constrain`, `_readings`, which accept a correction only when `shuush_format.correction_cues` names its cue). Asked directly, S1-mini resolves "turn on dark mode, no, light mode", "send the invoice to Meera, no, to Farhan", "Ping Sarah about the PR. Wait, ping Priya about the PR." and "the demo is on Tuesday, no, not Tuesday, Wednesday" correctly. But bare "no", bare "wait" and "not X," were not cues, so the gate saw dropped words, restored them, and typed both versions: "Turn on dark mode, no light mode." These are the many `gate restored` lines in `pp.log`.
+3. *A long take cleaned in chunks could split a correction from what it corrects* (`shuush_local_hedge.chunks`): a sentence opening "No wait, …" started a new chunk, and the model never saw the sentence it took back. Now such a sentence stays in its chunk.
+
+Also fixed on the way: money with a thousands separator ("6,000 dollars" was typed "6,$000"), and a spoken path after a preposition ("in slash var slash log" was typed "in/var/log").
+
+**Eval** (`tests/eval/selfcorrect_bench.py`, through the real `voxtype-postprocess.sh`; S1-mini from the owner's running Ollama on loopback, recorded in `selfcorrect-s1mini.fixture.json` and replayed for the "before" code, which reproduces the live numbers exactly). Two sets of typed takes, written before the fixes: `selfcorrect-heldout-2026-12-15.jsonl` (42 corrections, 21 sentences with the same words that correct nothing; its failures were looked at, so it is not blind) and `selfcorrect-blind-2026-12-15.jsonl` (22 + 10; only its totals were looked at until the fixes were done, then two of its misses were fixed too, so both figures are given). Two cases had a scoring mistake (a currency sign before the number) and were corrected in both sets; the numbers below use the corrected scoring.
+
+| Set | Rules only, before → after | Shipped route (rules + S1-mini), before → after | S1-mini on every take, after | Negatives kept, after |
+|---|---:|---:|---:|---:|
+| held-out (42) | 29 → 40 | 30 → **42** | 40 | 21/21 (S1 on every take: 20/21) |
+| blind (22), before the two fixes it informed | 13 → 19 | 14 → 20 | — | 10/10 |
+| blind (22), after them | 13 → 21 | 14 → **22** | 22 | 10/10 |
+
+S1-mini calls on the held-out set: 62 before, 11 after (short takes now skip it). No change on the older sets: `selfcorrect-cues` 40/40, `selfcorrect-heldout` 49/50, `selfcorrect` 108/110, `accuracy-synthetic` 53/64 and `cleanup-hard` 28/42 rules-only, `disfluencies` 146/152, `disfluencies-heldout` 41/41.
+
+Left: S1-mini writes "3,000" for a port said as "3000" and the gate accepts the separator; "the price went from 40 to 50 dollars" becomes "$40 to $50" (arguably right). Not fixed here.

@@ -382,8 +382,9 @@ def judge_one(case: dict, out: str) -> int | None:
     dest = (case.get("app") or {}).get("class", "") or case.get("mode", "default")
     user = (f"DESTINATION: {dest} ({case.get('mode', 'default')})\nHEARD: {case['raw']}\n"
             f"IDEAL: {case.get('expect', '')}\nOUTPUT: {out}")
-    model = os.environ.get("PP_JUDGE_MODEL", "qwen3:1.7b")
-    if model.lower().endswith((":cloud", "-cloud")):
+    # An instruction-following local model; none is assumed (S1-mini cannot judge).
+    model = os.environ.get("PP_JUDGE_MODEL", "")
+    if not model or model.lower().endswith((":cloud", "-cloud")):
         return None
     body = json.dumps({"model": model,
                        "messages": [{"role": "system", "content": JUDGE}, {"role": "user", "content": user}],

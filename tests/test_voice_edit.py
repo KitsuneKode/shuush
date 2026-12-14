@@ -175,7 +175,8 @@ def test_the_edit_goes_through_the_command_mode_with_the_selection(tmp_path, mon
     conf = tmp_path / "config" / "voxtype"
     conf.mkdir(parents=True)
     (conf / "postprocess.env").write_text(
-        f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:{srv.server_port}"\nPP_SCREEN_CONTEXT=1\nPP_APP_CONTEXT=1\n')
+        f'PP_ORDER="local"\nPP_LOCAL_URL="http://127.0.0.1:{srv.server_port}"\nPP_SCREEN_CONTEXT=1\nPP_APP_CONTEXT=1\n'
+        'PP_LOCAL_COMMAND_MODEL="edit-model:test"\n')
     monkeypatch.setenv("PATH", f"{shim}:/usr/bin:/bin")
     monkeypatch.setenv("SHUUSH_VOXTYPE_BIN", str(ROOT / "tests/fixtures/fake-voxtype"))
     rt = tmp_path / "voxtype"

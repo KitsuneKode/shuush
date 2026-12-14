@@ -518,6 +518,7 @@ def test_the_judge_asks_once_and_reads_a_grade(monkeypatch):
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setenv("PP_JUDGE_URL", f"http://127.0.0.1:{srv.server_address[1]}/api/chat")
+    monkeypatch.setenv("PP_JUDGE_MODEL", "judge-model:test")
     case = {"raw": "it costs twenty five dollars", "expect": "It costs $25.", "mode": "default", "app": {}}
     assert ev.judge_one(case, "It costs $25") == 4
     srv.shutdown()

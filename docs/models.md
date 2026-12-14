@@ -4,17 +4,17 @@ Cleanup is one short request per dictation. What matters is that the speaker's w
 
 Shuush is **local-first** (since 2026-12-05, [LOCAL-FIRST-2026-12-04.md](LOCAL-FIRST-2026-12-04.md)):
 
-1. **Rules only** when a take is short and clean, numbers only, or one or two words (`shuush_format`, the gate, `shuush_speed.already_clean`). No model call.
+1. **Rules only** when a take has at most 8 words the rules finish (`PP_RULES_MAX_WORDS`), is numbers only, one or two words, already clean, or a shell command (`shuush_format`, the gate, `shuush_speed.route_take`). No model call.
 2. **The local model** for everything else: self-corrections, backtracking, lists, fillers, long takes, email and docs. **"S1-mini" by "Superwhisper"** (`hf.co/superwhisper/s1-mini-GGUF:Q4_K_M`) on the CPU through Ollama.
-3. **Cloud** only when it is listed after `local` in `PP_ORDER` and local did not answer, and then only for a long or hard take (`PP_CLOUD_FALLBACK=hard`). Never by default.
+3. **Cloud** only when it is listed in `PP_ORDER`, local did not answer, and the take is a prompt of 40+ words to an agent's composer (`PP_CLOUD_MIN_WORDS`, `PP_CLOUD_FALLBACK=route`), inside the take's own deadline. Never by default, never with `PP_OFFLINE=1`.
 
 ## Recommendation
 
 | Role | Model | Runs on | Model time p50 / p95 | RAM / VRAM | Why |
 |---|---|---|---|---|---|
 | default | **S1-mini** by **Superwhisper**, `hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` | CPU (`PP_LOCAL_NUM_GPU=0`) | 175–224 / 254–760 ms warm; 1.0–1.8 s cold | 711 MB / 0 | Best WER of every local candidate (5.90% vs rules 7.40%), the fastest on CPU, no VRAM. Built for this one job: fillers, false starts, self-corrections, numbers, email layout. |
-| `Super+Ctrl+E` edits | `qwen3:4b-instruct-2507-q4_K_M` (`PP_LOCAL_COMMAND_MODEL`) | CPU | 3.9 / 11 s warm | 3.0 GB / 0 | S1-mini does not follow instructions. Slow on CPU, and Ollama swaps it in for S1-mini. |
-| fallback | **Groq** `qwen/qwen3.8-27b` (free key) | cloud | 414 ms / 1.1 s (p90) | 0 / 0 | **Scheduled for 14 December 2026: 100 requests a day, 10 a minute.** Announced; Groq's rate-limit page still listed 1,000 a day on 2026-12-04, so Shuush calls it scheduled until the page changes. |
+| `Super+Ctrl+E` edits | none by default (`PP_LOCAL_COMMAND_MODEL`) | — | — | — | S1-mini does not follow instructions. Name an instruction-following Ollama model, or edits go to a cloud provider in `PP_ORDER`. The Qwen3 4B measured on 2026-12-05 (3.9 / 11 s on the CPU, 3.0 GB) is no longer installed here. |
+| fallback | **Groq** `qwen/qwen3.8-27b` (free key) | cloud | 414 ms / 1.1 s (p90) | 0 / 0 | **About 100 requests a day, 10 a minute, since 14 December 2026.** Only for a prompt of 40+ words to an agent that the local model did not answer. |
 | fallback | **OpenRouter** free models | cloud | — | 0 / 0 | 50 requests a day from a shared, often rate-limited pool. |
 
 ```sh
@@ -26,7 +26,7 @@ PP_LOCAL_NUM_GPU=0
 
 S1-mini's licence is Apache-2.0 with one added term: anything that uses it must call it "S1-mini" by "Superwhisper". It is a fine-tune of Qwen3-0.6B, English only, and it is driven by a fixed system prompt and a control line (`[Styling: semi-formal] [Structure: prose|lists] [Context: general|email]`), sent raw to `/api/generate`. Shuush uses `lists` only for the docs style and `email` only for the email style; everything else, chat and agent prompts included, is prose, so no bullet or blank line reaches a field where Enter sends.
 
-What S1-mini does not do: it never sees the screen, the clipboard, the vocabulary or a take's hints. A name or term that only the screen gives away ("give shore ah the badge" with "Shora" on screen, "post gress" with "PostgreSQL") stays as heard: names 5/8 and jargon 4/8 on the bench, where the context-reading `qwen3:1.7b` got 6/8 and 5/8 at four times the time. Add such names to the vocabulary (Parakeet's boost and the gate's replacements apply before the model) or keep `PP_LOCAL_MODEL=qwen3:1.7b`.
+What S1-mini does not do: it never sees the screen, the clipboard, the vocabulary or a take's hints. A name or term that only the screen gives away ("give shore ah the badge" with "Shora" on screen, "post gress" with "PostgreSQL") stays as heard: names 5/8 and jargon 4/8 on the bench, where the context-reading `qwen3:1.7b` got 6/8 and 5/8 at four times the time. Add such names to the vocabulary (Parakeet's boost and the gate's replacements apply before the model).
 
 ## Measured local candidates (2026-12-05, CPU)
 
@@ -64,7 +64,7 @@ Not usable from Shuush: **OpenCode Zen's free models** (they answer only inside 
 # a separate Ollama, so the bench never unloads the one dictation uses
 OLLAMA_HOST=127.0.0.1:17499 OLLAMA_NO_CLOUD=1 CUDA_VISIBLE_DEVICES=-1 ollama serve &
 python3 tests/eval/local_bench.py --url http://127.0.0.1:17499 --out "$TMPDIR/local-bench.json" \
-  --only "rules-only,hf.co/superwhisper/s1-mini-GGUF:Q4_K_M:cpu,qwen3:1.7b:cpu"
+  --only "rules-only,hf.co/superwhisper/s1-mini-GGUF:Q4_K_M:cpu"
 ```
 
 It runs the 106 synthetic cases through the real formatter and gate. It calls no cloud provider and reads no history.

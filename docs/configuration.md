@@ -11,19 +11,27 @@ Changes apply to the next dictation; nothing needs restarting.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PP_ORDER` | `local groq` | Providers tried in order, first answer wins: `groq`, `groq2` (a second Groq key, `GROQ_API_KEY2`), `cerebras`, `mistral`, `openrouter`, `opencode`, `local` (Ollama). A provider that is down is skipped at once, and one out of quota until its reset ([providers.md](providers.md)). Put `local` alone for a fully offline setup. |
+| `PP_ORDER` | `local` | Providers, from `local` (Ollama), `groq`, `groq2` (a second Groq key, `GROQ_API_KEY2`), `cerebras`, `mistral`, `openrouter`, `opencode`. Local is always tried first (`PP_ROUTE_POLICY`); the cloud ones after it, in this order, only where the route allows. A provider that is down is skipped at once, and one out of quota until its reset ([providers.md](providers.md)). `shuush route` shows what each take kind goes to. |
+| `PP_ROUTE_POLICY` | `local-first` | `local-first`: rules alone for short takes and shell commands, the local model for the rest, a cloud provider only as a fallback for a long prompt to an agent. `order`: the providers exactly as `PP_ORDER` lists them, every take to the first one (the behaviour before 2026-12-15). |
+| `PP_RULES_MAX_WORDS` | `8` | A take of at most this many words is typed from the rules alone (no model), unless the rules left a self-correction in it, it has a sound-alike hint, or it goes to an email or a document. |
+| `PP_CLOUD_MIN_WORDS` | `40` | A prompt of at least this many words to an agent (T3 Code, Claude Code, Codex, ChatGPT…) may fall back to the cloud when the local model does not answer. Nothing shorter, and nothing outside an agent, ever reaches the cloud. |
+| `PP_CLOUD_FALLBACK` | `route` | `route` (`hard` is the same): as above. `any`: any take the local model did not answer. `off`: never. |
+| `PP_OFFLINE` | `0` | `1`: nothing leaves this computer: no cloud for cleanup, edits, cleanup while speaking, re-cleaning or the hedge, and no cloud warm-up at key-down. Studio's **Local only** sets it. |
+| `PP_INTERACTIVE_BUDGET_MS` | `3000` | The whole cleanup of a take the cloud may not clean (every dictation but a long agent prompt): the local model, its retry and the chunks of a long take all fit inside it; nothing is added for a fallback. |
+| `PP_CLOUD_RESERVE_MS` | `2500` | For a long agent prompt, the local model stops this long before the deadline so the cloud fallback still fits in `PP_BUDGET_MS`. |
 | `PP_POOL` | `order` | `measured`: among the providers not out of quota, the best measured on the test set goes first. |
 | `PP_OPENROUTER_PRIVATE` | `1` | OpenRouter routes only to providers that keep no data (`provider.data_collection: deny`). |
-| `PP_BUDGET_MS` | `6000` | Time for all providers together. When it runs out, your words are typed as heard (never lost). |
+| `PP_BUDGET_MS` | `6000` | Time for all providers together on a long agent prompt (15 ms a word more past 100 words, at most 20 s); other takes get `PP_INTERACTIVE_BUDGET_MS`. When it runs out, your words are typed as heard (never lost). |
 | `PP_GROQ_MODEL` | `qwen/qwen3.8-27b` | Model for `groq` / `groq2`. |
 | `PP_CEREBRAS_MODEL` | `qwen-3.8-27b` | Model for `cerebras` (`CEREBRAS_API_KEY`). |
 | `PP_OPENROUTER_MODELS` | two free Gemma models | Space-separated; OpenRouter moves to the next when one is busy (`OPENROUTER_API_KEY`). |
 | `PP_OPENCODE_MODEL` | `deepseek-v4.1-flash` | OpenCode Zen model (`OPENCODE_API_KEY`). Zen's free models only answer inside the OpenCode app, so this needs Zen credits. |
-| `PP_LOCAL_URL`, `PP_LOCAL_MODEL` | `http://127.0.0.1:11434`, `qwen3:4b-instruct-2507-q4_K_M` | Ollama for `local`. |
+| `PP_LOCAL_URL`, `PP_LOCAL_MODEL` | `http://127.0.0.1:11434`, `hf.co/superwhisper/s1-mini-GGUF:Q4_K_M` | Ollama for `local`: S1-mini by Superwhisper, on the CPU (`PP_LOCAL_NUM_GPU=0`). |
+| `PP_LOCAL_COMMAND_MODEL` | (none) | The model for edits (`Super+Ctrl+E`, "make this more formal"). S1-mini only cleans dictation, so without one an edit goes to a cloud provider in `PP_ORDER`, or does not run (and says so). Any instruction-following Ollama model. |
 | `PP_STREAM_MIN_WORDS` | `60` | With the companion fork's streaming cleanup, dictations at least this long are typed sentence by sentence; shorter ones in one piece. |
 | `PP_SPEAKER_BIO` | — | One line about you and what you dictate, given to the model as context. |
 
-See [models.md](models.md) for which provider to pick.
+See [models.md](models.md) for which provider to pick. `PP_SMART_ROUTE` and `PP_SMART_LOCAL_WORDS` were never read by Shuush; `shuush doctor` names them (and any other option this version does not read) so they can be removed. The route policy above is what they were meant to do.
 
 ## Context and privacy
 
