@@ -14,8 +14,10 @@ from shuush_wake_model import COMMANDS, LABELS, MODEL, Classifier, features
 
 TRAIN = ("en-us", "en-gb", "en-us+f2", "en-gb+m3", "en-us+f4", "en-gb-scotland",
          "en-us+f1", "en-gb-x-rp+m2", "en-gb-x-gbcwmd+f2", "en-029+f4")
+WAKE_TRAIN = ("en-gb-x-gbcwmd+m3", "en-us-nyc+m2", "en-gb-x-gbclan+m1")
 TEST = ("en-gb-x-gbclan+f5", "en-us+m5", "en-gb-x-gbcwmd", "en-gb-scotland+f1",
         "en-us-nyc+f2", "en-029+m4", "en-gb+f3", "en-us+m7")
+EXTRA_TEST = ("en-us+f3", "en-gb-scotland+m2", "en-us-nyc+m1", "en-029+f1", "en-gb-x-rp+f5", "en-gb-x-gbclan+m6")
 NEGATIVE = ("hey desktop", "hey", "kuwai", "hey guy", "hey siri", "okay why", "hey google",
             "please go away", "close window", "yes", "open terminal", "show me", "send", "cancel",
             "do not open settings", "allow always", "shut down", "turn the volume down",
@@ -49,6 +51,10 @@ def examples(voices):
                                input="\n".join(PROMPTS), text=True, check=True, timeout=180)
                 for text in PROMPTS:
                     yield text, resample(str(Path(tmp) / (text + ".wav")))
+    for voice in WAKE_TRAIN:
+        for speed in (135, 165, 195):
+            for text in (LABELS[0], "hey koo why"):
+                yield text, synth(text, voice, speed)
 
 
 def train(path, voices):
@@ -68,7 +74,7 @@ def train(path, voices):
     print(len(x), "training clips;", path.stat().st_size, "bytes")
 
 
-def evaluate(path, samples=None):
+def evaluate(path, samples=None, voices=TEST):
     from shuush_wake import Detector
     model = Classifier(path)
     silence = bytes(16000)
@@ -116,12 +122,15 @@ def evaluate(path, samples=None):
                   "open downloads", "send message", "confirm", "press enter", "restart computer"]
     wrong = false_wakes = false_commands = total = hits = trials = 0
     rng = np.random.default_rng(141)
-    for voice in TEST:
+    for voice in voices:
+        missed_wake = rejected = 0
         for speed in (150, 180):
             wake = synth("hey koo why" if speed == 150 else LABELS[0], voice, speed)
             for command in COMMANDS:
                 out = run(wake, synth(command, voice, speed))
                 hits += out == ["wake", command]
+                missed_wake += "wake" not in out
+                rejected += "wake" in out and not any(event in COMMANDS for event in out)
                 wrong += any(event in COMMANDS and event != command for event in out)
                 total += 1
             for text in negatives:
@@ -134,7 +143,7 @@ def evaluate(path, samples=None):
                     false_wakes += woke
                     false_commands += sent
                     trials += 1
-        print(voice, "cumulative pairs", hits, "/", total)
+        print(voice, "missed wake", missed_wake, "rejected command", rejected, "cumulative pairs", hits, "/", total)
     print("wrong navigation", wrong, "false wakes", false_wakes, "false commands after wake", false_commands,
           "negative clips", trials)
     return int(bool(wrong or false_wakes or false_commands or hits < total * 0.9))
@@ -145,10 +154,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--train", action="store_true")
     mode.add_argument("--samples", type=Path, help="check a separate directory of nine WAV clips without training")
+    mode.add_argument("--extra", action="store_true", help="run the additional synthetic accent set separately")
     parser.add_argument("--voice", action="append", type=Path, default=[], help="also train on a local Piper voice")
     parser.add_argument("--model", type=Path, default=MODEL)
     args = parser.parse_args()
     if args.train:
         train(args.model, args.voice)
     else:
-        sys.exit(evaluate(args.model, args.samples))
+        sys.exit(evaluate(args.model, args.samples, EXTRA_TEST if args.extra else TEST))

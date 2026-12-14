@@ -193,7 +193,10 @@ uv run --no-project --python 3.12 --with piper-tts==1.9.1 --with numpy python te
 uv run --no-project --with pocketsphinx==5.1.1 --with numpy python tests/eval/wake_audio.py
 ```
 
-The regression set includes synthetic accents used during tuning. Its
+The model includes 18 additional regional examples of the wake phrase only.
+Pass `--extra` to the evaluation command to check six other synthetic voices.
+Both reports separate missed wakes from rejected commands. The regression
+set includes synthetic accents used during tuning. Its
 negative clips are repeated at two speeds with clean and noisy variants,
 not independent real-world trials. Test your voice and unrelated room audio
 with `--wav` before relying on hands-free mode.
