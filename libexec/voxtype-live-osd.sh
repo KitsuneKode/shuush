@@ -52,10 +52,21 @@ warm_cloud() {
   PP_LOCAL_KEEP_ALIVE=""
   # shellcheck source=/dev/null
   [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
-  # Pre-warm the local CPU model while the user speaks only when local is first
-  # in PP_ORDER, using voxtype's own idle_unload_secs window so it costs nothing at rest.
-  case "$PP_ORDER" in
-    local|local\ *)
+  # The cleanup's route policy: local first unless PP_ROUTE_POLICY=order, and
+  # nothing but local with PP_OFFLINE=1 (voxtype-postprocess.sh route_policy).
+  local offline=0 first
+  case "${PP_OFFLINE:-0}" in 1|on|true|yes) offline=1 ;; esac
+  if [ "$offline" = 1 ]; then
+    case " $PP_ORDER " in *" local "*) PP_ORDER=local ;; *) PP_ORDER="" ;; esac
+  fi
+  first=${PP_ORDER%% *}
+  if [ "${PP_ROUTE_POLICY:-local-first}" != order ] && [[ " $PP_ORDER " == *" local "* ]]; then
+    first=local
+  fi
+  # Pre-warm the local CPU model while the user speaks only when local is first,
+  # using voxtype's own idle_unload_secs window so it costs nothing at rest.
+  case "$first" in
+    local)
       if [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] \
          && [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]]; then
         jq -nc --arg m "$PP_LOCAL_MODEL" --arg ka "$(local_keep_alive)" --arg g "${PP_LOCAL_NUM_GPU:-0}" \

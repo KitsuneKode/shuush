@@ -263,7 +263,7 @@ _SET_OFF_NOT = re.compile(r"[,;—–-]\s*$")
 _BARE_NO_AFTER = frozenset(
     "i i'm im we you they he she it it's its that that's this there there's really problem problems worries "
     "thanks thank way doubt idea need rush kidding seriously honestly one longer more matter please sir "
-    "yes yeah okay ok wait not".split())
+    "yes yeah okay ok wait not no or and nor but".split())
 # After a bare "wait": a question or the verb ("wait, did you", "wait for it").
 _BARE_WAIT_AFTER = frozenset(
     "for until till a an what what's how why who where when is are was were did do does can could will "
@@ -295,9 +295,14 @@ class _Cue:
         return any(p in _SCRATCH for p in self.parts)
 
 
-def _bare_ok(text: str, s: int, e: int, nxt: str) -> bool:
+def _set_off_before(text: str, s: int) -> bool:
     before = text[:s]
-    if re.search(r"\?\s*$", before) or not re.search(r"[,;:—–-]\s*$|[.!]\s*$", before):
+    return not re.search(r"\?\s*$", before) and bool(re.search(r"[,;:—–-]\s*$|[.!]\s*$", before)) \
+        and _prev_word(text, s) not in ("yes", "no", "or", "and", "maybe")
+
+
+def _bare_ok(text: str, s: int, e: int, nxt: str) -> bool:
+    if not _set_off_before(text, s):
         return False
     if not text[s:e].endswith(",") and not re.match(r"[ \t]*,", text[e:]):
         return False
@@ -322,6 +327,11 @@ def _cues(text: str) -> list[_Cue]:
                 break
             spans.append((_marker(n), n.start(), n.end()))
             end = n.end()
+        # A bare "no" or "wait" opening a run counts only when set off ("I said no, no").
+        while spans and spans[0][0] in _BARE and not _set_off_before(text, spans[0][1]):
+            spans.pop(0)
+        if not spans:
+            continue
         not_said = ""
         ns = _NOT_SAID.match(text, end)
         if ns:

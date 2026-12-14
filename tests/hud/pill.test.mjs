@@ -161,6 +161,12 @@ test('a backup model or cleanup off is said quietly on the ending', () => {
     expect(P.cleanupNote('rm -rf')).toBe('');
     expect(P.line('delivered', { note: 'backup' })).toBe('Typed  ·  backup cleanup');
     expect(P.line('delivered', { note: '' })).toBe('Typed');
+    expect(P.line('delivered', { by: 'Groq' })).toBe('Typed  ·  cleaned by Groq');
+    expect(P.line('delivered', { by: 'Groq', note: 'backup' })).toBe('Typed  ·  backup cleanup');
+    expect(P.cleanedBy('groq')).toBe('Groq');
+    expect(P.cleanedBy('groq2-partial')).toBe('Groq');
+    expect(P.cleanedBy('local')).toBe('');
+    expect(P.cleanedBy('rules')).toBe('');
     expect(P.line('raw', { note: 'off' })).toBe('Typed as heard · cleanup is off');
     expect(P.line('raw')).toBe('Cleanup failed · typed as heard');
     expect(P.tone('delivered')).toBe('done');

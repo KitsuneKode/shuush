@@ -70,12 +70,12 @@ def test_s1_prompt_keeps_the_transcript_out_of_the_control_tokens():
 
 
 @pytest.mark.parametrize("text,raw,style,mode,hints,want_reason", [
-    ("book the flight for wednesday morning",
-     "book the flight for tuesday no wait wednesday morning", "default", "default", "", "self_correction"),
+    ("we should use redis for the queue I mean nats",
+     "we should use redis for the queue I mean nats", "default", "default", "", "self_correction"),
     ("if we check the wait if we run the migration first",
      "if we check the wait if we run the migration first", "default", "default", "", "backtracking"),
-    ("first check the build second run the tests",
-     "first check the build second run the tests", "agent", "terminal", "", "list"),
+    ("first check the build and then second run all of the tests",
+     "first check the build and then second run all of the tests", "agent", "terminal", "", "list"),
     ("number one fix the test number two commit it",
      "number one fix the test number two commit it", "default", "default", "", "list"),
     ("hi priya thanks for sending the numbers best arjun",
@@ -87,14 +87,29 @@ def test_s1_prompt_keeps_the_transcript_out_of_the_control_tokens():
      "so um basically like we need to uh restart the proxy after config changes", "default", "default", "", "filler_heavy"),
     ("Ask clawed to review the log.",
      "Ask clawed to review the log.", "default", "default", '"clawed" -> Claude', "hints"),
-    ("make this more formal",
-     "make this more formal", "default", "command", "", "command"),
 ])
-def test_hard_takes_route_to_local_with_optional_cloud_fallback(text, raw, style, mode, hints, want_reason):
+def test_takes_the_rules_cannot_finish_go_to_the_local_model_only(text, raw, style, mode, hints, want_reason):
     route = speed.route_take(text, raw=raw, style=style, mode=mode, hints=hints)
     assert route["tier"] == "local"
-    assert route["allow_cloud"] is True
+    assert route["allow_cloud"] is False
     assert route["reason"] == want_reason
+
+
+def test_only_a_long_agent_prompt_and_an_edit_may_fall_back_to_the_cloud(monkeypatch):
+    long = " ".join(["word"] * 45)
+    assert speed.route_take(long, style="agent")["allow_cloud"] is True
+    assert speed.route_take(long, mode="agent")["allow_cloud"] is True
+    assert speed.route_take(" ".join(["word"] * 39), style="agent")["allow_cloud"] is False
+    assert speed.route_take(long, style="chat")["allow_cloud"] is False
+    assert speed.route_take(long, style="default")["allow_cloud"] is False
+    assert speed.route_take("make this more formal", mode="command") == {
+        "tier": "local", "allow_cloud": True, "reason": "command"}
+    monkeypatch.setenv("PP_CLOUD_MIN_WORDS", "60")
+    assert speed.route_take(long, style="agent")["allow_cloud"] is False
+    monkeypatch.setenv("PP_CLOUD_MIN_WORDS", "40")
+    monkeypatch.setenv("PP_OFFLINE", "1")
+    assert speed.route_take(long, style="agent")["allow_cloud"] is False
+    assert speed.route_take("make this more formal", mode="command")["allow_cloud"] is False
 
 
 @pytest.mark.parametrize("text", [
@@ -102,12 +117,29 @@ def test_hard_takes_route_to_local_with_optional_cloud_fallback(text, raw, style
     "check the nginx socket config",
     "deploy the worker container",
     "Looks good send.",
+    "book the flight for wednesday morning",
 ])
-def test_ordinary_non_plain_short_takes_stay_local_only(text):
+def test_short_takes_are_typed_from_the_rules(text):
     route = speed.route_take(text)
-    assert route["tier"] == "local"
-    assert route["allow_cloud"] is False
-    assert route["reason"] == "local_default"
+    assert route == {"tier": "rules", "allow_cloud": False, "reason": "short"}
+
+
+def test_a_short_take_the_rules_left_a_correction_in_still_goes_to_the_model():
+    route = speed.route_take("use postgres, actually, sqlite")
+    assert route["tier"] == "local" and route["reason"] == "self_correction"
+
+
+@pytest.mark.parametrize("text,style,mode", [
+    ("git push origin main", "code", "default"),
+    ("ls -la ~/Downloads", "code", "terminal"),
+])
+def test_a_shell_command_is_rules_only(text, style, mode):
+    assert speed.route_take(text, style=style, mode=mode)["reason"] == "terminal_command"
+
+
+def test_rules_max_words_is_a_setting(monkeypatch):
+    monkeypatch.setenv("PP_RULES_MAX_WORDS", "0")
+    assert speed.route_take("send the report on monday")["tier"] == "local"
 
 
 def test_prepare_payload_routes_clean_short_vs_email_and_hard(tmp_path, monkeypatch):
@@ -133,7 +165,7 @@ def test_prepare_payload_routes_clean_short_vs_email_and_hard(tmp_path, monkeypa
     assert p_email["style"] == "email"
     assert p_email["trivial"] is False
     assert p_email["route"] == "local"
-    assert p_email["route_allow_cloud"] is True
+    assert p_email["route_allow_cloud"] is False
     assert p_email["route_reason"] == "style_email"
 
 
@@ -255,7 +287,7 @@ def test_default_pipeline_is_local_first_s1_mini_cpu_with_matched_keep_alive(tmp
     (conf / "postprocess.env").write_text(
         f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\n'
         f'PP_LOCAL_URL="{fake_backends["local_url"]}"\nPP_GROQ_PROXY="{fake_backends["cloud_url"]}"\n'
-        'PP_LOCAL_PREWARM=0\n'
+        'PP_LOCAL_PREWARM=0\nPP_RULES_MAX_WORDS=0\n'
     )
     out, via = _run_pp(tmp_path, take_env, "send the report on monday")
     assert via == "local"
@@ -284,31 +316,42 @@ def test_short_clean_take_skips_both_local_and_cloud(tmp_path, take_env, fake_ba
     assert fake_backends["cloud_reqs"] == []
 
 
-def test_optional_cloud_fallback_runs_only_for_hard_takes_when_local_is_down(tmp_path, take_env, fake_backends):
+T3 = {"address": "0xe0", "class": "com.t3tools.t3code", "title": "T3 Code", "pid": 4242}
+LONG = ("we should split the cleanup router into a small policy module so that the doctor and the "
+        "script agree on every route and then write tests that pin the table for short takes long "
+        "prompts edits and the offline switch before we touch the provider order again")
+
+
+def test_optional_cloud_fallback_runs_only_for_a_long_agent_prompt(tmp_path, take_env, fake_backends):
     fake_backends["local_up"] = False
     conf = tmp_path / "config/voxtype"
     (conf / "postprocess.env").write_text(
         f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="local groq"\n'
         f'PP_LOCAL_URL="{fake_backends["local_url"]}"\nPP_GROQ_PROXY="{fake_backends["cloud_url"]}"\n'
-        'PP_LOCAL_PREWARM=0\n'
+        'PP_LOCAL_PREWARM=0\nPP_RULES_MAX_WORDS=0\n'
     )
-    # 1. Ordinary short take: local fails -> cloud MUST be skipped (rules fallback).
+    # 1. An ordinary take: local fails, the cloud is not asked (the rules type it).
     out1, via1 = _run_pp(tmp_path, take_env, "send the report on monday")
     assert len(fake_backends["local_reqs"]) == 1
     assert fake_backends["cloud_reqs"] == []
     assert via1 in ("rules", "passthrough")
     assert "Monday" in out1
 
-    # 2. Hard take (self-correction): local fails -> falls back to configured cloud.
+    # 2. A self-correction the rules left, outside an agent: still never the cloud.
     fake_backends["local_reqs"].clear()
-    out2, via2 = _run_pp(
-        tmp_path, take_env,
-        "book the flight for tuesday afternoon no wait make it wednesday morning",
-    )
+    _out2, via2 = _run_pp(tmp_path, take_env, "we should use redis for the queue I mean nats")
     assert len(fake_backends["local_reqs"]) == 1
+    assert fake_backends["cloud_reqs"] == []
+    assert via2 in ("rules", "passthrough")
+
+    # 3. A long prompt to an agent: local fails, the cloud is the fallback.
+    fake_backends["local_reqs"].clear()
+    fake_backends["cloud_reply"] = LONG[0].upper() + LONG[1:] + "."
+    _out3, via3 = _run_pp(tmp_path, take_env, LONG, win=T3)
+    assert fake_backends["local_reqs"]
     assert len(fake_backends["cloud_reqs"]) == 1
-    assert via2 == "groq"
-    assert out2 == "Book the flight for Wednesday morning."
+    assert via3 == "groq"
+    assert "provider=groq gate=accepted" in (tmp_path / "rt/voxtype/pp.log").read_text()
 
 
 def test_s1_mini_command_mode_uses_chat_command_model(tmp_path, take_env, fake_backends):
@@ -316,6 +359,7 @@ def test_s1_mini_command_mode_uses_chat_command_model(tmp_path, take_env, fake_b
     (conf / "postprocess.env").write_text(
         f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="local"\n'
         f'PP_LOCAL_URL="{fake_backends["local_url"]}"\nPP_LOCAL_PREWARM=0\n'
+        'PP_LOCAL_COMMAND_MODEL="edit-model:test"\n'
     )
     (tmp_path / "rt/voxtype").mkdir(parents=True, exist_ok=True)
     (tmp_path / "rt/voxtype/command_selection").write_text("send me the file now")
@@ -324,7 +368,20 @@ def test_s1_mini_command_mode_uses_chat_command_model(tmp_path, take_env, fake_b
     assert out == "Could you send me the file?"
     path, body = fake_backends["local_reqs"][0]
     assert path == "/api/chat"
-    assert body["model"] == "qwen3:4b-instruct-2507-q4_K_M"
+    assert body["model"] == "edit-model:test"
+
+
+def test_s1_mini_has_no_default_edit_model(tmp_path, take_env, fake_backends):
+    conf = tmp_path / "config/voxtype"
+    (conf / "postprocess.env").write_text(
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="local"\n'
+        f'PP_LOCAL_URL="{fake_backends["local_url"]}"\nPP_LOCAL_PREWARM=0\n'
+    )
+    (tmp_path / "rt/voxtype").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "rt/voxtype/command_selection").write_text("send me the file now")
+    out, _via = _run_pp(tmp_path, take_env, "make this more polite", mode="command")
+    assert out == ""
+    assert fake_backends["local_reqs"] == []
 
 
 def test_s1_mini_sets_email_and_agent_control_lines(tmp_path, take_env, fake_backends):
@@ -385,7 +442,9 @@ def test_doctor_warns_when_cloud_first_and_recommends_local_first(tmp_path):
     data = json.loads(r.stdout)
     checks = {c["id"]: c for c in data["checks"]}
     assert checks["local_first"]["status"] == "warn"
-    assert "100 req/day" in checks["local_first"]["fix"]
+    assert "lists Groq first" in checks["local_first"]["label"]
+    assert 'PP_ORDER="local groq"' in checks["local_first"]["fix"]
+    assert data["route"]["order"] == ["local", "groq"]
     assert checks["llm_ready"]["status"] == "warn"
     assert "ollama pull hf.co/superwhisper/s1-mini-GGUF:Q4_K_M" in checks["llm_ready"]["fix"]
 
@@ -393,7 +452,7 @@ def test_doctor_warns_when_cloud_first_and_recommends_local_first(tmp_path):
 def test_doctor_on_a_cloud_only_chain_checks_the_key_file_not_ollama(tmp_path):
     conf = tmp_path / "config/voxtype"
     conf.mkdir(parents=True)
-    (conf / "postprocess.env").write_text('PP_ORDER="groq"\n')
+    (conf / "postprocess.env").write_text('PP_ORDER="groq"\nPP_ROUTE_POLICY=order\n')
     (conf / "secrets.env").write_text("")
     (conf / "secrets.env").chmod(0o600)
     env = {

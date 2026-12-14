@@ -39,6 +39,13 @@ def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def corrects_back(before: str, sep: str, sent: str) -> bool:
+    """`sent` opens with a self-correction that reaches into `before`."""
+    import shuush_format as fmt
+    text = before + sep + sent
+    return any(c0 >= len(before) and start < len(before) for c0, _c1, start, _end, _m in fmt.correction_cues(text))
+
+
 def chunks(text: str, max_words: int) -> list[tuple[str, str]]:
     """(chunk, separator after it): whole sentences, at most max_words each."""
     pieces: list[tuple[str, str]] = []
@@ -63,7 +70,10 @@ def chunks(text: str, max_words: int) -> list[tuple[str, str]]:
             out.append((" ".join(words[:max_words]), " "))
             words = words[max_words:]
         sent = " ".join(words)
-        if cur and cur_n + len(words) > max_words:
+        # "... on Tuesday. No wait, I meant Wednesday.": a sentence that takes
+        # back the one before stays in its chunk, or the model never sees what it corrects.
+        if cur and cur_n + len(words) > max_words and not (
+                cur_n + len(words) <= 2 * max_words and corrects_back(cur, cur_sep, sent)):
             out.append((cur, cur_sep))
             cur, cur_sep, cur_n = "", "", 0
         cur = cur + cur_sep + sent if cur else sent
@@ -177,7 +187,9 @@ def main(argv: list[str]) -> int:
         time.sleep(0.02)
     if (d / "cancel").exists():
         return 2
-    if not loaded(url, model):
+    # Beside a cloud call a cold model is never waited for; as the take's own
+    # cleanup (--cold wait) it loads inside the take's deadline.
+    if opts.get("--cold", "skip") != "wait" and not loaded(url, model):
         return 3
     messages = json.loads((d / "messages").read_text(encoding="utf-8"))
     raw = (d / "raw").read_text(encoding="utf-8")

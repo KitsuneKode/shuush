@@ -42,6 +42,13 @@ export function cleanupNote(raw) {
     return n === 'backup' || n === 'off' ? n : '';
 }
 
+// The second word of pp_result: who cleaned the take. Rules and this
+// computer's model are the usual path and say nothing; a cloud provider is named.
+const CLOUD = { groq: 'Groq', groq2: 'Groq', openrouter: 'OpenRouter', cerebras: 'Cerebras', mistral: 'Mistral', opencode: 'OpenCode' };
+export function cleanedBy(via) {
+    return CLOUD[String(via || '').replace(/-partial$/, '')] || '';
+}
+
 export function outcome(raw) {
     return OUTCOMES[String(raw || '')] || '';
 }
@@ -142,7 +149,8 @@ export function line(kind, c) {
     case 'do-listening': return s.heard ? tail(s.heard, 40) : 'Say a command';
     case 'do-working': return s.heard ? tail(s.heard, 40) : 'One moment';
     case 'delivered': {
-        const more = [s.app && !s.onTarget ? s.app : '', s.note === 'backup' ? 'backup cleanup' : ''].filter(x => x);
+        const by = s.note === 'backup' ? 'backup cleanup' : s.by ? 'cleaned by ' + s.by : '';
+        const more = [s.app && !s.onTarget ? s.app : '', by].filter(x => x);
         return ['Typed'].concat(more).join('  ·  ');
     }
     case 'raw': return s.note === 'off' ? 'Typed as heard · cleanup is off' : 'Cleanup failed · typed as heard';

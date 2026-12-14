@@ -872,12 +872,13 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.vocab // "" | tostring),
   "x" + (.memory // "" | tostring),
   "x" + (if .route_allow_cloud then "1" else "0" end),
-  "x" + (.route_reason // "" | tostring)
+  "x" + (.route_reason // "" | tostring),
+  "x" + (.route // "local" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
     PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
     STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB MEMORY \
-    ROUTE_ALLOW_CLOUD ROUTE_REASON <<<"$prep_tsv"
+    ROUTE_ALLOW_CLOUD ROUTE_REASON ROUTE_TIER <<<"$prep_tsv"
   printf -v why '%b' "${why#x}"
   prep_empty="${prep_empty#x}"
   has_snip="${has_snip#x}"
@@ -919,6 +920,7 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   printf -v MEMORY '%b' "${MEMORY#x}"
   ROUTE_ALLOW_CLOUD="${ROUTE_ALLOW_CLOUD#x}"
   printf -v ROUTE_REASON '%b' "${ROUTE_REASON#x}"
+  ROUTE_TIER="${ROUTE_TIER#x}"
 else
   emit_private
 fi
@@ -1169,6 +1171,29 @@ sane() {
   return 0
 }
 
+CLOUD_PROVIDERS=" groq groq2 cerebras opencode mistral openrouter "
+# The route policy on the provider order (shuush_route.py reports the same).
+route_policy() {
+  case "${PP_OFFLINE,,}" in 1|on|true|yes) PP_OFFLINE=1 ;; *) PP_OFFLINE=0 ;; esac
+  local p rest="" has_local="" has_cloud=""
+  for p in $PP_ORDER; do
+    if [ "$p" = local ]; then has_local=1
+    else
+      [[ "$CLOUD_PROVIDERS" == *" $p "* ]] && has_cloud=1
+      rest+=" $p"
+    fi
+  done
+  if [ "$PP_OFFLINE" = 1 ]; then
+    PP_ORDER=""
+    [ -z "$has_local" ] && [ -z "$has_cloud" ] || PP_ORDER=local
+    PP_CLOUD_FALLBACK=off PP_HEDGE_MS=0 PP_SPEC_PROVIDER=local PP_FAST_MODEL="" PP_LOCAL_FALLBACK=0
+    return 0
+  fi
+  if [ "${PP_ROUTE_POLICY:-local-first}" != order ] && { [ -n "$has_local" ] || [ -n "$has_cloud" ]; }; then
+    PP_ORDER="local${rest}"
+  fi
+}
+
 # Providers, tried in PP_ORDER (from ~/.config/voxtype/postprocess.env):
 #   local — Ollama HTTP API on this machine, pinned to CPU by default.
 #           Default model: S1-mini by Superwhisper (hf.co/superwhisper/s1-mini-GGUF:Q4_K_M).
@@ -1178,10 +1203,21 @@ sane() {
 PP_ORDER="local"
 PP_LOCAL_URL="${SHUUSH_LOCAL_URL:-http://127.0.0.1:11434}"
 PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
-PP_LOCAL_COMMAND_MODEL="qwen3:4b-instruct-2507-q4_K_M"
+# Edits (Super+Ctrl+E) need a model that follows instructions; S1-mini does
+# not. Unset: an edit goes to a cloud provider in PP_ORDER, or does not run.
+PP_LOCAL_COMMAND_MODEL=""
 PP_LOCAL_NUM_GPU="0"
 PP_LOCAL_KEEP_ALIVE=""
-PP_CLOUD_FALLBACK="hard"
+# route (default; "hard" is the same): the cloud only for what
+# shuush_speed.route_take allows (a long prompt to an agent, an edit);
+# any: every take local did not answer; off: never.
+PP_CLOUD_FALLBACK="route"
+# local-first (default): local first, the cloud after it in its PP_ORDER
+# order; order: PP_ORDER exactly as written.
+PP_ROUTE_POLICY="local-first"
+# 1: nothing leaves this computer: no cloud for cleanup, edits, speculation,
+# re-cleaning or hedging, and no cloud warm-up.
+PP_OFFLINE=0
 PP_LOCAL_TIMEOUT=6
 PP_LOCAL_RESERVE_MS=2800
 PP_LOCAL_FALLBACK=1
@@ -1207,6 +1243,7 @@ PP_OPENROUTER_PRIVATE=1
 PP_MISTRAL_MODEL="mistral-small-latest"
 # shellcheck source=/dev/null
 [ -f "$CONF/postprocess.env" ] && . "$CONF/postprocess.env"
+route_policy
 speed_providers
 if [ "${PP_REPLAY_LOCAL:-0}" = 1 ]; then
   PP_ORDER=local
@@ -1214,8 +1251,21 @@ fi
 if [ "${PP_HISTORY_RETRY:-0}" = 1 ]; then
   PP_ORDER=local
   PP_LOCAL_URL=http://127.0.0.1:11434
-  PP_LOCAL_MODEL=qwen3:1.7b
   PP_LOCAL_TIMEOUT=110
+fi
+# Whatever a hook above chose, offline means the local model or nothing.
+if [ "$PP_OFFLINE" = 1 ]; then
+  case " $PP_ORDER " in *" local "*) PP_ORDER=local ;; *) PP_ORDER="" ;; esac
+fi
+# The route policy: a short take the rules leave nothing in for a model, and a
+# shell command, are typed from the rules alone (shuush_speed.route_take).
+if [ "$MODE" != command ] && [ "${ROUTE_TIER:-local}" = rules ] && [ "${PP_REPLAY_LOCAL:-0}" != 1 ] \
+   && [ "${PP_ROUTE_POLICY:-local-first}" != order ] \
+   && [ "${PP_HISTORY_RETRY:-0}" != 1 ] && [ "${PP_SPEC_ROLE:-}" != segment ]; then
+  printf '%(%T)T  route  rules (%s)\n' -1 "${ROUTE_REASON:-short}" >> "$PP_LOG"
+  VIA=rules
+  if [ "$ROUTE_REASON" = terminal_command ]; then CLEANUP_REASON=terminal_command; else CLEANUP_REASON=route_rules; fi
+  emit "$raw"
 fi
 DEFAULT_ORDER=$PP_ORDER
 
@@ -1297,6 +1347,14 @@ esac
 RAW_WORDS=$(printf '%s' "$raw" | wc -w)
 PP_BUDGET_MS=${PP_BUDGET_MS:-$(( 6000 + (RAW_WORDS > 100 ? (RAW_WORDS - 100) * 15 : 0) ))}
 [ "$PP_BUDGET_MS" -gt 20000 ] && PP_BUDGET_MS=20000
+# One deadline for the whole take. A take the cloud may not clean (every
+# dictation but a long prompt to an agent) is interactive: the local model,
+# a retry and the chunks of a long take all fit inside PP_INTERACTIVE_BUDGET_MS.
+PP_INTERACTIVE_BUDGET_MS=${PP_INTERACTIVE_BUDGET_MS:-3000}
+if [ "$MODE" != command ] && [ "${ROUTE_ALLOW_CLOUD:-0}" != 1 ] && [ "${PP_HISTORY_RETRY:-0}" != 1 ] \
+   && [ "${PP_ROUTE_POLICY:-local-first}" != order ] && [[ "$PP_INTERACTIVE_BUDGET_MS" =~ ^[0-9]{3,5}$ ]] && (( PP_BUDGET_MS > PP_INTERACTIVE_BUDGET_MS )); then
+  PP_BUDGET_MS=$PP_INTERACTIVE_BUDGET_MS
+fi
 [ "${PP_HISTORY_RETRY:-0}" != 1 ] || PP_BUDGET_MS=115000
 export PP_MAXTOK=${PP_MAXTOK:-$(( RAW_WORDS * 2 > 1024 ? RAW_WORDS * 2 : 1024 ))}
 export PP_MAXTOK_LOCAL=${PP_MAXTOK_LOCAL:-$(( RAW_WORDS * 2 > 512 ? RAW_WORDS * 2 : 512 ))}
@@ -1320,6 +1378,18 @@ TOTAL_DEADLINE_MS=$((T0 + PP_BUDGET_MS))
 CLOUD_DEADLINE_MS=$TOTAL_DEADLINE_MS
 if [[ "$PP_ORDER" == *" local" ]] && [[ "$PP_LOCAL_RESERVE_MS" =~ ^[0-9]{1,5}$ ]]; then
   CLOUD_DEADLINE_MS=$(( TOTAL_DEADLINE_MS - PP_LOCAL_RESERVE_MS ))
+fi
+cloud_listed() {
+  local p
+  for p in $PP_ORDER; do [[ "$CLOUD_PROVIDERS" == *" $p "* ]] && return 0; done
+  return 1
+}
+# Local first with a cloud fallback the route allows: the local model stops in
+# time for the fallback to run inside the same deadline (PP_CLOUD_RESERVE_MS).
+LOCAL_DEADLINE_MS=$TOTAL_DEADLINE_MS
+if [ "$PRIMARY" = local ] && [ "${ROUTE_ALLOW_CLOUD:-0}" = 1 ] && [ "$MODE" != command ] \
+   && [ "${PP_CLOUD_FALLBACK:-route}" != off ] && cloud_listed && [[ "${PP_CLOUD_RESERVE_MS:-2500}" =~ ^[0-9]{1,5}$ ]]; then
+  LOCAL_DEADLINE_MS=$(( TOTAL_DEADLINE_MS - ${PP_CLOUD_RESERVE_MS:-2500} ))
 fi
 DEADLINE_MS=$TOTAL_DEADLINE_MS
 remain_sec() {
@@ -1444,7 +1514,8 @@ try_local() {
     [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return
     local lmodel="$PP_LOCAL_MODEL"
     if [ "$MODE" = command ] && [[ "${lmodel,,}" == *s1-mini* ]]; then
-        lmodel="${PP_LOCAL_COMMAND_MODEL:-qwen3:4b-instruct-2507-q4_K_M}"
+        lmodel="${PP_LOCAL_COMMAND_MODEL:-}"
+        [ -n "$lmodel" ] || return
     fi
     [[ "${lmodel,,}" != *-cloud && "${lmodel,,}" != *:cloud ]] || return
     local t answer ka ngpu
@@ -1657,12 +1728,12 @@ hedge_wanted() {
   [[ "$PP_LOCAL_URL" =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?$ ]] || return 1
   [[ "${PP_LOCAL_MODEL,,}" != *-cloud && "${PP_LOCAL_MODEL,,}" != *:cloud ]]
 }
-local_helper() {  # dir delay_ms: start the local model (background)
+local_helper() {  # dir delay_ms [cold [deadline_ms]]: start the local model (background)
   printf '%s' "$MESSAGES_LOCAL" > "$1/messages"
   printf '%s' "${RAW_FRAMED:-$raw}" > "$1/raw"
   PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" \
-    python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "$TOTAL_DEADLINE_MS" \
-    --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" --style "${STYLE:-}" --mode "$MODE" </dev/null >/dev/null 2>>"$PP_LOG" &
+    python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "${4:-$TOTAL_DEADLINE_MS}" \
+    --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" --style "${STYLE:-}" --mode "$MODE" --cold "${3:-skip}" </dev/null >/dev/null 2>>"$PP_LOG" &
   HEDGE_LPID=$!
 }
 # The loop's gate and sanity check on one answer; `out` holds it gated.
@@ -1763,19 +1834,26 @@ local_chunked() {
   local hd
   guard_private
   hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || return
-  local_helper "$hd" 0
+  local_helper "$hd" 0 wait "$LOCAL_DEADLINE_MS"
   wait "$HEDGE_LPID"
   [ -s "$hd/local" ] && out=$(cat "$hd/local")
   CLEANUP_MODEL=$PP_LOCAL_MODEL
+  # Part of it as heard: a cloud fallback the route allows goes first, and
+  # this answer is typed if it does not.
+  if [ -n "$out" ] && [ -e "$hd/partial" ] && [ "$LOCAL_DEADLINE_MS" != "$TOTAL_DEADLINE_MS" ]; then
+    LOCAL_PARTIAL=$out
+    out=""
+  fi
   rm -rf "$hd"
 }
+LOCAL_PARTIAL=""
 
 GROQ_DEADLINE_MS=0
 for provider in $PP_ORDER; do
     if private_marker; then emit_private; fi
     DEADLINE_MS=$CLOUD_DEADLINE_MS
     case "$provider" in
-        local) DEADLINE_MS=$TOTAL_DEADLINE_MS ;;
+        local) DEADLINE_MS=$LOCAL_DEADLINE_MS ;;
         groq|groq2)
             if [ "$GROQ_DEADLINE_MS" = 0 ]; then
                 GROQ_DEADLINE_MS=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 + PP_GROQ_TIMEOUT_MS ))
@@ -1802,11 +1880,12 @@ for provider in $PP_ORDER; do
             if (( RAW_WORDS > PP_LOCAL_MAX_WORDS )) && [ "$MODE" != command ]; then local_chunked; else try_local; fi ;;
         groq|groq2|cerebras|opencode|mistral|openrouter)
             if [ "$PRIMARY" = local ] && [ "$MODE" != command ]; then
-                case "${PP_CLOUD_FALLBACK:-hard}" in
+                case "${PP_CLOUD_FALLBACK:-route}" in
                     0|off|never)
                         printf '%(%T)T  route  skip %s (cloud fallback off)\n' -1 "$provider" >> "$PP_LOG"
                         continue ;;
-                    hard)
+                    any|always) ;;
+                    *)
                         if [ "${ROUTE_ALLOW_CLOUD:-0}" != 1 ]; then
                             printf '%(%T)T  route  skip %s (local-only take: %s)\n' -1 "$provider" "${ROUTE_REASON:-short}" >> "$PP_LOG"
                             continue
@@ -1877,6 +1956,19 @@ for provider in $PP_ORDER; do
         [ "$STREAM_RC" = 12 ] && attempt_gate rejected || attempt_gate no_output
     fi
 done
+if [ -n "$LOCAL_PARTIAL" ] && [ "$MODE" != command ] \
+   && gated=$(printf '%s' "$LOCAL_PARTIAL" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG"); then
+    provider=local
+    out=${gated:-$LOCAL_PARTIAL}
+    [ -z "$gated" ] || FINISHED=1
+    if sane; then
+        VIA=local-partial
+        CLEANUP_MODEL=$PP_LOCAL_MODEL
+        CLEANUP_REASON=partial
+        attempt_gate partial
+        emit "$out"
+    fi
+fi
 CLEANUP_MODEL=""
 if [ -n "$POOL_SKIPPED" ]; then
     CLEANUP_REASON=provider_blocked

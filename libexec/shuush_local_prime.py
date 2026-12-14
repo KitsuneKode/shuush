@@ -12,7 +12,7 @@ import time
 
 PREFIX = Path(__file__).with_name("shuush_local_prefix.json")
 CPU_MODEL = "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
-AUTO_PREWARM_MODELS = frozenset({CPU_MODEL, "qwen3:1.7b"})
+AUTO_PREWARM_MODELS = frozenset({CPU_MODEL})
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:

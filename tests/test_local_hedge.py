@@ -90,7 +90,7 @@ def fakes():
 
 def _configure(tmp_path, fakes, extra=""):
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq local"\nPP_STREAM=0\n'
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq local"\nPP_ROUTE_POLICY=order\nPP_STREAM=0\n'
         f'PP_GROQ_PROXY={fakes["cloud_url"]}\nPP_LOCAL_URL="{fakes["local_url"]}"\n'
         f'PP_LOCAL_MODEL="qwen3:1.7b"\nPP_HEDGE_MS=300\nPP_LOCAL_PREWARM=0\n{extra}')
 

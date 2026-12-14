@@ -520,7 +520,7 @@ def _take(tmp_path, privacy, ctx):
 def _cleanup(tmp_path, box, cloud, privacy, ctx, scripts=None, field=False):
     url, calls = cloud
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n")
+        f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n")
     rt, d, take = _take(tmp_path, privacy, ctx)
     if field:
         (rt / "field_text.json").write_text('{"before":"Hello","after":""}')
@@ -543,7 +543,7 @@ def test_last_literal_screen_flag_wins(tmp_path, box, cloud, enabled):
     url, calls = cloud
     config = tmp_path / "config/voxtype/postprocess.env"
     config.write_text(
-        f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n"
+        f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n"
         f"PP_SCREEN_CONTEXT={int(not enabled)}\nPP_SCREEN_CONTEXT={int(enabled)} # final setting"
     )
     _, _, take = _take(tmp_path, "known:atspi", dict(KNOWN, screen="Synthetic fixture reference"))
@@ -584,7 +584,7 @@ def test_but_not_while_it_says_the_field_is_sensitive(tmp_path, box, cloud):
 def test_fork_field_context_is_bound_to_a_public_take(tmp_path, box, cloud, state):
     url, calls = cloud
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n")
+        f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=0\n")
     rt, d, take = _take(tmp_path, "unknown:no focused field", UNKNOWN)
     (d / "take_identity").touch()
     (d / "take_window").touch()

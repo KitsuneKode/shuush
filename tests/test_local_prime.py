@@ -51,7 +51,7 @@ def test_prime_skips_starting_and_cancels_running_request(tmp_path, monkeypatch)
     started = []
     monkeypatch.setattr(prime.subprocess, "Popen", lambda *args, **kwargs: started.append(args) or curl)
     (tmp_path / "state").write_text("idle")
-    config = 'PP_LOCAL_MODEL="qwen3:1.7b"'
+    config = 'PP_LOCAL_MODEL="hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"'
     monkeypatch.setattr(prime, "take_current", lambda *_: False)
     prime.prime(tmp_path, "1", config)
     assert started == []

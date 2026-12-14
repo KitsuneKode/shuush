@@ -480,6 +480,7 @@ Item {
     property string ppNote: ""
     // The pool's note counts only for the take it was written for.
     readonly property string takeNote: cleanupTake === takeId ? ppNote : ""
+    readonly property string takeBy: cleanupTake === takeId ? P.cleanedBy(ppVia) : ""
     readonly property int rawHoldMs: 1400
     // Cancelled (Escape / SUPER+SHIFT+D via voxtype-cancel.sh, which writes
     // `cancelled`): the transcript folds away, the bars lie flat and the
@@ -2146,7 +2147,7 @@ Item {
                     : root.privateShown ? "Private"
                     : root.deliveredRaw ? P.line("raw", { note: root.takeNote })
                     : root.tooQuiet ? "Too quiet · speak up"
-                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget, note: root.takeNote })
+                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget, note: root.takeNote, by: root.takeBy })
                     : root.shownLabel
                 textFormat: Text.PlainText
                 font.family: root.uiFont

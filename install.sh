@@ -111,6 +111,23 @@ for f in "$SRC/libexec/"*; do
   esac
 done
 
+# What was installed, so `shuush doctor` can say when the installed copy lags
+# the checkout: the commit, its date, whether the tree had uncommitted changes.
+python3 -I - "$SRC" "$PREFIX/install.json" <<'MARK' || true
+import json, os, subprocess, sys, time
+src, out = sys.argv[1], sys.argv[2]
+def git(*a):
+    r = subprocess.run(["git", "-C", src, *a], capture_output=True, text=True, timeout=10)
+    return r.stdout.strip() if r.returncode == 0 else ""
+mark = {"commit": git("rev-parse", "HEAD"), "commit_date": git("log", "-1", "--format=%cI", "HEAD"),
+        "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "source": src,
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+with open(out + ".tmp", "w", encoding="utf-8") as f:
+    json.dump(mark, f, indent=1)
+os.replace(out + ".tmp", out)
+MARK
+
 # Studio's pages are a package next to voxtype-studio.py: replace it whole so a
 # page removed from the source doesn't linger in the install.
 rm -rf "$PREFIX/libexec/studio"

@@ -210,7 +210,7 @@ def dictate(tmp_path, box, model, heard, cleaned, cls="com.t3tools.T3Code", sett
     url, said = model
     said["text"] = cleaned
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f"PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_SPOKEN_SEND={setting}\n")
+        f"PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_SPOKEN_SEND={setting}\n")
     (tmp_path / "home/window").write_text(json.dumps({"address": "0xa", "pid": 1, "class": cls}))
     rt = tmp_path / "rt/voxtype"
     run(box, scripts / "voxtype-toggle.sh", "hold")

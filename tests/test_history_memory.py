@@ -64,10 +64,10 @@ def test_retry_only_uses_local_provider_and_keeps_raw(tmp_path):
     (config / "postprocess.env").write_text("PP_ORDER=groq\nPP_LOCAL_URL=http://example.invalid\n")
     called = tmp_path / "called"
     stub(cmds / "curl", f'''
-    case "$*" in *http://127.0.0.1:11434/api/chat*) ;; *) exit 9 ;; esac
-    jq -e '.model == "qwen3:1.7b"' >/dev/null || exit 9
+    case "$*" in *http://127.0.0.1:11434/api/generate*) ;; *) exit 9 ;; esac
+    jq -e '.model == "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"' >/dev/null || exit 9
     touch "{called}"
-    printf '%s' '{{"message":{{"content":"Repeat this sentence."}}}}'
+    printf '%s' '{{"response":"Repeat this sentence."}}'
     ''')
     result = run(env, "history", "retry", "retry")
     assert result.returncode == 0 and called.exists(), result.stderr

@@ -255,7 +255,7 @@ class TakesPage(Page):
         rc = Gtk.Box(spacing=8)
         self.profile_dd = Gtk.DropDown.new_from_strings(["default"])
         self.profile_dd.set_tooltip_text("Profile")
-        self.reclean_btn = button("Re-clean", tooltip="Run cleanup again on what was heard (uses your providers)",
+        self.reclean_btn = button("Re-clean", tooltip="Run cleanup again on what was heard, on this computer",
                                   on=self._reclean)
         rc.append(self.profile_dd)
         rc.append(self.reclean_btn)

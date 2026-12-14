@@ -601,7 +601,7 @@ def test_a_take_through_the_cleanup_is_identical_with_the_daemon(tmp_path, clien
             base, env = _pp_box(tmp_path, name)
             # Both boxes at the same paths would differ only by name; the daemon serves the second.
             (base / "config/voxtype/postprocess.env").write_text(
-                f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_GROQ_PROXY=http://127.0.0.1:{srv.server_port}\n"
+                f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY=http://127.0.0.1:{srv.server_port}\n"
                 "PP_KEEP_ON_CLIPBOARD=1\nPP_HEDGE_MS=0\nPP_LOCAL_FALLBACK=0\n")
             env.update(PP_DAEMON=on, SHUUSH_CALL=str(client))
             d = Daemon(env) if on == "1" else None

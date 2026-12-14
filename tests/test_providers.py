@@ -30,7 +30,7 @@ def pool(tmp_path, monkeypatch):
     (tmp_path / "config/voxtype").mkdir(parents=True)
     (tmp_path / "config/voxtype/secrets.env").write_text(
         'GROQ_API_KEY="gsk_one"\nGROQ_API_KEY2="gsk_two"\nOPENROUTER_API_KEY="sk-or-three"\n')
-    (tmp_path / "config/voxtype/postprocess.env").write_text('PP_ORDER="groq groq2 openrouter"\n')
+    (tmp_path / "config/voxtype/postprocess.env").write_text('PP_ORDER="groq groq2 openrouter"\nPP_ROUTE_POLICY=order\n')
     return _load_module("shuush_providers", LIBEXEC / "shuush_providers.py")
 
 
@@ -265,7 +265,7 @@ def wait_for(path, timeout=5.0):
 def test_an_exhausted_first_provider_is_skipped_and_the_backup_is_said(tmp_path, take_env, cloud):
     url, paths = cloud
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_GROQ_PROXY={url}\n')
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n')
     until = block(tmp_path, "groq")
     out, result = run_take(tmp_path, take_env)
     assert out.strip() == "Send the report on Monday."
@@ -279,7 +279,7 @@ def test_an_exhausted_first_provider_is_skipped_and_the_backup_is_said(tmp_path,
 def test_every_provider_out_types_as_heard_and_says_cleanup_is_off(tmp_path, take_env, cloud):
     url, paths = cloud
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_GROQ_PROXY={url}\n')
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n')
     block(tmp_path, "groq", "openrouter")
     out, result = run_take(tmp_path, take_env)
     assert paths == [] and result[1] == "passthrough" and result[3].strip() == "off"
@@ -289,7 +289,7 @@ def test_every_provider_out_types_as_heard_and_says_cleanup_is_off(tmp_path, tak
 def test_nothing_is_said_while_the_first_provider_answers(tmp_path, take_env, cloud):
     url, paths = cloud
     (tmp_path / "config/voxtype/postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_GROQ_PROXY={url}\n')
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq openrouter"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n')
     out, result = run_take(tmp_path, take_env)
     assert paths == ["/openai/v1/chat/completions"] and result[1] == "groq" and result[3].strip() == "-"
     time.sleep(0.3)
@@ -313,7 +313,7 @@ def test_openrouter_asks_for_private_providers_and_no_thinking(tmp_path, take_en
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         (tmp_path / "config/voxtype/postprocess.env").write_text(
-            f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="openrouter"\n'
+            f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="openrouter"\nPP_ROUTE_POLICY=order\n'
             f'PP_GROQ_PROXY=http://127.0.0.1:{server.server_port}\nPP_OPENROUTER_MODELS="qwen/qwen3.8-27b"\n')
         run_take(tmp_path, take_env)
     finally:
@@ -351,7 +351,7 @@ def test_blocked_cloud_uses_local_and_records_the_model(tmp_path, take_env):
     thread.start()
     url = f"http://127.0.0.1:{server.server_port}"
     conf = tmp_path / "config/voxtype/postprocess.env"
-    conf.write_text(f'PP_ORDER="groq"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\nPP_KEEP_ON_CLIPBOARD=0\n')
+    conf.write_text(f'PP_ORDER="groq"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\nPP_KEEP_ON_CLIPBOARD=0\n')
     block(tmp_path, "groq")
     try:
         out, pill = run_take(tmp_path, take_env)
@@ -395,7 +395,7 @@ def test_slow_groq_goes_straight_to_local(tmp_path, take_env):
         url = f"http://127.0.0.1:{server.server_port}"
         conf = tmp_path / "config/voxtype"
         (conf / "postprocess.env").write_text(
-            f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            f'PP_ORDER="groq local"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
             'PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"\n'
             'PP_GROQ_TIMEOUT_MS=500\nPP_KEEP_ON_CLIPBOARD=0\n')
         # If a direct retry were attempted, record it without going online.
@@ -422,7 +422,10 @@ def test_provenance_handles_legacy_rows_and_skipped_takes():
     raw = {"via": "passthrough", "cleanup_reason": "budget"}
     assert cleanup_provenance(raw) == ("Typed as heard", "Cleanup ran out of time")
     assert needs_cleanup(raw)
-    assert cleanup_provenance({"via": "groq"}) == ("groq · model unrecorded", "")
+    assert cleanup_provenance({"via": "groq"}) == ("Cleaned by Groq (cloud) · model unrecorded", "")
+    assert cleanup_provenance({"via": "local", "model": "S1-mini"}) == ("Cleaned on this computer · S1-mini", "")
+    assert cleanup_provenance({"via": "rules", "cleanup_reason": "route_rules"}) == (
+        "Cleaned by local rules", "Short take: the rules were enough")
     assert needs_cleanup({"via": "local-partial"})
     assert not needs_cleanup({"via": "rules", "raw": "the the report", "clean": "the report"})
     assert not needs_cleanup({"via": "passthrough", "original_clean": "one", "clean": "One"})
@@ -500,7 +503,7 @@ def test_a_long_take_keeps_a_slow_groq_answer_over_a_failed_local_hedge(tmp_path
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         (tmp_path / "config/voxtype/postprocess.env").write_text(
-            f'PP_ORDER="groq local"\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
+            f'PP_ORDER="groq local"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY="{url}"\nPP_LOCAL_URL="{url}"\n'
             'PP_LOCAL_MODEL="qwen3:4b-instruct-2507-q4_K_M"\n'
             'PP_LOCAL_RESERVE_MS=2500\nPP_KEEP_ON_CLIPBOARD=0\nPP_STREAM=0\n')
         try:
@@ -517,7 +520,7 @@ def test_refused_key_skips_transport_and_logs_backup_attempt(tmp_path, take_env,
     url, paths = cloud
     conf = tmp_path / "config/voxtype"
     (conf / "postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="mistral groq"\n'
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="mistral groq"\nPP_ROUTE_POLICY=order\n'
         f'PP_GROQ_PROXY={url}\n')
     with (conf / "secrets.env").open("a") as f:
         f.write("MISTRAL_API_KEY=synthetic_fixture\n")
@@ -541,7 +544,7 @@ def test_the_cleanup_skips_a_refused_key_until_secrets_env_changes(tmp_path, tak
     url, paths = cloud
     conf = tmp_path / "config/voxtype"
     (conf / "postprocess.env").write_text(
-        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq"\nPP_GROQ_PROXY={url}\n')
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="groq"\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n')
     with (conf / "secrets.env").open("a") as f:
         f.write("GROQ_API_KEY=synthetic_fixture\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))

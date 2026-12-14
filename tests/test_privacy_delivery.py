@@ -77,7 +77,7 @@ def test_private_never_reaches_cloud_or_clipboard(tmp_path, box, cloud, failure)
     history = tmp_path / "state/voxtype/history.jsonl"
     url, calls = cloud
     config = tmp_path / "config/voxtype/postprocess.env"
-    config.write_text(f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=1\n")
+    config.write_text(f"PP_SCREEN_CONTEXT=0\nPP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_KEEP_ON_CLIPBOARD=1\n")
     # Positive control: the same provider is reachable on this exact script and configuration.
     run(dict(box, PP_NO_HISTORY="1"), scripts / "voxtype-postprocess.sh", text="Test the cleanup provider.")
     assert len(calls) == 1

@@ -274,9 +274,34 @@ def _pending_correction(text: str) -> bool:
     return shuush_format.pending_correction(text)
 
 
+def _is_command(text: str) -> bool:
+    if str(LIBEXEC) not in sys.path:
+        sys.path.insert(0, str(LIBEXEC))
+    import shuush_format
+
+    return shuush_format.is_command(text)
+
+
 def skip_clean(text: str, hints: str = "", title_pair: str = "", mode: str = "default") -> bool:
     """`already_clean`, unless PP_SKIP_CLEAN=0."""
     return setting("PP_SKIP_CLEAN", "1") != "0" and already_clean(text, hints, title_pair, mode)
+
+
+# The route policy (owner decision 2026-12-15, docs/LOCAL-FIRST-2026-12-04.md):
+# rules alone for short takes and shell commands, the local model (S1-mini on
+# the CPU) for the rest, and the cloud only as a fallback for a long prompt to
+# an agent's composer. shuush_route.py reports the same table for the doctor.
+RULES_MAX_WORDS = 8
+CLOUD_MIN_WORDS = 40
+
+
+def cloud_fallback_ok(words: int, style: str = "", mode: str = "default") -> bool:
+    """A long prompt to an agent's composer (T3 Code, Claude Code, Codex): the
+    one dictation the cloud may clean when the local model did not."""
+    if setting("PP_OFFLINE", "0").lower() in ("1", "on", "true", "yes"):
+        return False
+    agent = (style or "").lower() == "agent" or (mode or "").lower() == "agent"
+    return agent and words >= setting_int("PP_CLOUD_MIN_WORDS", CLOUD_MIN_WORDS)
 
 
 def route_take(
@@ -292,44 +317,54 @@ def route_take(
     """Route one take to the cheapest path that is good enough.
 
     Returns ``{"tier": "rules" | "local", "allow_cloud": bool, "reason": str}``.
-    ``allow_cloud`` is True only for long or hard takes (self-correction,
-    backtracking, list/layout, filler-heavy, email/docs style, hints, or
-    command edits) so optional cloud fallback never spends quota on ordinary
-    short takes when the local model is unavailable.
+    Rules alone: one or two words, numbers, an already clean sentence, a shell
+    command, and any take of at most ``PP_RULES_MAX_WORDS`` (8) words the rules
+    leave nothing in for a model (no self-correction they could not resolve,
+    no sound-alike hint, not an email or a document). Everything else goes to
+    the local model. ``allow_cloud`` is True only for a command edit and for a
+    take of ``PP_CLOUD_MIN_WORDS`` (40) words or more into an agent's composer,
+    and never with ``PP_OFFLINE=1``.
     """
     text = (text or "").strip()
     src = (raw or text).strip()
+    offline = setting("PP_OFFLINE", "0").lower() in ("1", "on", "true", "yes")
     if mode == "command":
-        return {"tier": "local", "allow_cloud": True, "reason": "command"}
+        return {"tier": "local", "allow_cloud": not offline, "reason": "command"}
     if numbers_only:
         return {"tier": "rules", "allow_cloud": False, "reason": "numbers_only"}
     words = text.split()
     st = (style or "").lower()
+    cloud = cloud_fallback_ok(len(words), st, mode)
     if st in ("email", "docs") and len(words) > 2:
-        return {"tier": "local", "allow_cloud": True, "reason": f"style_{st}"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": f"style_{st}"}
     if trivial:
         return {"tier": "rules", "allow_cloud": False, "reason": "trivial"}
+    if (st == "code" or mode == "terminal") and _is_command(text):
+        return {"tier": "rules", "allow_cloud": False, "reason": "terminal_command"}
     if hints or title_pair:
-        return {"tier": "local", "allow_cloud": True, "reason": "hints"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "hints"}
+    pending = _pending_correction(text)
+    if not pending and len(words) <= setting_int("PP_RULES_MAX_WORDS", RULES_MAX_WORDS):
+        return {"tier": "rules", "allow_cloud": False, "reason": "short"}
     if _BACKTRACK_RE.search(src) or _BACKTRACK_RE.search(text):
-        return {"tier": "local", "allow_cloud": True, "reason": "backtracking"}
-    if _SELF_CORRECTION_RE.search(src) or _pending_correction(src) or _pending_correction(text):
-        return {"tier": "local", "allow_cloud": True, "reason": "self_correction"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "backtracking"}
+    if pending or _SELF_CORRECTION_RE.search(src) or _pending_correction(src):
+        return {"tier": "local", "allow_cloud": cloud, "reason": "self_correction"}
     if _LIST_CUE_RE.search(src) or _LIST_CUE_RE.search(text) or LAYOUT_CUE.search(src):
-        return {"tier": "local", "allow_cloud": True, "reason": "list"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "list"}
     max_words = setting_int("PP_ROUTE_MAX_WORDS", ROUTER_LONG_WORDS)
     if len(words) > max_words:
-        return {"tier": "local", "allow_cloud": True, "reason": "long"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "long"}
     fillers = _FILLER_RE.findall(src)
     if len(fillers) >= 2:
-        return {"tier": "local", "allow_cloud": True, "reason": "filler_heavy"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "filler_heavy"}
     if _FILLER_RE.search(text):
-        return {"tier": "local", "allow_cloud": False, "reason": "filler"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "filler"}
     if _STUTTER_RE.search(text):
-        return {"tier": "local", "allow_cloud": False, "reason": "stutter"}
+        return {"tier": "local", "allow_cloud": cloud, "reason": "stutter"}
     if skip_clean(text, hints, title_pair, mode):
         return {"tier": "rules", "allow_cloud": False, "reason": "already_clean"}
-    return {"tier": "local", "allow_cloud": False, "reason": "local_default"}
+    return {"tier": "local", "allow_cloud": cloud, "reason": "local_default"}
 
 
 # ── Settings ───────────────────────────────────────────────────────────────

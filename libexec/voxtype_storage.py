@@ -94,7 +94,13 @@ CLEANUP_REASONS = {
     "model_disabled": "Model disabled for this destination",
     "user_skipped": "Cleanup skipped on request",
     "partial": "The end was typed as heard after the model stopped",
+    "route_rules": "Short take: the rules were enough",
+    "terminal_command": "A shell command, typed exactly",
 }
+# The route chose these on purpose: nothing failed.
+ROUTED_REASONS = frozenset({"", "model_disabled", "user_skipped", "route_rules", "terminal_command"})
+PROVIDER_NAMES = {"groq": "Groq", "groq2": "Groq", "openrouter": "OpenRouter", "cerebras": "Cerebras",
+                  "mistral": "Mistral", "opencode": "OpenCode"}
 TYPED_RAW_ROUTES = frozenset({"passthrough", "skip", "short", "raw"})
 
 
@@ -119,7 +125,12 @@ def cleanup_provenance(row):
         return "Cleaned while recording", reason
     provider = via.removesuffix("-partial")
     model = row.get("model") or "model unrecorded"
-    label = f"{provider} · {model}"
+    if provider == "local":
+        label = f"Cleaned on this computer · {model}"
+    elif provider in PROVIDER_NAMES:
+        label = f"Cleaned by {PROVIDER_NAMES[provider]} (cloud) · {model}"
+    else:
+        label = f"{provider} · {model}"
     if row.get("cleanup_note") == "backup":
         label += " · backup cleanup"
     if via.endswith("-partial"):
@@ -128,7 +139,7 @@ def cleanup_provenance(row):
 
 
 def model_failed(row):
-    return row.get("cleanup_reason", "") not in {"", "model_disabled", "user_skipped"}
+    return row.get("cleanup_reason", "") not in ROUTED_REASONS
 
 
 def needs_cleanup(row):

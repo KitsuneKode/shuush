@@ -719,7 +719,7 @@ def test_long_streamed_take_is_pasted_in_two_parts(tmp_path):
     try:
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\n"
-            f"PP_ORDER=groq\nPP_GROQ_PROXY=http://127.0.0.1:{srv.server_port}\n"
+            f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY=http://127.0.0.1:{srv.server_port}\n"
             "PP_STREAM_TYPING=1\nPP_STREAM_MIN_WORDS=5\nPP_PASTE_OVER_CHARS=30\nPP_STREAM_PASTE=1\n")
         raw = "first sentence arrives now second sentence follows quickly third sentence finishes the take"
         with DeliverWorker(env):

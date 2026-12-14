@@ -101,7 +101,7 @@ class HealthPage(Page):
             warn.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
             rows.append(warn)
         self._syncing = True
-        self.offline.set_active(order == ["local"])
+        self.offline.set_active(order == ["local"] or providers.is_offline())
         self._syncing = False
         rows.append(self.offline)
         for i, pid in enumerate(order):

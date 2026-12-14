@@ -420,7 +420,7 @@ def test_overlapping_takes_deliver_in_strict_take_order(tmp_path: Path) -> None:
         url = f"http://127.0.0.1:{srv.server_port}"
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\n"
-            f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
+            f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
         )
         with DeliverWorker(env):
             # Take 1: multi-word -> hits slow LLM (350ms).
@@ -571,7 +571,7 @@ def test_streaming_cleanup_types_incrementally_on_stock(tmp_path: Path) -> None:
         url = f"http://127.0.0.1:{srv.server_port}"
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\n"
-            f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\n"
+            f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n"
             f"PP_STREAM_TYPING=1\nPP_STREAM_MIN_WORDS=5\nPP_PASTE_OVER_CHARS=300\n"
         )
         raw = "first sentence arrives now second sentence follows quickly third sentence finishes the take"
@@ -626,7 +626,7 @@ def test_target_loss_saves_recovered_and_works_on_stock(tmp_path: Path, loss_kin
         url = f"http://127.0.0.1:{srv.server_port}"
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\n"
-            f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
+            f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
         )
         with DeliverWorker(env):
             run_cmd(env, str(LIBEXEC / "voxtype-toggle.sh"), "hold")
@@ -692,7 +692,7 @@ def test_private_take_never_uses_clipboard_even_when_long(tmp_path: Path) -> Non
         url = f"http://127.0.0.1:{srv.server_port}"
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\n"
-            f"PP_PASTE_OVER_CHARS=50\nPP_ORDER=groq\nPP_GROQ_PROXY={url}\n"
+            f"PP_PASTE_OVER_CHARS=50\nPP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\n"
         )
         # KeePassXC window -> private take!
         p["win"].write_text(json.dumps({"address": "0x555", "pid": 55, "class": "org.keepassxc.KeePassXC", "title": "Vault.kdbx"}))
@@ -853,7 +853,7 @@ def test_cancel_and_skip_in_shuush_delivery_mode(tmp_path: Path) -> None:
         url = f"http://127.0.0.1:{srv.server_port}"
         (p["conf"] / "postprocess.env").write_text(
             f"PP_DELIVERY=shuush\nPP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\n"
-            f"PP_ORDER=groq\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
+            f"PP_ORDER=groq\nPP_ROUTE_POLICY=order\nPP_GROQ_PROXY={url}\nPP_STREAM_TYPING=0\n"
         )
         with DeliverWorker(env):
             # 1. Skip active slow cleanup -> raw transcript delivered immediately!

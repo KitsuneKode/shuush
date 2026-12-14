@@ -479,7 +479,7 @@ def test_a_style_can_list_its_steps_replace_words_and_turn_the_model_off(tmp_pat
               'replacements = { "shoosh" = "Shuush" }\n')
     # PP_ORDER names a provider that would answer if asked: model = false never asks.
     out = _daemon_run(tmp_path, "um shoosh costs twenty five dollars no wait thirty dollars", None,
-                      'PP_ORDER="groq"\n', styles)
+                      'PP_ORDER="groq"\nPP_ROUTE_POLICY=order\n', styles)
     assert out == "Shuush costs $25 no wait $30."
     assert (tmp_path / "rt/voxtype/pp_result").read_text().split()[1] == "rules"
 

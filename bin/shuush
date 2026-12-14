@@ -70,6 +70,7 @@ Usage:
   shuush caps [list|has CAP...|--refresh]
   shuush mic [--json|--open]  Does the microphone reach dictation? (--open: a sound mixer)
                            What the running voxtype supports (stock or fork), as JSON
+  shuush route [--json]    Which path cleans which take (rules, the local model, a cloud fallback), and why
   shuush wire [--dry-run] [--delivery daemon|shuush]
                            Set [output.post_process], profiles & OSD in config.toml (voxtype config set) and record the old values
   shuush wire --status     Which wired keys are still as Shuush set them
@@ -192,9 +193,17 @@ doctor() {
   pp_local_url="${pp_local_url:-http://127.0.0.1:11434}"
   pp_local_model="$(sed -n 's/^PP_LOCAL_MODEL="\?\([^"#]*\)"\?.*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1 || true)"
   pp_local_model="${pp_local_model:-hf.co/superwhisper/s1-mini-GGUF:Q4_K_M}"
-  check "local_first"  'case "$pp_order" in local|local\ *) true;; *) false;; esac' \
-    "Cleanup is local-first (PP_ORDER=\"$pp_order\", model $pp_local_model)" \
-    "set PP_ORDER=\"local\" in $CONF/postprocess.env: Groq's free tier is scheduled to drop to 100 req/day (10/min) on 2026-12-14; cloud stays a fallback after local"
+  # The route, the options postprocess.env sets, Groq's headroom and the
+  # installed version: shuush_route.py (names and counts only, never a value).
+  local route_json rc_id rc_status rc_label rc_hint
+  route_json="$(python3 -I "$LIBEXEC/shuush_route.py" doctor 2>/dev/null || echo '{}')"
+  while IFS=$'\t' read -r rc_id rc_status rc_label rc_hint; do
+    [ -n "$rc_id" ] || continue
+    check "$rc_id" '[ "$rc_status" = ok ]' "$rc_label" "$rc_hint"
+  done < <(jq -r '.checks[]? | [.id, .status, .label, (.hint // "")] | @tsv' <<<"$route_json" 2>/dev/null)
+  # The order the cleanup takes (local first unless PP_ROUTE_POLICY=order).
+  pp_order="$(jq -r '.route.order // empty | join(" ")' <<<"$route_json" 2>/dev/null || true)"
+  pp_order="${pp_order:-local}"
   case " $pp_order " in
     *" local "*)
       check "llm_ready" 'curl -fsS --max-time 1 "$pp_local_url/api/tags" | jq -e --arg m "$pp_local_model" ".models[]? | select(.name == \$m or .model == \$m)"' \
@@ -252,8 +261,9 @@ doctor() {
   caps_json="$(python3 -I "$LIBEXEC/shuush_caps.py" 2>/dev/null || echo '{}')"
 
   if [ "$json" = 1 ]; then
-    printf '{"libexec":%s,"voxtype":%s,"delivery":%s,"capabilities":%s,"formatting":%s,"gpu":%s,"compositor":%s,"ok":%d,"warnings":%d,"checks":[%s]}\n' \
+    printf '{"libexec":%s,"route":%s,"voxtype":%s,"delivery":%s,"capabilities":%s,"formatting":%s,"gpu":%s,"compositor":%s,"ok":%d,"warnings":%d,"checks":[%s]}\n' \
       "$(jq -Rn --arg s "$LIBEXEC" '$s')" \
+      "$(jq -c '.route // {}' <<<"$route_json" 2>/dev/null || echo '{}')" \
       "$(jq -Rn --arg s "$vver" '$s')" \
       "$(jq -c . <<<"$deliv_json" 2>/dev/null || echo '{}')" \
       "$(jq -c . <<<"$caps_json" 2>/dev/null || echo '{}')" \
@@ -264,6 +274,9 @@ doctor() {
   else
     printf 'Summary: %d ok, %d warning(s)\n' "$ok" "$warn"
     printf 'Delivery: configured=%s, active=%s (worker=%s)\n' "$d_mode" "$d_eff" "$d_worker"
+    printf '\n%sCleanup route%s\n' "$b" "$r"
+    python3 -I "$LIBEXEC/shuush_route.py" 2>/dev/null | tail -n +2 | sed 's/^/ /'
+
     printf '\n%sThe daemon%s %s(%s, %s)%s\n' "$b" "$r" "$d" \
       "$(jq -r '.binary // "voxtype not found"' <<<"$caps_json" 2>/dev/null)" \
       "$(jq -r '(.version // "unknown") + (if .fork then ", fork" else ", stock" end)' <<<"$caps_json" 2>/dev/null)" "$r"
@@ -361,7 +374,9 @@ case "$cmd" in
   doctor)      doctor "$@" ;;
   wire|wire-config) wire_config "$@" ;;
   unwire)      unwire_config "$@" ;;
-  caps)        exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
+  caps)        [ "${1:-}" = route ] && { shift; exec python3 -I "$LIBEXEC/shuush_route.py" "$@"; }
+               exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
+  route)       exec python3 -I "$LIBEXEC/shuush_route.py" "$@" ;;
   idle-memory) exec python3 -I "$LIBEXEC/shuush_idle_memory.py" "$@" ;;
   mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
   recover)     recover "$@" ;;

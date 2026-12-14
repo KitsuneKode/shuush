@@ -45,8 +45,14 @@ def toggled(cur: list[str], pid: str) -> list[str] | None:
     return cur + [pid]
 
 
+def is_offline() -> bool:
+    return store.read_env_flag("PP_OFFLINE", "0").lower() in ("1", "on", "true", "yes")
+
+
 def offline(on: bool) -> list[str]:
-    """Pin cleanup to the local model, or bring back the chain from before."""
+    """Pin cleanup to the local model (PP_OFFLINE: edits, speculation and
+    re-cleaning too), or bring back the chain from before."""
+    store.write_env_flag("PP_OFFLINE", "1" if on else "0")
     cur = order()
     if on:
         if cur and cur != ["local"]:
