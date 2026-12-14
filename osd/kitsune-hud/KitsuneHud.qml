@@ -159,13 +159,14 @@ Item {
                 root.targetBox = t && t.w > 0 && t.h > 0 ? t : null;
                 root.underMap = w.under && typeof w.under === "object" ? w.under : ({});
                 root.hostSeat = ["field", "seam", "island"].indexOf(String(w.seat)) >= 0 ? String(w.seat) : "";
+                root.kuuDock = P.kuuDock(w.seat, w.kuu, root.kuuDock);
             });
             if (entranceHold.running && !root._holdForHost()) { entranceHold.stop(); entrance.restart(); }
         }
         onLoadFailed: {
             root.hostSeen = false; root.hostStill = false; root.hostHide = false; root.hostContrast = false; root.hostPalette = ({});
             root.hostAway = false; root.hostWait = false; root.hostTakeAt = 0;
-            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; root.underMap = ({}); root.hostSeat = ""; });
+            root._moveTo(() => { root.wishStyle = root.envStyle; root.textScale = root.envScale; root.targetBox = null; root.underMap = ({}); root.hostSeat = ""; root.kuuDock = null; });
         }
     }
     readonly property real ts: textScale
@@ -192,6 +193,49 @@ Item {
     // a fullscreen window, a window it can't see, or one the pill can't sit
     // on; one that doesn't name them keeps it there whenever it has an island.
     readonly property bool seatTop: underY >= 0 && (hostSeat === "" || hostSeat === "island" || !targetFits)
+
+    // Docked at Kuu
+    // The host's companion is out (seat "kuu", pill.mjs kuuDock): the pill is
+    // its voice, beside its medallion on its monitor. It folds toward Kuu
+    // while Kuu hops and says so in its seat file, so Kuu never hops away
+    // from words still showing.
+    property var kuuDock: null
+    readonly property bool kuuHere: kuuDock !== null && kuuDock.monitor === screenName
+    readonly property bool kuuFolding: kuuHere && kuuDock.state === "fold"
+    property real kuuFold: kuuFolding ? 1 : 0
+    Behavior on kuuFold { enabled: !root.reducedMotion; NumberAnimation { duration: 120; easing.type: Easing.BezierSpline; easing.bezierCurve: root.easeOut } }
+    readonly property bool kuuFolded: kuuFolding && kuuFold > 0.99
+    onKuuFoldedChanged: seatPush.start()
+    opacity: 1 - kuuFold
+    transform: Scale {
+        origin.x: root.kuuHere ? root.kuuDock.anchor.x : 0
+        origin.y: root.kuuHere ? root.kuuDock.anchor.y : 0
+        xScale: root.reducedMotion ? 1 : 1 - root.kuuFold * 0.12
+        yScale: xScale
+    }
+    property var kuuHeld: null
+    onKuuDockChanged: {
+        seatPush.start();
+        if (kuuHere && kuuHeld && kuuHeld.until > Date.now() && note !== kuuHeld && !active) _showNote(kuuHeld);
+        if (!kuuHere && note && (note.kind === "speaking" || note.kind === "wake-listening")) { noteHold.stop(); _leave(); }
+    }
+    FileView {
+        path: root.kuuDock !== null && root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/wake-speaking.json" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root._kuuSays(P.wakeSpeech(text(), Date.now()))
+        onLoadFailed: root._kuuSays(null)
+    }
+    function _kuuSays(e) {
+        if (e) {
+            kuuHeld = e;
+            if (kuuHere && !active && note !== e) _showNote(e);
+            return;
+        }
+        if (kuuHeld && kuuHeld.kind === "speaking") kuuHeld = null;
+        if (note && note.kind === "speaking") { noteHold.stop(); _leave(); }
+    }
 
     // Hidden for the island style only while the host that asked for it is
     // running: its pid file sits beside the wishes, and a host that died (the
@@ -226,6 +270,7 @@ Item {
     readonly property bool targetCurrent: { const t = targetBox; return !!t && (!t.address || t.address === targetAddress); }
     readonly property bool targetFits: {
         const t = targetBox;
+        if (kuuHere) return false;
         if (pillStyle !== "ticker" || !targetCurrent) return false;
         if (t.monitor && screenName && t.monitor !== screenName) return false;
         return t.w >= maxCardWidth + 48 && t.h >= 160 * ts
@@ -284,10 +329,10 @@ Item {
         // Only a pill on screen glides: one still waiting to enter (a dot not
         // yet grown, hidden while the entrance waits for the host) takes its
         // seat at once.
-        const was = (onTarget || seatTop) && (active || lingering) && card.opacity > 0 && card.morph > 0.01;
+        const was = (onTarget || seatTop || kuuHere) && (active || lingering) && card.opacity > 0 && card.morph > 0.01 && kuuFold < 0.01;
         const fromX = card.x, fromY = card.y;
         apply();
-        if (!was || !(onTarget || seatTop) || reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
+        if (!was || !(onTarget || seatTop || kuuHere) || kuuFold > 0.01 || reducedMotion) { slideX = 0; slideY = 0; slideVX = 0; slideVY = 0; return; }
         slideX = fromX - Math.round(_cardX(card.width));
         slideY = fromY - Math.round(_cardY(card.height) + card.dropOffset);
     }
@@ -352,7 +397,7 @@ Item {
             if (_seatWritten !== "" && !seatDrop.running) { _seatWritten = ""; seatDrop.running = true; }
             return;
         }
-        const t = P.seatJson(screenName, seatNow);
+        const t = P.seatJson(screenName, seatNow, kuuHere ? { seq: kuuDock.seq, folded: kuuFolded } : null);
         if (t === _seatWritten || seatDrop.running) return;
         _seatWritten = t;
         seatFile.setText(t + "\n");
@@ -1019,6 +1064,7 @@ Item {
     // host that names no seats is waited for only until the pill is on its
     // window, as before.
     function _holdForHost() {
+        if (kuuHere) return false;
         if (hostSeen && hostSeat !== "") return pillStyle === "ticker" && P.holdForHost({ seen: hostSeen, seat: hostSeat, wait: hostWait, takeAt: hostTakeAt, start: sessionSeenAt });
         return pillStyle === "ticker" && hostSeen && !onTarget && !seatTop;
     }
@@ -1158,7 +1204,7 @@ Item {
     // The microphone isn't reaching the take: said while it listens, with Sound.
     readonly property bool micWarn: listening && micDead && micSaid !== null
     readonly property var buttons: micWarn || (noteKind === "silent" && micSaid) ? [{ id: "sound", label: "Open Sound", primary: true }]
-        : seen ? P.buttons(noteKind, seen) : []
+        : seen ? P.buttons(noteKind, seen, kuuHere) : P.takeButtons(kuuHere && commanding, listening)
     readonly property string buttonHint: seen ? P.hint(noteKind, seen) : ""
     property bool answered: false
     readonly property string bodyWords: noteOn ? noteWords : cmdAsk
@@ -1177,6 +1223,14 @@ Item {
         let rec = null;
         try { rec = JSON.parse(raw || "null"); } catch (e) { rec = null; }
         const now = Date.now();
+        const wake = P.wakeLive(rec, now);
+        if (wake) {
+            if (wake.at <= _lastDoAt) return;
+            _lastDoAt = wake.at;
+            kuuHeld = wake;
+            if (kuuHere && !active) _showNote(wake);
+            return;
+        }
         const l = P.doLive(rec, now);
         if (l) {
             if (l.at < _lastDoAt) return;
@@ -1193,6 +1247,7 @@ Item {
         const e = P.doEnding(rec, now);
         if (!e || e.at <= _lastDoAt) return;
         _lastDoAt = e.at;
+        kuuHeld = null;
         doing = null;
         doLiveEnd.stop();
         answered = false;
@@ -1219,7 +1274,7 @@ Item {
         noteApp = e.cls ? _short(_appName(e.cls)) : destClass;
         note = e;
         if (e.kind === "silent") _askMic();
-        noteHold.interval = e.kind === "do-ask" && e.until > 0 ? Math.max(1000, e.until - Date.now()) : (P.HOLD_MS[e.kind] || 2000);
+        noteHold.interval = e.until > 0 ? Math.max(1000, e.until - Date.now()) : (P.HOLD_MS[e.kind] || 2000);
         noteHold.restart();
         if (active) return;
         if (!showing) { card.dropOffset = 0; entrance.restart(); }
@@ -1337,6 +1392,18 @@ Item {
             else _run(["sh", "-c", "exec shuush mic --open"]);
             return;
         }
+        if (b.id === "wake-cancel") {
+            if (note && note.at > 0) _run(["sh", "-c", 'command -v shuush >/dev/null 2>&1 && exec shuush wake --cancel "$1"', "sh", String(note.at)]);
+            kuuHeld = null;
+            noteHold.stop();
+            _leave();
+            return;
+        }
+        if (b.id === "take-cancel") { _run(["sh", "-c", "command -v voxtype >/dev/null 2>&1 && exec voxtype record cancel"]); return; }
+        if (b.id === "review") {
+            if (hostAlive) hostAsk.setText(JSON.stringify({ open: "review", at: Date.now() }) + "\n");
+            return;
+        }
         if (b.id === "bring") {
             _run(["sh", "-c", "if command -v shuush >/dev/null 2>&1; then exec shuush recover; fi; exec voxtype record recover"]);
             noteHold.stop();
@@ -1351,7 +1418,7 @@ Item {
 
     // Buttons take the pointer: while they show, the surface's input region
     // is their row and nothing else (it is click-through everywhere else).
-    readonly property bool wantsPointer: bodyOn && buttons.length > 0 && card.opacity > 0.5 && visible
+    readonly property bool wantsPointer: bodyOn && buttons.length > 0 && card.opacity > 0.5 && visible && kuuFold < 0.5
     property var _maskWas: null
     Region {
         id: buttonsHit
@@ -1606,7 +1673,7 @@ Item {
     readonly property string pos: String(_cfg("position", "bottom-center"))
     readonly property bool atTop: pos.indexOf("top") === 0
     function _margin() { return Math.max(0, Number(_cfg("margin_px", 10))); }
-    readonly property int maxCardWidth: Math.min(Math.round(440 * ts), root.width - 2 * _margin())
+    readonly property int maxCardWidth: Math.min(Math.round(440 * ts), root.width - 2 * _margin(), kuuHere && kuuDock.maxW > 0 ? kuuDock.maxW : root.width)
     readonly property int padX: 13
     readonly property int gap: 10
 
@@ -1626,6 +1693,7 @@ Item {
     // Every seat comes from pill.mjs's seatSpot, for dictation and commands
     // alike; the screen spot for a pill no host seats.
     function _seatFor(w, h) {
+        if (kuuHere) return P.dockSpot(kuuDock, w, h);
         const fx = pos.indexOf("left") >= 0 ? _margin() : pos.indexOf("right") >= 0 ? root.width - w - _margin() : (root.width - w) / 2;
         const fy = atTop ? _margin() : root.height - h - _margin();
         return P.seatSpot({

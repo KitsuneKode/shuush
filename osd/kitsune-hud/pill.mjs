@@ -13,7 +13,7 @@ export const HOLD_MS = {
     sent: 1400, 'send-gone': 2600, 'send-moved': 2600, 'send-unsent': 2600, 'send-none': 2200, 'send-prompt': 2600,
     'send-failed': 3000, commands: 1800,
     did: 1400, 'do-ask': 6000, 'do-miss': 3200, 'do-nothing': 4500, 'do-help': 6000, 'do-not': 2600,
-    'do-failed': 3000, 'do-cancelled': 1400, 'do-status': 6000
+    'do-failed': 3000, 'do-cancelled': 1400, 'do-status': 6000, 'wake-listening': 5000, speaking: 7000
 };
 
 // A command take shows "listening" until its key comes up and "hearing"
@@ -174,6 +174,8 @@ export function line(kind, c) {
     case 'do-not': return s.say || 'Not done';
     case 'do-failed': return s.say || 'Couldn’t do that';
     case 'do-cancelled': return 'Cancelled · nothing done';
+    case 'wake-listening': return 'Which panel?';
+    case 'speaking': return s.say || '';
     }
     return '';
 }
@@ -185,7 +187,8 @@ export function tone(kind) {
     case 'raw': case 'clipboard': case 'closed': case 'recovered': case 'kept': case 'do-ask': case 'do-not':
     case 'send-gone': case 'send-moved': case 'send-unsent': case 'send-prompt': return 'warn';
     case 'failed': case 'untyped': case 'silent': case 'stopped': case 'send-failed': case 'do-failed': return 'bad';
-    case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands': return 'writing';
+    case 'do-listening': case 'do-working': case 'do-help': case 'do-status': case 'commands':
+    case 'wake-listening': case 'speaking': return 'writing';
     }
     return 'quiet';
 }
@@ -215,18 +218,25 @@ export function words(kind, e) {
     case 'do-miss': return s.heard ? '“' + clip(s.heard, 60) + '”' : '';
     case 'do-help': case 'do-nothing': return list(s.hint, 3).join(' · ');
     case 'do-status': return list(s.hint, 3).join(' · ');
+    case 'wake-listening': return 'Try “show displays”';
     }
     return '';
 }
 
 // The card's buttons: one per option, or Leave it and Yes. A click names the
 // card and the option it saw. Hidden, the options are their numbers only.
-export function buttons(kind, e) {
+// Docked at Kuu (kuu), the pill also carries what Kuu's own card offered:
+// Cancel while a wake turn listens or speaks, Open for a wake question,
+// Review for any other card (the host's dictation panel).
+export function buttons(kind, e, kuu) {
     const s = e || {};
     if (kind === 'recovered') return [{ id: 'bring', label: 'Bring it back', primary: true }];
+    if (kuu && (kind === 'wake-listening' || kind === 'speaking')) return [{ id: 'wake-cancel', label: 'Cancel', primary: false }];
     if (kind !== 'do-ask' || !s.askId) return [];
     const opts = s.options || [];
     const out = [{ id: 'leave', label: opts.length ? 'None' : 'Leave it', primary: false }];
+    if (kuu && s.verb === 'wake' && !opts.length) return out.concat([{ id: 'pick', n: 1, label: 'Open', primary: true }]);
+    if (kuu) out.push({ id: 'review', label: 'Review', primary: false });
     if (opts.length) return out.concat(opts.map((o, i) => ({ id: 'pick', n: i + 1, label: o.say ? o.n + '  ' + o.say : String(o.n), primary: false })));
     return out.concat([{ id: 'pick', n: 1, label: 'Yes', primary: true }]);
 }
@@ -321,8 +331,88 @@ export function seatRect(now, goal) {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
-export function seatJson(monitor, r) {
-    return r ? JSON.stringify({ monitor: String(monitor || ''), x: r.x, y: r.y, w: r.w, h: r.h }) : '';
+// Docked at Kuu, the rect also says so (docks: 1), which of the host's
+// wishes it answers (kuu_seq) and whether it has folded away for a hop.
+export function seatJson(monitor, r, dock) {
+    if (!r) return '';
+    const o = { monitor: String(monitor || ''), x: r.x, y: r.y, w: r.w, h: r.h };
+    if (dock) Object.assign(o, { docks: 1, kuu_seq: dock.seq, state: dock.folded ? 'folded' : 'open' });
+    return JSON.stringify(o);
+}
+
+// Kuu, kuwai's companion, out of its home: the host's wish names seat
+// "kuu" and where Kuu's medallion is ({v: 1, turn, seq, state, monitor,
+// anchor {x, y}, side, room {x, y, w, h}, maxW}, the monitor's logical
+// pixels). The pill is Kuu's voice then: it docks beside the anchor, grows
+// into the room, folds while Kuu hops (state "fold") and takes its usual
+// seats again once Kuu is gone. Anything else (an older host, another seat,
+// a malformed wish) is no dock: the pill's usual seats. A fold that names no
+// place keeps the one it folds from.
+export function kuuDock(seat, raw, held) {
+    if (String(seat || '') !== 'kuu' || !raw || typeof raw !== 'object' || raw.v !== 1) return null;
+    const state = String(raw.state || '');
+    if (state !== 'open' && state !== 'fold') return null;
+    const monitor = String(raw.monitor || '');
+    const turn = String(raw.turn || '');
+    const seq = Number.isSafeInteger(raw.seq) ? raw.seq : 0;
+    const a = raw.anchor, r = raw.room;
+    const num = v => typeof v === 'number' && Number.isFinite(v);
+    const placed = a && r && num(a.x) && num(a.y) && num(r.x) && num(r.y) && num(r.w) && num(r.h) && r.w > 0 && r.h > 0;
+    if (!monitor) return null;
+    if (!placed) {
+        if (state !== 'fold' || !held || held.monitor !== monitor || held.turn !== turn) return null;
+        return Object.assign({}, held, { seq, state });
+    }
+    return {
+        turn, seq, state, monitor,
+        anchor: { x: a.x, y: a.y },
+        side: ['left', 'right', 'below'].includes(raw.side) ? raw.side : 'left',
+        room: { x: r.x, y: r.y, w: r.w, h: r.h },
+        maxW: num(raw.maxW) && raw.maxW > 0 ? raw.maxW : 0
+    };
+}
+
+// Where the docked pill sits: against the anchor's side of the room,
+// centred on the anchor along that side, inside the room. It grows away from
+// Kuu, so it unfolds from beside the medallion.
+export function dockSpot(d, w, h) {
+    const r = d.room;
+    w = Math.max(0, Number(w) || 0); h = Math.max(0, Number(h) || 0);
+    const inX = x => Math.max(r.x, Math.min(r.x + r.w - w, x));
+    const inY = y => Math.max(r.y, Math.min(r.y + r.h - h, y));
+    if (d.side === 'right') return { x: r.x, y: inY(d.anchor.y - h / 2) };
+    if (d.side === 'below') return { x: inX(d.anchor.x - w / 2), y: r.y };
+    return { x: Math.max(r.x, r.x + r.w - w), y: inY(d.anchor.y - h / 2) };
+}
+
+// What the wake turn's reply says, as shuush_wake.py's REPLIES does: the
+// pill shows the line while it plays (wake-speaking.json, {at_ms, command}).
+export const WAKE_REPLIES = Object.freeze({
+    'open launcher': 'What shall we open?', 'open settings': 'Settings are open.',
+    'show shortcuts': 'Here are your shortcuts.', 'show system': 'Here’s your system.',
+    'show calendar': 'Here’s your calendar.', 'show displays': 'Here are your displays.',
+    'open controls': 'Here are your controls.', 'show sound': 'Here are your sound controls.'
+});
+export const WAKE_SPEAK_MS = 7000;
+export const WAKE_LISTEN_MS = 5000;
+
+export function wakeSpeech(raw, now) {
+    let r = null;
+    try { r = JSON.parse(String(raw || '')); } catch (e) { r = null; }
+    if (!r || typeof r !== 'object' || !Number.isSafeInteger(r.at_ms)) return null;
+    const say = Object.prototype.hasOwnProperty.call(WAKE_REPLIES, r.command) ? WAKE_REPLIES[r.command] : '';
+    const left = r.at_ms + WAKE_SPEAK_MS - (Number(now) || 0);
+    if (!say || !(left > 0) || left > WAKE_SPEAK_MS) return null;
+    return { kind: 'speaking', at: r.at_ms, take: '', cls: '', command: true, verb: 'wake', say, until: r.at_ms + WAKE_SPEAK_MS };
+}
+
+// do.json while the wake phrase's window listens for a command.
+export function wakeLive(rec, now) {
+    if (!rec || typeof rec !== 'object' || rec.verb !== 'wake' || rec.result !== 'listening') return null;
+    const at = Number(rec.at_ms) || 0;
+    const t = Number(now) || 0;
+    if (!(at > 0) || t - at > WAKE_LISTEN_MS || at - t > FRESH_MS) return null;
+    return { kind: 'wake-listening', at, take: '', cls: '', command: true, verb: 'wake', until: at + WAKE_LISTEN_MS };
 }
 
 // What the pill may show of the take's words, for every style. `text`: the
@@ -521,4 +611,9 @@ export function meterBars(prev, ripple, level, profile, n, o) {
 export function meterGlow(glow, level, o) {
     const m = o || METER;
     return ease(Number(glow) || 0, level, m.glowAttack, m.glowRelease, m.rest);
+}
+
+// A command take docked at Kuu can be called off from the pill, as from Kuu's card.
+export function takeButtons(kuu, listening) {
+    return kuu && listening ? [{ id: 'take-cancel', label: 'Cancel', primary: false }] : [];
 }

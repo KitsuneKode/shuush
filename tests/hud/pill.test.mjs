@@ -476,3 +476,105 @@ describe("the seat matrix: every seat, island, screen, text size and ticker leng
         expect(P.seatSpot({ card: { w: 300, h: 40 }, screen: { w: 1920, h: 1080 }, underY: 1200, top: true })).toEqual({ x: 810, y: 1040 });
     });
 });
+
+describe("docked at Kuu (seat kuu)", () => {
+    const wish = (o) => Object.assign({ v: 1, turn: "t_1", seq: 4, state: "open", monitor: "DP-1",
+        anchor: { x: 1262, y: 762 }, side: "left", room: { x: 16, y: 16, w: 1176, h: 928 }, maxW: 420 }, o);
+
+    test("only seat kuu with a well-formed v1 wish docks; anything else keeps the usual seats", () => {
+        const d = P.kuuDock("kuu", wish());
+        expect(d).toEqual({ turn: "t_1", seq: 4, state: "open", monitor: "DP-1", anchor: { x: 1262, y: 762 },
+                            side: "left", room: { x: 16, y: 16, w: 1176, h: 928 }, maxW: 420 });
+        expect(P.kuuDock("seam", wish())).toBeNull();
+        expect(P.kuuDock("kuu", wish({ v: 2 }))).toBeNull();
+        expect(P.kuuDock("kuu", wish({ state: "gone" }))).toBeNull();
+        expect(P.kuuDock("kuu", wish({ state: "wander" }))).toBeNull();
+        expect(P.kuuDock("kuu", wish({ monitor: "" }))).toBeNull();
+        expect(P.kuuDock("kuu", wish({ room: { x: 0, y: 0, w: 0, h: 10 } }))).toBeNull();
+        expect(P.kuuDock("kuu", wish({ anchor: { x: "1", y: 2 } }))).toBeNull();
+        expect(P.kuuDock("kuu", null)).toBeNull();
+        expect(P.kuuDock("kuu", wish({ side: "up" })).side).toBe("left");
+    });
+
+    test("a fold without a place folds where it was, for the same turn only", () => {
+        const held = P.kuuDock("kuu", wish());
+        const bare = { v: 1, turn: "t_1", seq: 5, state: "fold", monitor: "DP-1" };
+        expect(P.kuuDock("kuu", bare, held)).toEqual(Object.assign({}, held, { seq: 5, state: "fold" }));
+        expect(P.kuuDock("kuu", Object.assign({}, bare, { turn: "t_2" }), held)).toBeNull();
+        expect(P.kuuDock("kuu", Object.assign({}, bare, { state: "open" }), held)).toBeNull();
+        expect(P.kuuDock("kuu", bare, null)).toBeNull();
+    });
+
+    test("the pill sits against Kuu's side of the room, centred on the medallion, inside the room", () => {
+        const d = P.kuuDock("kuu", wish());
+        expect(P.dockSpot(d, 300, 40)).toEqual({ x: 892, y: 742 });
+        expect(P.dockSpot(d, 12, 12)).toEqual({ x: 1180, y: 756 });
+        const low = P.kuuDock("kuu", wish({ anchor: { x: 1262, y: 935 } }));
+        expect(P.dockSpot(low, 300, 80).y).toBe(864);
+        const right = P.kuuDock("kuu", wish({ side: "right", room: { x: 152, y: 16, w: 1368, h: 928 }, anchor: { x: 82, y: 462 } }));
+        expect(P.dockSpot(right, 300, 40)).toEqual({ x: 152, y: 442 });
+        const below = P.kuuDock("kuu", wish({ side: "below", room: { x: 16, y: 232, w: 368, h: 712 }, anchor: { x: 202, y: 162 } }));
+        expect(P.dockSpot(below, 300, 40)).toEqual({ x: 52, y: 232 });
+        expect(P.dockSpot(below, 600, 40).x).toBe(16);
+    });
+
+    test("the seat file says it docks, which wish it answers and when it has folded", () => {
+        const r = { x: 892, y: 742, w: 300, h: 40 };
+        expect(JSON.parse(P.seatJson("DP-1", r, { seq: 5, folded: true })))
+            .toEqual({ monitor: "DP-1", x: 892, y: 742, w: 300, h: 40, docks: 1, kuu_seq: 5, state: "folded" });
+        expect(JSON.parse(P.seatJson("DP-1", r, { seq: 6, folded: false })).state).toBe("open");
+        expect(P.seatJson("DP-1", r)).toBe('{"monitor":"DP-1","x":892,"y":742,"w":300,"h":40}');
+    });
+
+    test("the wake reply's line comes from the same table shuush plays, for its seven seconds only", () => {
+        const make = (command, at_ms) => P.wakeSpeech(JSON.stringify({ command, at_ms }), now);
+        const e = make("show sound", now - 100);
+        expect(e).toEqual({ kind: "speaking", at: now - 100, take: "", cls: "", command: true, verb: "wake", say: "Here are your sound controls.", until: now + 6900 });
+        expect(P.line(e.kind, e)).toBe("Here are your sound controls.");
+        expect(make("open terminal", now)).toBeNull();
+        expect(make("toString", now)).toBeNull();
+        expect(make("show sound", now - 8000)).toBeNull();
+        expect(make("show sound", now + 2000)).toBeNull();
+        expect(P.wakeSpeech("{", now)).toBeNull();
+        const py = readFileSync(new URL("../../libexec/shuush_wake.py", import.meta.url), "utf8");
+        const table = py.match(/REPLIES = \{([\s\S]*?)\}/)[1];
+        const pairs = [...table.matchAll(/"([^"]+)": "([^"]+)"/g)].map(m => [m[1], m[2].replace("'", "’")]);
+        expect(Object.entries(P.WAKE_REPLIES)).toEqual(pairs);
+    });
+
+    test("the wake window listens for five seconds, then is no news", () => {
+        const e = P.wakeLive({ result: "listening", verb: "wake", at_ms: now - 100 }, now);
+        expect(e.kind).toBe("wake-listening");
+        expect(e.until).toBe(now + 4900);
+        expect(P.line(e.kind, e)).toBe("Which panel?");
+        expect(P.words(e.kind, e)).toBe("Try “show displays”");
+        expect(P.wakeLive({ result: "listening", verb: "wake", at_ms: now - 6000 }, now)).toBeNull();
+        expect(P.wakeLive({ result: "listening", verb: "keys", at_ms: now }, now)).toBeNull();
+        expect(P.wakeLive({ result: "did", verb: "wake", at_ms: now }, now)).toBeNull();
+    });
+
+    test("docked, the pill carries Kuu's buttons: Cancel, Open, Review and Leave it", () => {
+        const wakeAsk = P.doEnding({ result: "ask", verb: "wake", say: "Show displays?", at_ms: now, until_ms: now + 6000, ask_id: "k1", choices: ["c1"], voice: true }, now);
+        expect(P.buttons(wakeAsk.kind, wakeAsk, true).map(b => b.label)).toEqual(["Leave it", "Open"]);
+        expect(P.buttons(wakeAsk.kind, wakeAsk, false).map(b => b.label)).toEqual(["Leave it", "Yes"]);
+        const close = P.doEnding({ result: "ask", verb: "close", say: "Close kitty?", at_ms: now, until_ms: now + 6000, ask_id: "k2", choices: ["c1"] }, now);
+        expect(P.buttons(close.kind, close, true).map(b => b.id)).toEqual(["leave", "review", "pick"]);
+        expect(P.buttons(close.kind, close, false).map(b => b.id)).toEqual(["leave", "pick"]);
+        expect(P.buttons("wake-listening", {}, true)).toEqual([{ id: "wake-cancel", label: "Cancel", primary: false }]);
+        expect(P.buttons("speaking", {}, true).map(b => b.id)).toEqual(["wake-cancel"]);
+        expect(P.buttons("speaking", {}, false)).toEqual([]);
+        expect(P.takeButtons(true, true)).toEqual([{ id: "take-cancel", label: "Cancel", primary: false }]);
+        expect(P.takeButtons(true, false)).toEqual([]);
+        expect(P.takeButtons(false, true)).toEqual([]);
+    });
+
+    test("the HUD reads the dock only from the host's wish and answers through shuush and the host", () => {
+        const hud = readFileSync(new URL("../../osd/kitsune-hud/KitsuneHud.qml", import.meta.url), "utf8");
+        expect(hud).toContain("root.kuuDock = P.kuuDock(w.seat, w.kuu, root.kuuDock);");
+        expect(hud).toContain('root.hostSeat = ["field", "seam", "island"].indexOf(String(w.seat)) >= 0 ? String(w.seat) : "";');
+        expect(hud).toContain("if (kuuHere) return P.dockSpot(kuuDock, w, h);");
+        expect(hud).toContain('exec shuush wake --cancel "$1"');
+        expect(hud).toContain('JSON.stringify({ open: "review", at: Date.now() })');
+        expect(hud).toContain("P.seatJson(screenName, seatNow, kuuHere ? { seq: kuuDock.seq, folded: kuuFolded } : null)");
+    });
+});
