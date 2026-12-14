@@ -62,7 +62,7 @@ _ORD = ("(?:(?:" + "|".join(TENS) + r")[\s-]+(?:" + "|".join(k for k, v in ORD_O
         + "|".join(sorted(list(ORD_ONES) + list(ORD_TENS), key=len, reverse=True)) + ")")
 # A run of number words: "two thousand five hundred", "twenty-five", "a hundred".
 _RUN = rf"(?:\b{_NUM}(?:(?:\s+|-)(?:and\s+)?{_NUM})*\b)"
-_DIGITS = r"(?:\d+(?:\.\d+)?)"
+_DIGITS = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|\d+(?:\.\d+)?)"
 _QTY = rf"(?:{_DIGITS}|{_RUN})"
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
@@ -242,10 +242,110 @@ _WEAK = ["i mean", "sorry", "i meant"]
 # Rahul, actually send it to Priya") or the same kind of word ("Friday,
 # actually Monday"), never a bare word in place of the last one.
 _CAUTIOUS = ["actually", "make that"]
+# "Tuesday, no, Wednesday", "Ping Sarah. Wait, ping Priya": a bare "no" or
+# "wait" corrects only when set off by pauses on both sides and followed by
+# a value, never after a question ("Is it green? No, it's red.").
+_BARE = ["no", "wait"]
+_SCRATCH = frozenset({"scratch that", "strike that", "let me rephrase"})
 _MARK_RE = re.compile(
     r"(?<![\w'])(" + "|".join(re.escape(m).replace(r"\ ", r"[\s,]+") for m in
-                              sorted(_STRONG + _WEAK + _CAUTIOUS, key=len, reverse=True)) + r")(?![\w'])[,.]?",
+                              sorted(_STRONG + _WEAK + _CAUTIOUS + _BARE, key=len, reverse=True))
+    + r")(?![\w'])[,.]?",
     re.I)
+# Between the parts of one cue ("no wait, I meant", "actually, scratch that").
+_CHAIN_GAP = re.compile(r"[\s,.;:—–-]*(?:(?:oh|uh|um|erm|ah)[\s,]+)?", re.I)
+# A hesitation said just before a cue goes with it ("uh, no wait", "oh sorry").
+_CUE_LEAD = re.compile(r"(?<![\w'])(?:oh|uh|um|erm|ah)[\s,]*$", re.I)
+# "no, not Tuesday, Wednesday": the words after "not" repeat what is replaced.
+_NOT_SAID = re.compile(r"[\s,]*not\s+([\w'’.:/@~-]+(?:\s+[\w'’.:/@~-]+){0,2}?)\s*,", re.I)
+_SET_OFF_NOT = re.compile(r"[,;—–-]\s*$")
+# After a bare "no": an answer or a phrase ("no, I think", "no problem").
+_BARE_NO_AFTER = frozenset(
+    "i i'm im we you they he she it it's its that that's this there there's really problem problems worries "
+    "thanks thank way doubt idea need rush kidding seriously honestly one longer more matter please sir "
+    "yes yeah okay ok wait not".split())
+# After a bare "wait": a question or the verb ("wait, did you", "wait for it").
+_BARE_WAIT_AFTER = frozenset(
+    "for until till a an what what's how why who where when is are was were did do does can could will "
+    "would should i i'm we you they he she it it's that this there up on and or but here hold really "
+    "seriously sorry no not".split())
+
+
+class _Cue:
+    """One spoken take-back: its parts ("no wait", "i meant"), where it
+    starts and ends in the text, and the words a "not ..." after it repeats."""
+
+    def __init__(self, start: int, end: int, parts: list[str], not_said: str = ""):
+        self.start, self.end, self.parts, self.not_said = start, end, parts, not_said
+
+    @property
+    def marker(self) -> str:
+        return " ".join(self.parts) if self.parts else "not"
+
+    @property
+    def weak(self) -> bool:
+        return bool(self.parts) and all(p in _WEAK for p in self.parts)
+
+    @property
+    def cautious(self) -> bool:
+        return bool(self.parts) and all(p in _CAUTIOUS for p in self.parts)
+
+    @property
+    def scratch(self) -> bool:
+        return any(p in _SCRATCH for p in self.parts)
+
+
+def _bare_ok(text: str, s: int, e: int, nxt: str) -> bool:
+    before = text[:s]
+    if re.search(r"\?\s*$", before) or not re.search(r"[,;:—–-]\s*$|[.!]\s*$", before):
+        return False
+    if not text[s:e].endswith(",") and not re.match(r"[ \t]*,", text[e:]):
+        return False
+    word = re.sub(r"[\s,.]+", " ", text[s:e].lower()).strip()
+    return nxt not in (_BARE_NO_AFTER if word == "no" else _BARE_WAIT_AFTER)
+
+
+def _cues(text: str) -> list[_Cue]:
+    """Every take-back in the text, a run of cues said together counted as one."""
+    found: list[_Cue] = []
+    pos = 0
+    text = text or ""
+    for m in _MARK_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        spans = [(_marker(m), m.start(), m.end())]
+        end = m.end()
+        while True:
+            g = _CHAIN_GAP.match(text, end)
+            n = _MARK_RE.match(text, g.end()) if g else None
+            if not n or n.start() == n.end():
+                break
+            spans.append((_marker(n), n.start(), n.end()))
+            end = n.end()
+        not_said = ""
+        ns = _NOT_SAID.match(text, end)
+        if ns:
+            not_said, end = ns.group(1), ns.end()
+        # A bare "no" or "wait" at the end of a run that is not set off as one goes.
+        while not not_said and spans and spans[-1][0] in _BARE \
+                and not _bare_ok(text, spans[-1][1], spans[-1][2], _next_word(text, spans[-1][2])):
+            spans.pop()
+            end = spans[-1][2] if spans else m.start()
+        if not spans and not not_said:
+            continue
+        start = spans[0][1] if spans else m.start()
+        lead = _CUE_LEAD.search(text[:start])
+        if lead:
+            start = lead.start()
+        found.append(_Cue(start, end, [p for p, _s, _e in spans], not_said))
+        pos = end
+    # "the demo is on Tuesday, not Tuesday, Wednesday": set off, said again.
+    for m in _NOT_SAID.finditer(text):
+        s = m.start() + len(m.group(0)) - len(m.group(0).lstrip(" ,"))
+        if any(c.start <= s < c.end for c in found) or not _SET_OFF_NOT.search(text[:s]):
+            continue
+        found.append(_Cue(s, m.end(), [], m.group(1)))
+    return sorted(found, key=lambda c: c.start)
 # After "actually", these say the words are added, not corrected.
 _ADDING = frozenset("too also and plus either even".split())
 # "sorry" is an apology, not a correction, after these or before these.
@@ -321,30 +421,41 @@ def _marker(m: re.Match) -> str:
     return re.sub(r"[\s,.]+", " ", m.group(1).lower()).strip()
 
 
-def _cue_ok(text: str, m: re.Match) -> bool:
-    """The marker at `m` is the speaker taking words back, not the same
-    words used for what they mean ("I mean it", "no wait time")."""
-    marker = _marker(m)
-    prev, nxt = _prev_word(text, m.start()), _next_word(text, m.end())
-    if marker == "sorry" and (prev in _SORRY_BEFORE or nxt in _SORRY_AFTER):
+def _cue_ok(text: str, cue: _Cue) -> bool:
+    """The cue is the speaker taking words back, not the same words used
+    for what they mean ("I mean it", "no wait time")."""
+    first, last = (cue.parts[0], cue.parts[-1]) if cue.parts else ("", "")
+    prev, nxt = _prev_word(text, cue.start), _next_word(text, cue.end)
+    if cue.not_said:
+        said = [_key(t[0]) for t in _toks(cue.not_said)]
+        before = [_key(t[0]) for t in _toks(_clause_before(text, cue.start))]
+        if not any(before[i:i + len(said)] == said for i in range(len(before) - len(said) + 1)):
+            return False
+    if first == "sorry" and prev in _SORRY_BEFORE:
         return False
-    if marker.endswith(("i mean", "i meant")) and nxt in _MEAN_AFTER:
+    if last == "sorry" and not cue.not_said and nxt in _SORRY_AFTER:
+        return False
+    if last.endswith(("i mean", "i meant")) and not cue.not_said and nxt in _MEAN_AFTER:
         # "send it to Rahul, I meant to Priya": "to" says the slot again.
         if nxt != "to" or not re.search(r"(?i)\bto\s+(?:[\w'-]+\s+){0,3}[\w'-]+[\s,.;]*$",
-                                         _clause_before(text, m.start())):
+                                         _clause_before(text, cue.start)):
             return False
-    if marker == "no wait" and (prev in _NO_WAIT_BEFORE or nxt in _NO_WAIT_AFTER):
+    if first == "no wait" and prev in _NO_WAIT_BEFORE:
         return False
-    if marker == "wait no" and nxt in _WAIT_NO_AFTER:
+    if last == "no wait" and nxt in _NO_WAIT_AFTER:
         return False
-    if marker in ("scratch that", "strike that") and (nxt in _SCRATCH_AFTER or _SCRATCH_LITERAL.search(text[:m.start()])):
+    if last == "wait no" and nxt in _WAIT_NO_AFTER:
         return False
-    if marker == "actually" and prev in _ACTUALLY_BEFORE \
-            and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:m.start()], re.I):
+    if last in ("scratch that", "strike that") and (nxt in _SCRATCH_AFTER
+                                                     or _SCRATCH_LITERAL.search(text[:cue.start])):
+        return False
+    if first == "actually" and prev in _ACTUALLY_BEFORE \
+            and not re.search(r"\d\s*(?:am|pm)[\s,.]*$", text[:cue.start], re.I):
         return False
     # "the tax correction applies": only "..., correction, ..." takes words back.
-    if marker == "correction" and not (re.search(r"[,.;:—-]\s*$", text[:m.start()])
-                                       or m.group(0).endswith((",", ".")) or prev in ("no", "sorry", "oh")):
+    if first == "correction" and not (re.search(r"[,.;:—-]\s*$", text[:cue.start])
+                                      or re.match(r"(?i)\s*correction\s*[,.]", text[cue.start:])
+                                      or prev in ("no", "sorry", "oh")):
         return False
     return True
 
@@ -353,36 +464,45 @@ def _clause_before(text: str, end: int) -> str:
     return text[_sentence_start(text, end):end]
 
 
+def _clause_start(text: str, at: int) -> int | None:
+    """Where the clause a cue at `at` corrects starts: its sentence, or the
+    sentence before when the cue opens one ("at 4. No, actually, at 3")."""
+    start = _sentence_start(text, at)
+    if not text[start:at].strip(" ,.;"):
+        if start == 0:
+            return None
+        start = _sentence_start(text, len(text[:start].rstrip(" .!?\n")))
+    return start if text[start:at].strip(" ,.;") else None
+
+
 def correction_cues(text: str) -> list[tuple[int, int, int, int, str]]:
     """Each cue that takes words back: (cue start, cue end, start of the
     clause it corrects, end of what replaces it, marker). Only cues with
     words on both sides; "I mean it" and "no wait time" are not cues."""
     cues = []
-    for m in _MARK_RE.finditer(text or ""):
-        if not _cue_ok(text, m):
+    for cue in _cues(text or ""):
+        if not _cue_ok(text, cue):
             continue
-        start = _sentence_start(text, m.start())
-        if not text[start:m.start()].strip(" ,.;"):
-            if start == 0:
-                continue
-            start = _sentence_start(text, len(text[:start].rstrip(" .!?\n")))
-        nxt = re.search(r"[.!?](?=\s|$)|\n", text[m.end():])
-        end = m.end() + (nxt.start() if nxt else len(text) - m.end())
-        if not text[start:m.start()].strip(" ,.;") or not text[m.end():end].strip(" ,.;"):
+        start = _clause_start(text, cue.start)
+        if start is None:
             continue
-        if _marker(m) in _CAUTIOUS and not _cautious_cue(text, m, end):
+        nxt = re.search(r"[.!?](?=\s|$)|\n", text[cue.end:])
+        end = cue.end + (nxt.start() if nxt else len(text) - cue.end)
+        if not text[cue.end:end].strip(" ,.;"):
             continue
-        cues.append((m.start(), m.end(), start, end, _marker(m)))
+        if cue.cautious and not _cautious_cue(text, cue, end):
+            continue
+        cues.append((cue.start, cue.end, start, end, cue.marker))
     return cues
 
 
-def _cautious_cue(text: str, m: re.Match, end: int) -> bool:
+def _cautious_cue(text: str, cue: _Cue, end: int) -> bool:
     """"Actually" or "make that" taking words back, not used as words ("the
     build actually passed", "make that work"): set off by a pause, or followed
     by a value said again ("make that six", "actually it's Milo")."""
-    if re.search(r"[,.;:—-]\s*$", text[:m.start()]) or m.group(0).endswith((",", ".")):
+    if re.search(r"[,.;:—-]\s*$", text[:cue.start]) or text[:cue.end].endswith((",", ".")):
         return True
-    right = text[m.end():end].strip(" ,").lower()
+    right = text[cue.end:end].strip(" ,").lower()
     rt = _toks(right)
     return bool(rt) and (bool(_kind(rt[0][0])) or right.startswith(_RESTART_LEADS))
 
@@ -394,45 +514,67 @@ def pending_correction(text: str) -> bool:
 
 
 def _backtrack_once(text: str) -> str:
-    for m in _MARK_RE.finditer(text):
-        marker = _marker(m)
-        weak = marker in _WEAK
-        right_full = text[m.end():]
-        if not _cue_ok(text, m):
+    for cue in _cues(text):
+        if not _cue_ok(text, cue):
             continue
-        # The clause being corrected: back to the sentence start; when the
-        # marker opens a sentence ("at 4. No, actually ..."), the one before.
-        start = _sentence_start(text, m.start())
-        if not text[start:m.start()].strip():
-            if start == 0:
-                continue
-            start = _sentence_start(text, len(text[:start].rstrip(" .!?\n")))
-        left = text[start:m.start()].rstrip(" ,.;")
-        if not left.strip():
+        right_full = text[cue.end:]
+        start = _clause_start(text, cue.start)
+        if start is None:
             continue
+        left = text[start:cue.start].rstrip(" ,.;")
         nxt = re.search(r"[.!?](?=\s|$)|\n", right_full)
         right = right_full[:nxt.start()] if nxt else right_full
         r_tail = right_full[len(right):]
         right = right.strip(" ,")
-        if marker in ("scratch that", "strike that", "let me rephrase"):
-            keep = text[:start].rstrip()
-            rest = right_full.lstrip(" ,!?:;").rstrip(" ,")
-            if rest:
-                rest = rest[0].upper() + rest[1:] if not keep or keep.endswith((".", "!", "?")) else rest
-                return (keep + " " + rest).strip() if keep else rest
-            return keep
-        if not right:
-            continue
-        resolved = _resolve(left, right, weak, marker)
-        if resolved is None:
-            continue
+        if cue.weak:
+            marker = cue.parts[-1]
+        elif cue.cautious:
+            marker = "actually"
+        else:
+            marker = cue.marker
+        if cue.scratch:
+            # "set the timeout to 30 seconds, scratch that, 60 seconds": a value
+            # or a restart after it replaces only what it says again.
+            resolved = _resolve(left, right, False, marker, allow_head=False) if right else None
+            if resolved is None:
+                keep = text[:start].rstrip()
+                rest = right_full.lstrip(" ,!?:;").rstrip(" ,")
+                if rest:
+                    rest = rest[0].upper() + rest[1:] if not keep or keep.endswith((".", "!", "?")) else rest
+                    return (keep + " " + rest).strip() if keep else rest
+                return keep
+            if not text[:start].strip() or text[:start].rstrip().endswith((".", "!", "?")):
+                resolved = resolved[:1].upper() + resolved[1:]
+        else:
+            if not right:
+                continue
+            resolved = _resolve(left, right, cue.weak, marker)
+            if cue.not_said:
+                resolved = _replace_said(left, right, cue.not_said, resolved)
+            if resolved is None:
+                continue
         if text[start:start + 1].isupper() and resolved[:1].islower():
             resolved = resolved[0].upper() + resolved[1:]
         return text[:start] + resolved + r_tail
     return text
 
 
-def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
+def _replace_said(left: str, right: str, said: str, resolved: str | None) -> str | None:
+    """"..., no, not Tuesday, Wednesday": the words after "not" name what goes."""
+    lt = _toks(left)
+    lk, sk = [_key(t[0]) for t in lt], [_key(t[0]) for t in _toks(said)]
+    at = next((i for i in range(len(lk) - len(sk), -1, -1) if lk[i:i + len(sk)] == sk), None)
+    if at is None:
+        return None
+    if resolved is not None and len(re.findall(r"(?i)(?<![\w'])" + re.escape(said) + r"(?![\w'])", resolved)) \
+            < len(re.findall(r"(?i)(?<![\w'])" + re.escape(said) + r"(?![\w'])", left)):
+        return resolved
+    if len(_toks(right)) > len(sk) + 2:
+        return None
+    return left[:lt[at][1]] + right + left[lt[at + len(sk) - 1][2]:]
+
+
+def _resolve(left: str, right: str, weak: bool, marker: str, allow_head: bool = True) -> str | None:
     lt, rt = _toks(left), _toks(right)
     if not lt or not rt:
         return None
@@ -524,6 +666,8 @@ def _resolve(left: str, right: str, weak: bool, marker: str) -> str | None:
                 return left[:lt[q][1]] + right
     # "postgres I mean sqlite for the cache": the right side's head words
     # replace as many words at the end of the left side.
+    if not allow_head:
+        return None
     head = 0
     while head < len(rk) and rk[head] not in _FUNCTION:
         head += 1
@@ -795,7 +939,7 @@ def numbers(text: str) -> str:
     if num and ws & {"dollar", "dollars", "bucks", "usd", "rupee", "rupees", "rs", "inr", "euro", "euros"}:
         # Money: "twenty five dollars" -> $25, "fifteen rupees" -> ₹15.
         for words, sym in _CURRENCY:
-            t = re.sub(rf"(?i)\b({_QTY})\s+(?:{words})\b(?:\s+and\s+({_RUN}|\d+)\s+cents?\b)?",
+            t = re.sub(rf"(?i)(?<![\d,.])\b({_QTY})\s+(?:{words})\b(?:\s+and\s+({_RUN}|\d+)\s+cents?\b)?",
                        lambda m, sym=sym: _money(m, sym), t)
     if num and ws & {"half", "quarter"}:
         # "two and a half percent" -> 2.5 percent, "one and a quarter GB" -> 1.25 GB:
