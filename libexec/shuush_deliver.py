@@ -640,6 +640,22 @@ def _restore_clipboard(text: str, env: dict[str, str], generation: int) -> None:
 # ── Runtime state updates & notifications ─────────────────────────────────────
 
 
+def attach_sound_clips(capture_dir: Path | None, meta: dict, env: dict[str, str], rt: Path) -> str:
+    """The take's sound clips into the agent's composer (PP_SOUND_CLIPS=1),
+    after its text, while this take still holds the delivery lock."""
+    try:
+        count = int(meta.get("sounds") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if not capture_dir or count <= 0 or meta.get("sound_dest") != "attach" or meta.get("private"):
+        return "none"
+    try:
+        import shuush_sound_clips
+        return shuush_sound_clips.attach(capture_dir, rt, env, wait_s=2.0)
+    except Exception:  # a clip never costs the take its delivery
+        return "error"
+
+
 def atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
@@ -1419,6 +1435,7 @@ class DeliveryServer:
             record_self_clipboard_hash(rt, text)
             if keep_clip and not already_on_clipboard:
                 wl_copy_text(text)
+            attach_sound_clips(job.capture_dir, meta, env, rt)
 
         # Summarize per-take timing into timing.json and history.jsonl via voxtype-review.py.
         extra_ts: dict[str, int] = {}

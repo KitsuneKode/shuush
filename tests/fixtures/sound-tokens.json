@@ -1,0 +1,212 @@
+[
+ {
+  "word": "grrrr",
+  "before": "like",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "Grr.",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "bonk,",
+  "before": "block,",
+  "after": "whenever",
+  "sound": true
+ },
+ {
+  "word": "Bonk!",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "Bang!",
+  "before": "it",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "banging",
+  "before": "always",
+  "after": "on",
+  "sound": false
+ },
+ {
+  "word": "growl",
+  "before": "also",
+  "after": "when",
+  "sound": false
+ },
+ {
+  "word": "growl,",
+  "before": "like",
+  "after": "whenever",
+  "sound": true
+ },
+ {
+  "word": "krouuuu",
+  "before": "a",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "sooo",
+  "before": "is",
+  "after": "good",
+  "sound": false
+ },
+ {
+  "word": "hmm",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "Hmmm.",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "um",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "PR",
+  "before": "the",
+  "after": "is",
+  "sound": false
+ },
+ {
+  "word": "brrr",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "pew",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "crash",
+  "before": "the",
+  "after": "log",
+  "sound": false
+ },
+ {
+  "word": "Crash.",
+  "before": "it",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "shhh",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "pfft",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "noooo",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "npm",
+  "before": "run",
+  "after": "build",
+  "sound": false
+ },
+ {
+  "word": "ls",
+  "before": "run",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "Mr.",
+  "before": "",
+  "after": "Smith",
+  "sound": false
+ },
+ {
+  "word": "kablow!",
+  "before": "hit,",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "shpank",
+  "before": "kick,",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "boom",
+  "before": "like",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "boom",
+  "before": "a",
+  "after": "box",
+  "sound": false
+ },
+ {
+  "word": "Boom.",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "zzz",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "ahhhh",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "aaaargh",
+  "before": "",
+  "after": "",
+  "sound": true
+ },
+ {
+  "word": "Ummm.",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "uhhhm",
+  "before": "",
+  "after": "",
+  "sound": false
+ },
+ {
+  "word": "errrr",
+  "before": "",
+  "after": "",
+  "sound": false
+ }
+]

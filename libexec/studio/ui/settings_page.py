@@ -32,6 +32,11 @@ AUDIO = (
     ("output.post_process", "streaming", "Type sentence by sentence", "The first sentence types while the rest cleans"),
     ("output", "shift_enter_newlines", "Shift+Enter for new lines", "Enter won't send in chat apps"),
 )
+# Off unless turned on (every CONTEXT flag is on unless turned off).
+OUTPUT_ENV = (
+    ("PP_SOUND_CLIPS", "Sound clips", "Sounds you make while dictating (a growl, “bonk”) become clips beside the text"),
+)
+ENV_DEFAULTS = {"PP_SOUND_CLIPS": "0"}
 BUDGETS = ((3500, "Fast · 3.5 s"), (6000, "Balanced · 6 s"), (9000, "Patient · 9 s"))
 STREAMS = ((0, "Always"), (35, "Above 35 words"), (60, "Above 60 words"))
 POSITIONS = (("bottom-center", "Bottom"), ("top-center", "Top"), ("bottom-right", "Corner"))
@@ -67,6 +72,11 @@ class SettingsPage(Page):
         self.local_model.connect("apply", self._local_model)
         for r in (self.budget, self.stream, self.local_model):
             cl.add(r)
+        for key, title, sub in OUTPUT_ENV:
+            row = Adw.SwitchRow(use_markup=False, title=title, subtitle=sub)
+            row.connect("notify::active", self._env_changed, key)
+            cl.add(row)
+            self.env_rows[key] = row
         self.page.add(cl)
 
         au = group(title="Audio and output",
@@ -105,7 +115,7 @@ class SettingsPage(Page):
         self._sync = True
         try:
             for key, row in self.env_rows.items():
-                row.set_active(store.read_env_flag(key, "1") == "1")
+                row.set_active(store.read_env_flag(key, ENV_DEFAULTS.get(key, "1")) == "1")
             for (sec, key), row in self.toml_rows.items():
                 row.set_active(store.read_toml_bool(sec, key, False))
             b = int(store.read_env_flag("PP_BUDGET_MS", "6000") or 6000)
@@ -126,7 +136,7 @@ class SettingsPage(Page):
         if self._sync:
             return
         on = row.get_active()
-        old = store.read_env_flag(key, "1")
+        old = store.read_env_flag(key, ENV_DEFAULTS.get(key, "1"))
         store.write_env_flag(key, "1" if on else "0")
         self.win.toast(f"{row.get_title()}: {'on' if on else 'off'}", lambda: store.write_env_flag(key, old))
 

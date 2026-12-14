@@ -73,7 +73,11 @@ Measured across **333 real coding & chat dictations** on a daily-driver Linux la
 
 Fillers, stutters, false starts and self-corrections go; mishearings of names on your screen and in your vocabulary are repaired; long dictations get sentences, lists and paragraphs. A deterministic gate then checks every change against what you said and puts your words back wherever the model paraphrased: negations, numbers, contractions and your own wording never change, and nothing is typed that you didn't say. Details: [How cleanup works](docs/how-cleanup-works.md).
 
-**Docs:** [How cleanup works](docs/how-cleanup-works.md) · [Configuration](docs/configuration.md) · [Choosing a cleanup model](docs/models.md) · [Stock voxtype or the companion fork](docs/voxtype-fork.md)
+### Sound clips (opt-in)
+
+Make a sound while you dictate, "the monster should growl, like *grrrr*", "whenever you block, *bonk*", and with `PP_SOUND_CLIPS=1` Shuush cuts each one from the take's audio into a WAV clip and puts a placeholder where you made it ("Whenever you block, [bonk] whenever you hit, [kablow]"). In T3 Code the clips are attached to your message, in a terminal their paths follow the placeholders, anywhere else a notification names the folder. The pill shows each sound as a waveform chip in your words. Never for a private or unknown field or a shared screen. Details, measured precision and recall, and limits: [Sound clips](docs/sound-clips.md). `shuush clips` lists, opens and clears them.
+
+**Docs:** [How cleanup works](docs/how-cleanup-works.md) · [Configuration](docs/configuration.md) · [Choosing a cleanup model](docs/models.md) · [Stock voxtype or the companion fork](docs/voxtype-fork.md) · [Sound clips](docs/sound-clips.md)
 
 ---
 
@@ -207,6 +211,7 @@ shuush command            # Voice-edit highlighted selection in place
 shuush cancel [now]       # Double-tap Esc guard or immediate cancel
 shuush learn fix          # Diff corrected clipboard text against last take & teach
 shuush doctor             # Verify voxtype, Wayland tools, AT-SPI, GTK4, and LLM config
+shuush clips              # Sound clips cut from dictation (PP_SOUND_CLIPS=1): list, open, clear
 ```
 
 Inside **Shuush Studio**: `Alt+1..7` switch view (Today, Takes, Teach, Rules, Meetings, Health, Settings) · `Ctrl+T` try a sentence · `Ctrl+F` search · `a`/`d`/`j`/`k` accept, dismiss and move in the inbox · `Ctrl+Enter` Learn & Copy · `Esc` close the inspector or dialog · `Ctrl+R` reload.

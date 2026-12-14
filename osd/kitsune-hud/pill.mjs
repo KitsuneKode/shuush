@@ -142,7 +142,7 @@ export function line(kind, c) {
     case 'do-listening': return s.heard ? tail(s.heard, 40) : 'Say a command';
     case 'do-working': return s.heard ? tail(s.heard, 40) : 'One moment';
     case 'delivered': {
-        const more = [s.app && !s.onTarget ? s.app : '', s.note === 'backup' ? 'backup cleanup' : ''].filter(x => x);
+        const more = [s.app && !s.onTarget ? s.app : '', soundsNote(s.sounds, s.attached), s.note === 'backup' ? 'backup cleanup' : ''].filter(x => x);
         return ['Typed'].concat(more).join('  ·  ');
     }
     case 'raw': return s.note === 'off' ? 'Typed as heard · cleanup is off' : 'Cleanup failed · typed as heard';
@@ -157,7 +157,7 @@ export function line(kind, c) {
     case 'failed': return s.limit ? 'Too long to write out' : 'Couldn’t write that out';
     case 'untyped': return 'Couldn’t type it' + to;
     case 'stopped': return 'Stopped · nothing typed';
-    case 'sent': return s.app ? 'Sent · ' + s.app : 'Sent';
+    case 'sent': return 'Sent' + [s.app, soundsNote(s.sounds)].filter(x => x).map(x => ' · ' + x).join('');
     case 'send-gone': return 'Not sent · window closed';
     case 'send-moved': return 'Not sent · focus moved';
     case 'send-unsent': return 'Not sent · nothing typed';
@@ -521,4 +521,131 @@ export function meterBars(prev, ripple, level, profile, n, o) {
 export function meterGlow(glow, level, o) {
     const m = o || METER;
     return ease(Number(glow) || 0, level, m.glowAttack, m.glowRelease, m.rest);
+}
+
+// ------------------------------------------------------------------
+// Sound clips (PP_SOUND_CLIPS=1, docs/sound-clips.md). A sound said in a
+// take (a growl, "bonk") shows in the words as a small waveform chip, in the
+// host's palette, cycling listening / writing / done. The rules for what the
+// recogniser's word is a sound mirror libexec/shuush_sound_clips.py
+// (is_sound_token); tests/fixtures/sound-tokens.json holds both to the same
+// answers.
+
+const FILLERS = new Set('um umm uh uhh uhm erm er ah ahh eh oh ohh hmm hm mm mmm mhm uh-huh huh ha haha hah'.split(' '));
+const PURE_SOUNDS = new Set(('bonk boink boing kaboom kablam kablooey kablow kablowie kapow kerplunk kerplop pew zoink whoosh swoosh woosh ' +
+    'whoomp thwack shpank ka-ching kaching bleep boop bloop vroom zing rawr ribbit oink woof meow brrt pfft psst ' +
+    'tsk yeet hiyah hyah ratatat rat-a-tat ding-dong ba-dum badum tsss bwah bwahaha nyoom zoop').split(' '));
+const WORD_SOUNDS = new Set(('bang bam blam boom pow zap zoom thud thump thunk clunk clank clang clink crash smash splat splash plop drip ' +
+    'whack smack wham slap biff bop pop snap crunch chomp gulp hiss buzz honk beep ding dong ping toot tick tock ' +
+    'roar growl moo quack tweet whir whirr zip').split(' '));
+const EMPHASIS = new Set('so no yes yeah yay oh ah wow cool nice please what why hey hi okay ok sure really very too go good soo noo yess heyy'.split(' '));
+const SOUND_LEADS = new Set('like goes go went says say said'.split(' '));
+const VOWELLESS = /^(?:[bgkptv]r{2,}t?|s?h{2,}|sh{2,}|p?s{2,}t?|pf+t+|pf{2,}|tsk|ts{2,}|z{3,}|bz{2,})$/;
+const FILLER_SHAPE = /^(?:h+m+|m+h*m*|u+h+m*|u+m+|a+h+|o+h+|e+h+|e+r+m*|h+a+(?:h+a+)*)$/;
+const PLACEHOLDER = /^\[([a-z0-9][a-z0-9-]{0,40})\]([.,!?;:…]*)$/;
+
+function soundNorm(t) {
+    return String(t || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+        .replace(/[^a-z0-9'-]/g, '').replace(/^['-]+|['-]+$/g, '');
+}
+
+export function isSoundToken(token, before, after) {
+    const raw = String(token || '').trim();
+    const t = soundNorm(raw);
+    const letters = t.replace(/[^a-z]/g, '');
+    if (letters.length < 2 || FILLERS.has(t) || FILLER_SHAPE.test(letters)) return false;
+    if (/([b-df-hj-np-tv-xz])\1\1/.test(letters)) return true;
+    if (/([aeiouy])\1\1\1/.test(letters) && !EMPHASIS.has(letters.replace(/(.)\1+/g, '$1'))) return true;
+    if (VOWELLESS.test(letters)) return true;
+    if (PURE_SOUNDS.has(letters)) return true;
+    if (WORD_SOUNDS.has(letters)) {
+        const b = String(before || '');
+        const ownMark = /[!…]$/.test(raw) || (/[,.;:?]$/.test(raw) && (!b || /[!,.…?;:—-]$/.test(b)));
+        const lead = SOUND_LEADS.has(soundNorm(b));
+        return ownMark || (lead && (!after || /[!,.…?;:]$/.test(raw)));
+    }
+    return false;
+}
+
+// The take's words as parts: {text, sound, name, mark}. A sound is a word the
+// recogniser spelled as one, or a placeholder of the cleaned text ("[bonk]",
+// its trailing punctuation kept as `mark`).
+export function soundParts(text) {
+    return soundFlags(String(text || '').split(' ').filter(x => x !== ''));
+}
+
+// The same for words already split (the pill's own word list, index for index).
+export function soundFlags(words) {
+    const w = Array.isArray(words) ? words.map(x => String(x)) : [];
+    return w.map((word, i) => {
+        const ph = PLACEHOLDER.exec(word);
+        if (ph) return { text: word, sound: true, name: ph[1], mark: ph[2] };
+        const sound = isSoundToken(word, i > 0 ? w[i - 1] : '', i + 1 < w.length ? w[i + 1] : '');
+        return { text: word, sound, name: sound ? soundNorm(word).replace(/[^a-z0-9-]/g, '') : '', mark: sound ? (/[.,!?;:…]+$/.exec(word) || [''])[0] : '' };
+    });
+}
+
+const BARS = '▁▂▃▄▅▆▇█';
+// A chip's bars: the clip's own shape (peaks 0..7 from sound_clips.json) or,
+// before the clip is cut, one drawn from its name so it never jumps around.
+export function chipBars(peaks, name, n) {
+    const k = n > 0 ? n : 8;
+    const p = Array.isArray(peaks) && peaks.length ? peaks : null;
+    let out = '';
+    let h = 2166136261;
+    const seed = String(name || 'sound');
+    for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619) >>> 0;
+    for (let i = 0; i < k; i++) {
+        let v;
+        if (p) v = Math.max(0, Math.min(7, Math.round(Number(p[Math.floor(i * p.length / k)]) || 0)));
+        else {
+            h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+            const arch = Math.sin(Math.PI * (i + 0.5) / k);
+            v = Math.max(1, Math.min(7, Math.round(2 + 4 * arch + ((h & 7) - 3.5) / 2.5)));
+        }
+        out += BARS[v];
+    }
+    return out;
+}
+
+// Which palette role the n-th chip of a take takes.
+export function chipRole(i) {
+    return ['listening', 'writing', 'done'][((Number(i) || 0) % 3 + 3) % 3];
+}
+
+export function soundsNote(n, attached) {
+    const k = Number(n) || 0;
+    if (k <= 0) return '';
+    return k + (k === 1 ? ' sound' : ' sounds') + (attached ? ' attached' : '');
+}
+
+// sound_clips.json, for the take the pill shows: {count, attached, peaks by
+// name}. Another take's, or none, is null.
+export function soundReceipt(raw, take) {
+    let r;
+    try { r = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw; } catch (e) { return null; }
+    if (!r || typeof r !== 'object' || !take || String(r.take || '') !== String(take)) return null;
+    const names = Array.isArray(r.names) ? r.names.map(String) : [];
+    const peaks = {};
+    names.forEach((n, i) => { peaks[n] = Array.isArray(r.peaks) && Array.isArray(r.peaks[i]) ? r.peaks[i] : []; });
+    return { count: Math.max(0, Number(r.count) || 0), attached: r.dest === 'attach', peaks };
+}
+
+// While a take records: the voice has gone on for `ms` with no new word, so
+// what is being said is likely a sound, not words (the recogniser shows
+// words within about a second). A hint only; the chips that stay come from
+// the words and, after the take, from its audio.
+export const LIKELY_MS = 1500;
+export function soundWatch(prev, o) {
+    const s = prev || { len: 0, quietAt: 0, voicedMs: 0, at: 0, likely: false };
+    const now = Number(o.now) || 0;
+    const len = Number(o.length) || 0;
+    if (len !== s.len || !o.listening) {
+        const next = { len, quietAt: now, voicedMs: 0, at: now, likely: false };
+        return s.likely || s.len !== len || s.voicedMs ? next : s;
+    }
+    const dt = s.at > 0 ? Math.min(100, Math.max(0, now - s.at)) : 0;
+    const voicedMs = s.voicedMs + (o.speaking ? dt : 0);
+    const likely = voicedMs >= LIKELY_MS && now - s.quietAt >= LIKELY_MS;
+    return { len, quietAt: s.quietAt, voicedMs, at: now, likely };
 }

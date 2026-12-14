@@ -69,6 +69,8 @@ Usage:
   shuush doctor [--json]   Check voxtype, GPU, compositor, Wayland, AT-SPI, services, delivery mode & daemon caps
   shuush caps [list|has CAP...|--refresh]
   shuush mic [--json|--open]  Does the microphone reach dictation? (--open: a sound mixer)
+  shuush clips [list|open [TAKE]|clear [TAKE]|prune|path]
+                           Sound clips cut from dictation (PP_SOUND_CLIPS=1, docs/sound-clips.md)
                            What the running voxtype supports (stock or fork), as JSON
   shuush wire [--dry-run] [--delivery daemon|shuush]
                            Set [output.post_process], profiles & OSD in config.toml (voxtype config set) and record the old values
@@ -364,6 +366,7 @@ case "$cmd" in
   caps)        exec python3 -I "$LIBEXEC/shuush_caps.py" "$@" ;;
   idle-memory) exec python3 -I "$LIBEXEC/shuush_idle_memory.py" "$@" ;;
   mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
+  clips)       exec python3 -I "$LIBEXEC/shuush_sound_clips.py" "$@" ;;
   recover)     recover "$@" ;;
   do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;
   wake)        exec python3 -I "$LIBEXEC/shuush_wake.py" "$@" ;;
