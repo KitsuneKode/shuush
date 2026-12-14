@@ -74,10 +74,15 @@ def test_it_glides_on_the_hosts_spring_and_stops_for_reduced_motion():
 
 
 def test_the_ticker_draws_words_as_plain_text():
+    # Plain text, or (sound clips on) markup built only from escaped words and chip glyphs.
     for name in ("tickOld", "tickFresh"):
         block = SRC[SRC.index("id: " + name):]
         block = block[: block.index("}")]
-        assert "textFormat: Text.PlainText" in block
+        assert "textFormat: root.soundsOn ? Text.StyledText : Text.PlainText" in block
+        assert "text: root.soundsOn ? root._chipsMarkup(root.tick" in block
+    chips = SRC[SRC.index("function _chipsMarkup(t)"):]
+    chips = chips[: chips.index("\n    }\n")]
+    assert ": _esc(word)).join" in chips and "_esc(parts[i].mark)" in chips
 
 
 def test_no_host_no_wait_for_one():

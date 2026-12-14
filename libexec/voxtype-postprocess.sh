@@ -439,6 +439,73 @@ clip_after_delivery() {
   printf '%s' "$1" | wl-copy --sensitive --type text/plain
 }
 
+# Sound clips (PP_SOUND_CLIPS=1, off by default; docs/sound-clips.md): the
+# take's non-word sounds are found from its own audio while the cleanup runs
+# (shuush_sound_clips.py detect, in the background), then emit cuts the clips
+# and puts a placeholder ("[bonk]") where each was made, after the gate and
+# every cleanup path, so nothing can paraphrase or drop one. Never for a
+# command, a private take or one the toggle did not start.
+SOUND_CLIPS=0 SOUND_PID="" SOUND_RAW="" SOUND_DEST="" SOUND_COUNT=0
+sound_clips_start() {
+  local on="${PP_SOUND_CLIPS:-}"
+  [ -n "$on" ] || on=$(sed -n 's/^PP_SOUND_CLIPS=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
+  [ "$on" = 1 ] && [ "$MODE" != command ] && [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_SPEC_ROLE:-}" != segment ] \
+    && [ "${PP_HISTORY_RETRY:-0}" != 1 ] && [[ "$TAKE" =~ ^[0-9]+$ ]] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ] \
+    && [ "$BAD_ID" = 0 ] || return 0
+  SOUND_CLIPS=1
+  SOUND_RAW="$CAPTURE/sound_raw.txt"
+  rm -f "$CAPTURE/sounds.json" "$CAPTURE/sound_clips.json"
+  printf '%s' "$RAW_ORIG" > "$SOUND_RAW" || { SOUND_CLIPS=0; return 0; }
+  python3 -I "$SCRIPT_DIR/shuush_sound_clips.py" detect --take-dir "$CAPTURE" --take "$TAKE" --raw-file "$SOUND_RAW" \
+    </dev/null >/dev/null 2>>"$PP_LOG" &
+  SOUND_PID=$!
+}
+# Waits (bounded) for the detection; 0 when it is done.
+sound_clips_wait() {  # ms
+  local i=0 n=$(( $1 / 20 ))
+  while [ -n "$SOUND_PID" ] && kill -0 "$SOUND_PID" 2>/dev/null; do
+    [ "$i" -lt "$n" ] || return 1
+    sleep 0.02; i=$((i + 1))
+  done
+  return 0
+}
+sound_clips_drop() {
+  [ -z "$SOUND_PID" ] || kill "$SOUND_PID" 2>/dev/null
+  SOUND_PID=""
+  [ "$SOUND_CLIPS" = 1 ] && rm -f "$SOUND_RAW" "$CAPTURE/sounds.json"
+  SOUND_CLIPS=0
+}
+# A long take that holds a sound is typed whole: a placeholder can't go into
+# sentences already typed.
+sound_clips_hold_stream() {
+  [ "$SOUND_CLIPS" = 1 ] && [ "$STREAM" = 1 ] || return 0
+  if ! sound_clips_wait "${PP_SOUND_CLIPS_STREAM_WAIT_MS:-400}" \
+     || jq -e '(.sounds // []) | length > 0' "$CAPTURE/sounds.json" >/dev/null 2>&1; then
+    STREAM=0
+  fi
+}
+sound_clips_place() {
+  [ "$SOUND_CLIPS" = 1 ] || return 0
+  if [ "$VIA" = private ] || [ "$STREAMED" = 1 ] || [ "$MODE" = command ] || [ "$VIA" = snippet ] \
+     || [ "$CLEANUP_REASON" = terminal_command ] || [ -z "${text//[[:space:]]/}" ] || private_marker; then
+    sound_clips_drop; return 0
+  fi
+  if ! sound_clips_wait "${PP_SOUND_CLIPS_WAIT_MS:-1500}"; then
+    printf '%(%T)T  sound clips  detection too slow, none this take\n' -1 >> "$PP_LOG"
+    sound_clips_drop; return 0
+  fi
+  SOUND_PID=""
+  local out
+  if [ -s "$CAPTURE/sounds.json" ] && out=$(printf '%s' "$text" | python3 -I "$SCRIPT_DIR/shuush_sound_clips.py" apply \
+       --take-dir "$CAPTURE" --take "$TAKE" --raw-file "$SOUND_RAW" --app-class "${cls:-}" \
+       --profile "${PROFILE_SAVED:-}" --mode "$MODE" 2>>"$PP_LOG"); then
+    text="$out"
+    IFS=$'\t' read -r SOUND_COUNT SOUND_DEST < <(jq -r '[(.count // 0), (.dest // "")] | @tsv' "$CAPTURE/sound_clips.json" 2>/dev/null)
+    printf '%(%T)T  sound clips  take=%s  count=%s  dest=%s\n' -1 "$TAKE" "${SOUND_COUNT:-0}" "${SOUND_DEST:--}" >> "$PP_LOG"
+  fi
+  rm -f "$SOUND_RAW"
+}
+
 emit() {
   local text="$1" disposition="" message="" verdict
   if [ "$VIA" != private ] && private_marker; then emit_private; fi
@@ -473,6 +540,7 @@ emit() {
     fi
     [ "${PP_NO_HISTORY:-0}" = 1 ] || [ "${PP_WORKER_CLEANUP:-0}" = 1 ] || [ "$JOINED" = 1 ] || smart_join
   fi
+  sound_clips_place
   # Dry-run / Studio Re-clean: print cleaned text only, without touching live
   # OSD state, window focus, clipboard, or dictation history.
   if [ "${PP_NO_HISTORY:-0}" = 1 ]; then
@@ -522,9 +590,11 @@ emit() {
         --arg model "$CLEANUP_MODEL" \
         --arg reason "$CLEANUP_REASON" \
         --argjson context_used "${CONTEXT_USED:-false}" \
+        --arg sound_dest "$SOUND_DEST" \
+        --argjson sounds "${SOUND_COUNT:-0}" \
         '{via:$via, note:$note, model:$model, reason:$reason, mode:$mode, app_class:$app_class, screen_terms:$screen_terms,
           private:$priv, streamed:$streamed, pp_ms:$pp_ms, llm_ms:$llm_ms, context_used:$context_used,
-          cleanup_first_byte_ms:$c_first, cleanup_last_byte_ms:$c_last}' \
+          cleanup_first_byte_ms:$c_first, cleanup_last_byte_ms:$c_last, sounds:$sounds, sound_dest:$sound_dest}' \
         > "${PP_META_OUT}.tmp.$$" && mv -f "${PP_META_OUT}.tmp.$$" "$PP_META_OUT"
     fi
     [ "$STREAMED" = 1 ] || printf '%s' "$text"
@@ -582,7 +652,11 @@ emit() {
   # Environment overrides postprocess.env so callers (e.g. Studio Re-clean) can force 0.
   keep_clip="${PP_KEEP_ON_CLIPBOARD:-}"
   [ -z "$keep_clip" ] && keep_clip=$(sed -n 's/^PP_KEEP_ON_CLIPBOARD=\([01]\).*/\1/p' "$CONF/postprocess.env" 2>/dev/null | tail -1)
-  if [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
+  if [ -z "$disposition" ] && [ "$SOUND_DEST" = attach ] && [ "${SOUND_COUNT:-0}" -gt 0 ]; then
+    # The attach step owns the clipboard (files, paste, then the text when
+    # PP_KEEP_ON_CLIPBOARD allows): a second writer could paste the text twice.
+    setsid -f python3 -I "$SCRIPT_DIR/shuush_sound_clips.py" attach --take-dir "$CAPTURE" </dev/null >/dev/null 2>&1
+  elif [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
     # Copied only once the daemon has typed or pasted the take: its paste
     # owns the clipboard (copy, paste, restore) until then, and a second
     # writer in the middle of that could make the paste come out empty or
@@ -609,6 +683,7 @@ emit() {
 emit_private() {  # [unknown]: the field's kind is unknown, not secret
   CONTEXT_USED=false
   VIA=private
+  sound_clips_drop
   if [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_WORKER_CLEANUP:-0}" != 1 ]; then
     # The legacy fork watches mtime after postprocess starts.
     date +%s > "$RT/pp_private"
@@ -627,6 +702,7 @@ if private_marker || [ "$BAD_ID" = 1 ]; then emit_private; fi
 SESSION_ID=$(jq -r '.started_at_ms // empty' "$RT/recording.json" 2>/dev/null)
 [ -z "${raw//[[:space:]]/}" ] && emit "$raw"
 GATE="$SCRIPT_DIR/voxtype_pp_gate_run.py"
+sound_clips_start
 
 # ── Where this take goes, read once ─────────────────────────────────────
 # Captured at record start by voxtype-toggle.sh (the toggle, F9 and command
@@ -1849,6 +1925,7 @@ local_chunked() {
 }
 LOCAL_PARTIAL=""
 
+sound_clips_hold_stream
 GROQ_DEADLINE_MS=0
 for provider in $PP_ORDER; do
     if private_marker; then emit_private; fi

@@ -121,6 +121,17 @@ To press Enter after a dictation, end it with the word "submit" and set `smart_a
 |---|---|---|
 | `PP_DAEMON` | `0` | Run the cleanup's Python steps (the gate's `prepare` and `constrain-finish`, the terminal command check, timing marks, the take's vocabulary at the press, …) in `shuushd.service`, one warm process, instead of starting Python for each. The output is byte-identical; a step runs as a command whenever the service is down, slow or out of date. Needs `shuush-call`, which `./install.sh` builds when `rustc` is installed. `shuush doctor` reports it. See [shuushd.md](shuushd.md). |
 
+## Sound clips (`PP_SOUND_CLIPS`, off by default)
+
+Sounds you make while dictating (a growl, "bonk") become WAV clips with a placeholder in the text ("[bonk]"), attached in T3 Code, as paths in a terminal, a receipt elsewhere. Needs the companion fork's kept take audio; word times from its warm model need `PP_DELIVERY=shuush`. See [Sound clips](sound-clips.md).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PP_SOUND_CLIPS` | `0` | Turn sound clips on (Studio: **Settings → Cleanup → Sound clips**). |
+| `PP_SOUND_CLIPS_MAX`, `PP_SOUND_CLIPS_MAX_MS` | `6`, `3000` | Most sounds a take, longest clip. |
+| `PP_SOUND_CLIPS_DAYS`, `PP_SOUND_CLIPS_MAX_MB` | `7`, `200` | Retention of `~/.local/share/shuush/clips/` (`shuush clips`). |
+| `PP_SOUND_CLIPS_AGENT` | `attach` | `path`: type the clips' paths into T3 Code instead of attaching them. |
+
 ## Shuush delivery (`PP_DELIVERY=shuush`, opt-in)
 
 By default (`PP_DELIVERY=daemon`), `voxtype-postprocess.sh` prints the cleaned text back to `voxtype` and `voxtype` types or pastes it. Setting `PP_DELIVERY=shuush` hands each take to Shuush's ordered delivery service (`shuush-deliver.service`) and returns empty stdout so stock `voxtype` (with `fallback_on_empty = false`) goes idle immediately after recognition.

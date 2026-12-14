@@ -679,6 +679,81 @@ Item {
         onFileChanged: reload()
     }
 
+    // Sound clips (PP_SOUND_CLIPS=1 in postprocess.env, docs/sound-clips.md).
+    // A sound in the words (a word the recogniser spelled as one, or the
+    // cleaned text's "[bonk]") shows as a small waveform chip in the host's
+    // palette; voice that goes on with no new word adds a trailing chip while
+    // it lasts. The take's sound_clips.json gives the chips their clip's
+    // shape and the ending its count. Chips are glyphs inside the one Text:
+    // nothing moves or redraws for them on its own.
+    property bool soundsOn: false
+    property string _soundRaw: ""
+    readonly property var soundRec: soundsOn ? P.soundReceipt(_soundRaw, takeId) : null
+    property var _soundWatch: null
+    property bool likelySound: false
+    readonly property string _confDir: {
+        const v = Quickshell.env("XDG_CONFIG_HOME");
+        if (v && String(v).length > 0) return String(v);
+        const h = Quickshell.env("HOME");
+        return h ? String(h) + "/.config" : "";
+    }
+    FileView {
+        path: root._confDir.length > 0 ? root._confDir + "/voxtype/postprocess.env" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            let on = false;
+            for (const line of (text() || "").split("\n")) {
+                const m = /^\s*(?:export\s+)?PP_SOUND_CLIPS=["']?([01])/.exec(line);
+                if (m) on = m[1] === "1";
+            }
+            root.soundsOn = on;
+        }
+        onLoadFailed: root.soundsOn = false
+    }
+    FileView {
+        path: root.soundsOn && root._runtimeDir.length > 0 ? root._runtimeDir + "/voxtype/sound_clips.json" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root._soundRaw = text() || ""
+        onLoadFailed: root._soundRaw = ""
+    }
+    function _soundTick(now) {
+        if (!soundsOn) return;
+        const st = P.soundWatch(_soundWatch, { now: now, length: liveText.length, speaking: level > speechLevel, listening: listening && !hideWords });
+        _soundWatch = st;
+        if (st.likely !== likelySound) likelySound = st.likely;
+    }
+    readonly property color chipListenColor: _pal("listening", "#66C7FF")
+    function _chipColor(i, alpha) {
+        const role = P.chipRole(i);
+        const c = role === "listening" ? chipListenColor : role === "writing" ? cmdColor : checkColor;
+        return Qt.rgba(c.r, c.g, c.b, alpha === undefined ? 1 : alpha).toString();
+    }
+    function _chipGlyphs(part) {
+        const pk = soundRec && soundRec.peaks ? soundRec.peaks[part.name] : null;
+        return P.chipBars(pk, part.name, 6);
+    }
+    // Words with their chips, escaped: for the transcript and the ticker.
+    function _chipsMarkup(t) {
+        const w = String(t || "").split(" ");
+        const parts = P.soundFlags(w);
+        let k = 0;
+        return w.map((word, i) => parts[i].sound
+            ? '<font color="' + _chipColor(k++) + '">' + _chipGlyphs(parts[i]) + '</font>' + _esc(parts[i].mark)
+            : _esc(word)).join(" ");
+    }
+    // The same text as laid out, for measuring.
+    function _chipsPlain(t) {
+        const w = String(t || "").split(" ");
+        const parts = P.soundFlags(w);
+        return w.map((word, i) => parts[i].sound ? _chipGlyphs(parts[i]) + parts[i].mark : word).join(" ");
+    }
+    readonly property string _likelyChip: likelySound && !finalShown
+        ? ' <font color="' + _chipColor(0, 0.55) + '">' + P.chipBars(null, "likely", 4) + '</font>' : ""
+
     // Words in the field
     // With `[output] preedit = true` the voxtype fork shows the take's words
     // underlined in the focused field and writes live_in_field while it does
@@ -853,23 +928,35 @@ Item {
         const c = (i) => (from[i] + (to[i] - from[i]) * f) / 255;
         return Qt.rgba(c(0), c(1), c(2), a).toString();
     }
+    // The i-th word's chip: its colour by its place among the take's chips,
+    // arriving with its words' reveal (faded in by alpha only), or whole when
+    // motion is reduced (no births then).
+    function _chipAt(parts, i, births, now) {
+        let k = 0;
+        for (let j = 0; j < i; j++) if (parts[j].sound) k++;
+        const p = births[i] > 0 ? Math.max(0, Math.min(1, (now - births[i]) / revealMs)) : 1;
+        return '<font color="' + _chipColor(k, 1 - Math.pow(1 - p, 2.4)) + '">' + _chipGlyphs(parts[i]) + '</font>' + _esc(parts[i].mark);
+    }
     readonly property string transcriptMarkup: {
         const w = _words, b = _births, now = nowMs;
+        const parts = soundsOn ? P.soundFlags(w) : null;
         if (highlighting && _changed.length === w.length && w.join(" ") === transcriptShown) {
             const color = _mark((now - _changedAt) / highlightMs);
-            return w.map((word, i) => _changed[i]
-                ? '<font color="' + color + '">' + _esc(word) + '</font>' : _esc(word)).join(" ");
+            return w.map((word, i) => parts && parts[i].sound ? _chipAt(parts, i, b, now) : _changed[i]
+                ? '<font color="' + color + '">' + _esc(word) + '</font>' : _esc(word)).join(" ") + _likelyChip;
         }
-        if (!revealing || w.length === 0 || w.join(" ") !== transcriptShown) return _esc(transcriptShown);
+        if (!revealing || w.length === 0 || w.join(" ") !== transcriptShown)
+            return (parts ? _chipsMarkup(transcriptShown) : _esc(transcriptShown)) + _likelyChip;
         let out = "", plain = "";
         for (let i = 0; i < w.length; i++) {
             const sep = i > 0 ? " " : "";
             const p = b[i] > 0 ? Math.max(0, (now - b[i]) / revealMs) : 1;
+            if (parts && parts[i].sound) { out += plain + sep + _chipAt(parts, i, b, now); plain = ""; continue; }
             if (p >= 1) { plain += sep + _esc(w[i]); continue; }
             out += plain + sep + '<font color="' + _wash(p) + '">' + _esc(w[i]) + '</font>';
             plain = "";
         }
-        return out + plain;
+        return out + plain + _likelyChip;
     }
     onHasTextChanged: if (!hasText) { transcript.resetOverflow(); card.peakTextW = 0; }
 
@@ -1523,6 +1610,7 @@ Item {
             // The smoothed level crossing ~-38 dBFS ignores single clicks.
             if (root.level > root.speechLevel) root.speechAt = now;
             if (peak > 0.0003) root.signalAt = now;     // -70 dBFS
+            root._soundTick(now);
         }
         function onDisconnected() { root._restMeter(); }
     }
@@ -1798,7 +1886,7 @@ Item {
         readonly property real spacingW: transcript.font.letterSpacing * root.transcriptShown.length
         readonly property real naturalW: Math.ceil(naturalText.advanceWidth + (root.calmMeter ? Math.max(0, spacingW) : spacingW)) + 2
         readonly property real textW: Math.min(naturalW, textMaxW)
-        TextMetrics { id: naturalText; font: transcript.font; text: root.transcriptShown }
+        TextMetrics { id: naturalText; font: transcript.font; text: root.soundsOn ? root._chipsPlain(root.transcriptShown) + (root.likelySound ? " ▁▁▁▁" : "") : root.transcriptShown }
         // Sized from the lines' real geometry (pitch, textH), not contentHeight:
         // once a lineLaidOut handler is connected, Qt reports contentHeight
         // without the proportional line spacing, so the pill came out ~3px short
@@ -1825,7 +1913,7 @@ Item {
         // The ticker's room: about five words, growing to it, never back.
         readonly property real tickMaxW: Math.round((root.seatTop ? 300 : 180) * root.ts)
         readonly property real tickW: Math.min(tickMaxW, Math.ceil(tickText.advanceWidth) + 2)
-        TextMetrics { id: tickText; font: transcript.font; text: (root.tickOldText + " " + root.tickFreshText).trim() }
+        TextMetrics { id: tickText; font: transcript.font; text: root.soundsOn ? root._chipsPlain((root.tickOldText + " " + root.tickFreshText).trim()) : (root.tickOldText + " " + root.tickFreshText).trim() }
         property real peakTickW: 0
         onTickWChanged: if (root.tickerOn && tickW > peakTickW) peakTickW = tickW
         readonly property real fullW: Math.min(root.maxCardWidth,
@@ -2215,7 +2303,8 @@ Item {
                     : root.privateShown ? "Private"
                     : root.deliveredRaw ? P.line("raw", { note: root.takeNote })
                     : root.tooQuiet ? "Too quiet · speak up"
-                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget, note: root.takeNote, by: root.takeBy })
+                    : root.confirmed && root.calmMeter ? P.line("delivered", { app: root.destClass, onTarget: root.onTarget, note: root.takeNote, by: root.takeBy,
+                                                                           sounds: root.soundRec ? root.soundRec.count : 0, attached: !!root.soundRec && root.soundRec.attached })
                     : root.shownLabel
                 textFormat: Text.PlainText
                 font.family: root.uiFont
@@ -2266,18 +2355,19 @@ Item {
                     transform: Translate { x: ticker.shift }
                     Text {
                         id: tickOld
-                        visible: text !== ""
-                        text: root.tickOldText
-                        textFormat: Text.PlainText
+                        visible: root.tickOldText !== ""
+                        // Escaped words with their chips, when sound clips are on.
+                        text: root.soundsOn ? root._chipsMarkup(root.tickOldText) : root.tickOldText
+                        textFormat: root.soundsOn ? Text.StyledText : Text.PlainText
                         font: transcript.font
                         renderType: Text.NativeRendering
                         color: root.fg
                     }
                     Text {
                         id: tickFresh
-                        visible: text !== ""
-                        text: root.tickFreshText
-                        textFormat: Text.PlainText
+                        visible: root.tickFreshText !== ""
+                        text: root.soundsOn ? root._chipsMarkup(root.tickFreshText) : root.tickFreshText
+                        textFormat: root.soundsOn ? Text.StyledText : Text.PlainText
                         font: transcript.font
                         renderType: Text.NativeRendering
                         color: root.fg
