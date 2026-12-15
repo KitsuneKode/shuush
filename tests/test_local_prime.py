@@ -59,3 +59,16 @@ def test_prime_skips_starting_and_cancels_running_request(tmp_path, monkeypatch)
     monkeypatch.setattr(prime, "take_current", lambda *_: next(current))
     prime.prime(tmp_path, "1", config)
     assert len(started) == 1 and curl.cancelled
+
+
+def test_the_primer_loads_the_model_where_cleanup_will_ask_for_it(monkeypatch):
+    monkeypatch.delenv("PP_LOCAL_NUM_GPU", raising=False)
+    s1 = "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+    on_gpu = json.loads(prime.prime_body(s1, 'PP_LOCAL_NUM_GPU=gpu   # on the GPU\n'))
+    assert "num_gpu" not in on_gpu["options"]
+    layers = json.loads(prime.prime_body(s1, 'PP_LOCAL_NUM_GPU="20"\n'))
+    assert layers["options"]["num_gpu"] == 20
+    cpu = json.loads(prime.prime_body(s1, 'PP_LOCAL_NUM_GPU=0\n'))
+    assert cpu["options"]["num_gpu"] == 0
+    unset = json.loads(prime.prime_body(s1, 'PP_ORDER="local groq"\n'))
+    assert unset["options"]["num_gpu"] == 0
