@@ -400,6 +400,42 @@ def test_the_dictation_is_copied_only_after_the_daemon_delivered_it(tmp_path, bo
     assert copied.read_text() == "Use the example."
 
 
+@pytest.mark.parametrize("on_clipboard,copies", [
+    ("Use the example.", False),
+    ("It's the example.", False),
+    ("something the owner copied", True),
+])
+def test_a_paste_that_left_the_take_on_the_clipboard_is_not_copied_over(tmp_path, box, on_clipboard, copies):
+    """Silent paste loss (2026-12-15): the daemon went idle once the paste key
+    was sent, Shuush then copied the take again, and an app still reading the
+    paste got an empty one. A paste leaves the take on the clipboard (quotes
+    made straight), so nothing is copied over it; typed text is still kept."""
+    rt = tmp_path / "rt/voxtype"
+    (tmp_path / "config/voxtype/postprocess.env").write_text(
+        "PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=1\nPP_ORDER=offline\n")
+    (tmp_path / "home/clipboard").write_text(on_clipboard)
+    _write_exec(Path(box["PATH"].split(":")[0]) / "wl-paste",
+                '#!/bin/sh\n[ "$*" = "--no-newline --type text/plain" ] || exit 2\ncat "$HOME/clipboard"\n')
+    run(box, LIBEXEC / "voxtype-toggle.sh", "hold")
+    take = (rt / "take_id").read_text()
+    d = rt / "takes" / take
+    (d / "take_screen_ctx.json").write_text('{"password":false,"private":false,"known":"atspi"}')
+    (d / "privacy").write_text("known:atspi")
+    (d / "claimed").touch()
+    (rt / "state").write_text("transcribing")
+    text = "It\u2019s the example." if on_clipboard.startswith("It") else "Use the example."
+    result = run(dict(box, VOXTYPE_TAKE_ID=take), LIBEXEC / "voxtype-postprocess.sh", text=text)
+    assert result.stdout == text
+    (rt / "state").write_text("idle")
+    copied = tmp_path / "home/copied"
+    deadline = time.monotonic() + (3 if copies else 1.5)
+    while not copied.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert copied.exists() == copies
+    if copies:
+        assert copied.read_text() == text
+
+
 @pytest.mark.parametrize("provider", ["groq", "local", "offline"])
 @pytest.mark.parametrize("profile", ["default", "terminal"])
 def test_spoken_punctuation_reaches_cleanup_and_delivery(tmp_path, box, cloud, provider, profile):

@@ -211,6 +211,19 @@ def run_cmd(env: dict[str, str], *args: str, text: str = "", check: bool = True)
 # ── Step 0: per-take timing & `shuush stats latency` ─────────────────────────
 
 
+def test_a_paste_no_app_read_says_so_in_the_history_row(tmp_path: Path) -> None:
+    """The fork says whether the app read a paste; the history row keeps it,
+    and only its fixed labels."""
+    timing_path = tmp_path / "timing.jsonl"
+    for landing, kept in (("not_read", "not_read"), ("read", "read"), ("typed it", None)):
+        timing_path.write_text(json.dumps({
+            "event": "take_outcome", "outcome": "clipboard_only", "driver": "paste",
+            "target": "same", "landing": landing}) + "\n")
+        compact = shuush_timing.compact_for_history(shuush_timing.summarize(tmp_path, write_file=False))
+        assert compact.get("landing") == kept
+        assert (compact["outcome"], compact["driver"]) == ("clipboard_only", "paste")
+
+
 def test_timing_keeps_only_the_latest_counts_only_outcome(tmp_path: Path) -> None:
     records = [
         {"event": "take_outcome", "outcome": "unknown", "counts": {"live_chars": 7}},

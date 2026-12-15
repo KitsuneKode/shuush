@@ -39,6 +39,8 @@ OUTCOME_LABELS = {
     "outcome": frozenset("delivered clipboard_only window_closed recovered failed private cancelled empty no_speech too_short no_input error audio_kept unknown".split()),
     "driver": frozenset("ime paste type clipboard clipboard_fallback file recovered failed".split()),
     "target": frozenset("same other closed unknown".split()),
+    # Whether the app read a paste: the fork serves it and sees the read.
+    "landing": frozenset("read not_read replaced unchecked".split()),
 }
 OUTCOME_COUNTS = (
     "live_chars", "final_pass_chars", "delivered_chars", "acknowledged_chars",
