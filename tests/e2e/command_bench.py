@@ -4,7 +4,6 @@
     command_bench.py hear --vocab before|after [--jobs 2]   synthesise and recognise every line
     command_bench.py score [--vocab before|after] [--grammar ROOT] [--show] [--owner [FILE]]
     command_bench.py latency [FILE]                          the owner's receipts: each stage, median and p95
-    command_bench.py model [--vocab after] [--owner] [--models a,b]   the local model on what the grammar missed
 
 `hear` speaks each line of tests/commands/said.txt and unsaid.txt in several
 espeak voices and rates, and has the real recogniser (the fork's CPU build,
@@ -307,66 +306,6 @@ def cmd_latency(args) -> int:
     return 0
 
 
-def cmd_model(args) -> int:
-    """The optional CPU model (shuush_do_model, a "Did you mean" card, never an act) on every take the
-    router leaves undone: in grammar, is the card's command the one meant; out of grammar, a card at all."""
-    root = Path(args.grammar).resolve()
-    sys.path.insert(0, str(root / "libexec"))
-    sys.path.insert(1, str(LISTS))
-    import desk as fake
-    import shuush_do_model as model
-    expect = {}
-    for ln in (LISTS / "confusion.tsv").read_text(encoding="utf-8").splitlines():
-        if ln.strip() and not ln.startswith("#") and "\t" in ln:
-            said, want = ln.split("\t", 1)
-            expect[said.strip()] = [want.strip()]
-    unsaid = set(lines("unsaid.txt"))
-    rows = [dict(r, want=["nothing"] if r["said"] in unsaid else expect.get(r["said"])) for r in transcripts(args.vocab)]
-    if args.owner:
-        rows += owner_rows(LISTS / "owner.local.tsv")
-    rows = [r for r in rows if r.get("want")]
-    apps = [a["name"] for a in fake.Desk().apps()]
-    todo = []
-    for r in rows:
-        got = fake.outcome(r["heard"])
-        if got in NOTHING or got == "ask:teach":
-            todo.append(r)
-    print(f"{len(todo)} of {len(rows)} takes left undone (or only a teach card) by the grammar")
-    if args.while_building:
-        real = model.subprocess.run
-        model.subprocess.run = lambda argv, **kw: (subprocess.CompletedProcess(argv, 1) if argv[:2] == ["pgrep", "-x"]
-                                                     else real(argv, **kw))
-    for name in args.models.split(","):
-        model.MODEL = name
-        os.environ["SHUUSH_DO_MODEL"] = name
-        if apps:
-            model.propose(f"please bring {apps[0]} back", apps, timeout=60)
-        tally = {"in": 0, "rescued": 0, "wrong_card": 0, "no_card": 0, "out": 0, "false_card": 0}
-        took = []
-        for r in todo:
-            t0 = time.perf_counter()
-            near = model.propose(r["heard"], apps, timeout=args.timeout)
-            took.append((time.perf_counter() - t0) * 1000)
-            meant = fake.outcome(near) if near else ""
-            if r["want"] == ["nothing"]:
-                tally["out"] += 1
-                tally["false_card"] += bool(near)
-            else:
-                tally["in"] += 1
-                if not near:
-                    tally["no_card"] += 1
-                elif meant in r["want"]:
-                    tally["rescued"] += 1
-                else:
-                    tally["wrong_card"] += 1
-            if args.show and near:
-                print(f"    {r['heard']!r} -> {near!r} ({meant}; want {' | '.join(r['want'])})")
-        print(f"{name:>28}: in grammar {tally['rescued']}/{tally['in']} offered right, {tally['wrong_card']} offered "
-              f"wrong, {tally['no_card']} nothing · out of grammar {tally['false_card']}/{tally['out']} offered · "
-              f"{pct(took, 0.5):.0f}/{pct(took, 0.95):.0f} ms (median/p95, CPU)")
-    return 0
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -380,18 +319,10 @@ def main() -> int:
     s.add_argument("--show", action="store_true")
     s.add_argument("--json")
     s.add_argument("--owner", nargs="?", const="")
-    mo = sub.add_parser("model")
-    mo.add_argument("--vocab", choices=("before", "after"), default="after")
-    mo.add_argument("--grammar", default=str(ROOT))
-    mo.add_argument("--owner", action="store_true")
-    mo.add_argument("--show", action="store_true")
-    mo.add_argument("--models", default="qwen3:1.7b")
-    mo.add_argument("--timeout", type=float, default=1.5, help="seconds to wait for an Ollama reply per take")
-    mo.add_argument("--while-building", action="store_true", help="ask even while cargo builds (the router never does)")
     lat = sub.add_parser("latency")
     lat.add_argument("file", nargs="?")
     args = ap.parse_args()
-    return {"hear": cmd_hear, "score": cmd_score, "latency": cmd_latency, "model": cmd_model}[args.cmd](args)
+    return {"hear": cmd_hear, "score": cmd_score, "latency": cmd_latency}[args.cmd](args)
 
 
 if __name__ == "__main__":

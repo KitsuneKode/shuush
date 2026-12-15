@@ -43,7 +43,8 @@ another, nothing is done ("That question changed"); comparing and taking the
 card happen under one lock.
 
 Receipts: $XDG_RUNTIME_DIR/voxtype/do.json (one slot, the island reads it:
-{at_ms, result, take_id, class, say, verb, heard?, near?, options?, until_ms?, ask_id?, choices?})
+{at_ms, result, take_id, class, say, verb, heard?, near?, options?, until_ms?, ask_id?, choices?,
+steps? (a kuwai act plan's: [{say, ok}], ok null until its check ran)})
 and a row in $XDG_STATE_HOME/shuush/do.jsonl (time, result, verb, app class:
 never words, never a title). Words that matched nothing go to do-misses.jsonl
 (never from a private field), for aliases in command-aliases.tsv.
@@ -59,7 +60,9 @@ Adapters: Hyprland (`hyprctl`, arguments as an array, Lua dispatchers built from
 checked values only); sway and niri (their IPC; `wtype` for keys, only while the
 target has focus); kuwai's shell for "next agent"; `SHUUSH_DO_ADAPTER` picks one.
 The desktop's commands (screens, workspaces, windows, apps, panels, media, any
-key bind by its description) are shuush_do_desktop's.
+key bind by its description) are shuush_do_desktop's; with SHUUSH_DO_ACT=1 the ones
+shuush_act_words parses whole, chains and "come back here" included, run through
+kuwai act instead (shuush_do_act).
 
     shuush do teach HEARD MEANS   HEARD now means MEANS (command-aliases.tsv)
     shuush do list [--json]       what can be said, by area
@@ -85,13 +88,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shuush_agents  # noqa: E402
 import shuush_command as grammar  # noqa: E402
+import shuush_do_act as act_mod  # noqa: E402
 import shuush_do_desktop as desktop  # noqa: E402
 import shuush_do_edit as edit  # noqa: E402
 import shuush_reliability as rel  # noqa: E402
 
 # Grammar modules: asked before the core grammar, each claims only its own heads
 # (route(text, ctx) -> a receipt or None; act(plan, rt, ad, take) -> a receipt or None).
-MODULES = [shuush_agents, edit, desktop]
+MODULES = [shuush_agents, edit, act_mod, desktop]
 
 TAP_MS = 300
 ARM_MS = 180
@@ -184,6 +188,7 @@ def stage(name):
 def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "", rt: Path | None = None,
          **extra) -> dict:
     rt = rt or runtime()
+    act_row = extra.pop("act_row", None)
     doc = {"at_ms": now_ms(), "result": result, "take_id": take, "class": cls}
     if why:
         doc["why"] = why
@@ -206,6 +211,8 @@ def emit(result: str, take: str = "", cls: str = "", why: str = "", via: str = "
             row["why"] = why
         if extra.get("ref"):
             row["ref"] = str(extra["ref"])[:200]
+        if isinstance(act_row, dict):
+            row["act"] = {k: v for k, v in act_row.items() if isinstance(v, (bool, int, str)) and k != "heard"}
         try:
             rel._append(ledger(), [row])
         except OSError:
@@ -916,8 +923,9 @@ def field_known(d: Path, win: dict) -> None:
 
 
 def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=None, ask_field=None,
-        vocab=None) -> int:
+        vocab=None, origin=None) -> int:
     rt = rt or runtime()
+    where = act_mod.start_origin(origin)
     if vocab or start is None:
         with contextlib.suppress(Exception):
             (vocab or (lambda: desktop.write_vocabulary(adapter())))()
@@ -965,6 +973,7 @@ def arm(stamp: str, rt: Path | None = None, sleep=time.sleep, start=None, snap=N
                 (rt / "do_take").unlink()
             emit("failed", take, cls, "the command take did not start", rt=rt, verb="listen", say="Couldn’t listen for a command")
             return 0
+    act_mod.keep_origin(where, d, win)
     if ask_field is not None or start is None:
         (ask_field or field_known)(d, win)
     if snap is not None or start is None:
@@ -1145,6 +1154,7 @@ def hear(rt: Path, cmd: dict, ad=None, stop=None, clock=time.monotonic, sleep=ti
     win = rel._take_window(d)
     cls = str(win.get("class") or "")
     emit("hearing", take, cls, rt=rt, verb="listen")
+    act_mod.prepare(take)
     stage("stop_request")
     (stop or stop_take)()
     stage("stop_return")
@@ -1618,11 +1628,6 @@ def route(text: str, win: dict, rt: Path | None = None, ad=None, take: str = "",
         return emit("nothing", take, cls, rt=rt, verb="listen", say="Say a command", hint=list(grammar.HELP[:8]))
     if v == "miss":
         near, how_near = teachable(grammar.normalise(text), win, ad)
-        if not near and not private and not card and os.environ.get("SHUUSH_DO_MODEL"):
-            import shuush_do_model
-            stage("model_start")
-            near = shuush_do_model.propose(text, desktop.app_names(desktop._apps(ad)))
-            stage("model_end")
         if not private:
             keep_miss(heard, cls, near or p.get("near", ""))
         if near and not private:

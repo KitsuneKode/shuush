@@ -1272,7 +1272,8 @@ Item {
         || (doing !== null && doing.state === "hearing" && (!takeId || doing.take === takeId)))
     readonly property bool cmdOrb: commanding && !noteOn && !marked && !flat && !cancelArmed && !terminalLabel
         && !(listening && (micDead || tooQuiet))
-    readonly property string cmdLine: commanding ? P.line(cmdProcessing ? "do-working" : "do-listening", { heard: hideWords ? "" : liveText }) : ""
+    readonly property string cmdLine: commanding ? P.line(cmdProcessing ? "do-working" : "do-listening", { heard: hideWords ? "" : liveText,
+        steps: doing && doing.steps ? (hideWords ? P.redact({ steps: doing.steps }).steps : doing.steps) : [] }) : ""
     // While a command listens over an agent, the approval "allow" would answer.
     readonly property string cmdAsk: commanding && doing && doing.ask && !hidden ? doing.ask : ""
     readonly property bool noteOn: note !== null && !active
@@ -1362,7 +1363,7 @@ Item {
         noteApp = e.cls ? _short(_appName(e.cls)) : destClass;
         note = e;
         if (e.kind === "silent") _askMic();
-        noteHold.interval = e.until > 0 ? Math.max(1000, e.until - Date.now()) : (P.HOLD_MS[e.kind] || 2000);
+        noteHold.interval = e.until > 0 ? Math.max(1000, e.until - Date.now()) : P.hold(e);
         noteHold.restart();
         if (active) return;
         if (!showing) { card.dropOffset = 0; entrance.restart(); }

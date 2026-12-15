@@ -211,7 +211,6 @@ def _eval_existing_grammar_baseline(cases: list[dict[str, Any]], held_out: set[s
             "XDG_CONFIG_HOME": td + "/cfg",
             "XDG_STATE_HOME": td + "/state",
             "XDG_RUNTIME_DIR": td + "/rt",
-            "SHUUSH_DO_MODEL": "",
             "SHUUSH_AGENTS_BIN": "/bin/false",
         },
     ):
@@ -310,7 +309,6 @@ def evaluate_local_intent(
             "XDG_CONFIG_HOME": td + "/cfg",
             "XDG_STATE_HOME": td + "/state",
             "XDG_RUNTIME_DIR": td + "/rt",
-            "SHUUSH_DO_MODEL": "",
             "SHUUSH_AGENTS_BIN": "/bin/false",
         },
     ):

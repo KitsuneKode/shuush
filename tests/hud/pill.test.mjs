@@ -584,3 +584,39 @@ describe("docked at Kuu (seat kuu)", () => {
         expect(hud).toContain("P.seatJson(screenName, seatNow, kuuHere ? { seq: kuuDock.seq, folded: kuuFolded } : null)");
     });
 });
+
+describe("a kuwai act plan's steps", () => {
+    const steps = [{ say: "Go to workspace 1 on eDP-1", ok: true }, { say: "Open Google Chrome", ok: true },
+                   { say: "Come back to where you were", ok: true }];
+    test("a running plan shows its steps unchecked; listening alone carries none", () => {
+        const l = P.doLive({ result: "hearing", at_ms: now - 10, take_id: "7", verb: "act",
+                             steps: steps.map(s => ({ say: s.say, ok: null })) }, now);
+        expect(l.steps.map(s => s.ok)).toEqual([null, null, null]);
+        expect(P.line("do-working", { steps: l.steps })).toBe("· Go to workspace 1 on eDP-1   · Open Google Chrome   · Come back to where you were");
+        expect(P.line("do-working", { heard: "monitor one" })).toBe("monitor one");
+        expect("steps" in P.doLive({ result: "listening", at_ms: now, take_id: "7" }, now)).toBe(false);
+    });
+    test("a done plan ticks every check it passed, and stays long enough to read", () => {
+        const e = P.doEnding({ result: "did", at_ms: now, verb: "act", say: "Done · 3 steps", steps }, now);
+        expect(P.line(e.kind, e)).toBe("Done · 3 steps");
+        expect(P.words(e.kind, e)).toBe("✓ Go to workspace 1 on eDP-1   ✓ Open Google Chrome   ✓ Come back to where you were");
+        expect(P.hold(e)).toBeGreaterThan(P.HOLD_MS.did);
+        const one = P.doEnding({ result: "did", at_ms: now, verb: "act", say: "Open Google Chrome", steps: steps.slice(1, 2) }, now);
+        expect(P.words(one.kind, one)).toBe("");
+        expect(P.hold(one)).toBe(P.HOLD_MS.did);
+    });
+    test("a failed plan marks where it stopped and what never ran", () => {
+        const e = P.doEnding({ result: "failed", at_ms: now, verb: "act", say: "That didn't take, so I put things back.",
+                               steps: [{ say: "Go to workspace 1", ok: true }, { say: "Open Chrome", ok: false }, { say: "Come back", ok: null }] }, now);
+        expect(e.kind).toBe("do-failed");
+        expect(P.words(e.kind, e)).toBe("✓ Go to workspace 1   ✕ Open Chrome   · Come back");
+    });
+    test("hidden, a plan shows only how many steps were checked", () => {
+        const e = P.redact(P.doEnding({ result: "did", at_ms: now, verb: "act", say: "Done · 3 steps", steps }, now));
+        expect(P.words(e.kind, e)).toBe("3 of 3 checked");
+    });
+    test("odd steps are dropped and at most six are kept", () => {
+        expect(P.stepsOf([null, "x", { say: "a", ok: "yes" }])).toEqual([{ say: "a", ok: null }]);
+        expect(P.stepsOf(Array.from({ length: 9 }, () => ({ say: "s", ok: true }))).length).toBe(6);
+    });
+});

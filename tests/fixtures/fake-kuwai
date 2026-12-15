@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""A stand-in for kuwai's `kuwai act` (tests only; never the real desktop).
+
+    fake-kuwai act state --origin | catalog | plan JSON|- | check JSON|-|ID | apply ID | undo [ID] | serve
+
+A two-screen desk (eDP-1 the laptop, DP-3 on its right), a few apps and kuwai's
+panels. Plans and the calls made are kept in FAKE_KUWAI_DIR (calls.jsonl: op and
+plan id, never words). FAKE_KUWAI_MODE picks how it behaves:
+
+    ok              (default) every plan applies
+    changed_once    the first apply answers changed: true with a new plan
+    changed_always  every apply answers changed
+    ask             plan answers kuwai's question (result.v1 ask: two kitty windows fit step 0)
+    ask_mid         apply runs step 0, then stops on that question at step 1
+    fail_step:N     step N's check fails (the plan stops there)
+    refuse          plan refuses (privacy_locked)
+    dead            serve exits at once; the CLI answers nothing
+    slow:MS         every answer waits MS first
+"""
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+MONITORS = [{"name": "eDP-1", "ordinal": 1, "internal": True, "base": 0},
+            {"name": "DP-3", "ordinal": 2, "internal": False, "base": 10}]
+APPS = {"google-chrome": "Google Chrome", "kitty": "kitty", "t3code": "T3 Code", "firefox": "Firefox",
+        "com.rtosta.zapzap": "ZapZap", "obsidian": "Obsidian", "org.telegram.desktop": "Telegram",
+        "com.mitchellh.ghostty": "Ghostty", "vesktop": "Vesktop", "org.kde.dolphin": "Dolphin"}
+PANELS = ["calendar", "power", "launcher", "settings", "system", "theme", "keys", "switcher", "updates", "media",
+          "timer", "agents", "usage", "read", "cleanup", "meeting", "commands", "kura", "notifications", "controls",
+          "sound", "clipboard", "assistant"]
+WINDOWS = {"0xa1": ("kitty", 12), "0xb2": ("google-chrome", 1), "0xc3": ("t3code", 11), "0xd4": ("kitty", 1)}
+ORIGIN = {"monitor": "DP-3", "workspace": 12, "workspace_n": 2, "window": "0xa1", "at_ms": 0, "rev": "f00d"}
+SUMMARY = {
+    "workspace.go": "Go to workspace {workspace} on {monitor}", "workspace.back": "Go back to the previous workspace",
+    "monitor.focus": "Focus {monitor}", "window.focus": "Focus {window}",
+    "window.move_to_workspace": "Move {window} to workspace {workspace} on {monitor}",
+    "window.move_to_monitor": "Move {window} to {monitor}", "window.fullscreen": "Fullscreen {window} {state}",
+    "window.float": "Float {window} {state}", "window.center": "Center {window}", "app.open": "Open {app}",
+    "app.focus_or_open": "Bring up {app}", "panel.open": "Open {panel}", "panel.toggle": "Toggle {panel}",
+    "panel.close": "Close {panel}", "session.lock": "Lock the screen", "volume.set": "Set the volume to {level}%",
+    "volume.step": "Change the volume by {delta}%", "volume.mute": "Mute {state}", "media.control": "Media: {command}",
+    "origin.return": "Come back to where you were",
+}
+WIN_ACTIONS = ("window.focus", "window.move_to_workspace", "window.move_to_monitor", "window.fullscreen",
+               "window.float", "window.center")
+
+
+class Refused(Exception):
+    def __init__(self, code, say):
+        super().__init__(code)
+        self.code, self.say = code, say
+
+
+def home() -> Path:
+    d = Path(os.environ.get("FAKE_KUWAI_DIR") or "/nonexistent-fake-kuwai")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def mode() -> str:
+    return os.environ.get("FAKE_KUWAI_MODE", "ok")
+
+
+def log(op, **kw):
+    with open(home() / "calls.jsonl", "a") as f:
+        f.write(json.dumps(dict(kw, op=op, t=time.time())) + "\n")
+
+
+def catalog(principal=None, max_tier=3):
+    mon = {"oneOf": [{"type": "string", "x-enum": "monitors", "enum": [m["name"] for m in MONITORS]},
+                     {"type": "integer", "minimum": 1, "maximum": 8},
+                     {"type": "string", "enum": ["focused", "laptop", "external", "left", "right", "$origin.monitor"]}]}
+    apps = {"type": "string", "x-enum": "apps", "enum": sorted(APPS)}
+    acts = []
+    for a in SUMMARY:
+        props = {}
+        if a == "app.open" or a == "app.focus_or_open":
+            props = {"app": apps}
+        elif a in ("monitor.focus", "workspace.go"):
+            props = {"monitor": mon}
+        elif a.startswith("panel."):
+            props = {"panel": {"type": "string", "enum": PANELS}}
+        acts.append({"id": a, "summary": SUMMARY[a], "tier": 1, "args": {"type": "object", "properties": props}})
+    acts.append({"id": "desk.state", "summary": "Read the desktop", "tier": 0, "args": {"type": "object", "properties": {}}})
+    aliases = [{"verb": "open-launcher", "phrase": "open launcher", "action": "panel.open", "args": {"panel": "launcher"}},
+               {"verb": "show-shortcuts", "phrase": "show shortcuts", "action": "panel.open",
+                "args": {"panel": "settings", "page": "shortcuts"}},
+               {"verb": "close-panel", "phrase": "close panel", "action": "panel.close", "args": {}},
+               {"verb": "lock-screen", "phrase": "lock screen", "action": "session.lock", "args": {}}]
+    return {"v": 1, "ok": True, "actions": acts, "never": ["shell"], "aliases": aliases}
+
+
+def _mon(ref, origin):
+    if isinstance(ref, bool):
+        raise Refused("bad_args", "Something in that step doesn't fit.")
+    if ref is None or ref == "focused":
+        return origin.get("monitor") or "DP-3"
+    if isinstance(ref, int):
+        m = next((m for m in MONITORS if m["ordinal"] == ref), None)
+    elif ref == "laptop":
+        m = MONITORS[0]
+    elif ref in ("external", "right"):
+        m = MONITORS[1]
+    elif ref == "left":
+        m = MONITORS[0]
+    elif ref == "$origin.monitor":
+        m = next((m for m in MONITORS if m["name"] == origin.get("monitor")), None)
+    else:
+        m = next((m for m in MONITORS if m["name"] == ref), None)
+    if m is None:
+        raise Refused("no_such_monitor", "I can't find that screen.")
+    return m["name"]
+
+
+def _win(ref, origin):
+    if ref == "$last.window":
+        return "$last.window"
+    if ref == "focused":
+        return origin.get("window") or "0xa1"
+    if ref == "$origin.window":
+        if not origin.get("window"):
+            raise Refused("no_origin", "I don't know where you were.")
+        return origin["window"]
+    if isinstance(ref, dict) and set(ref) == {"app"}:
+        hit = next((a for a, (cls, _) in WINDOWS.items() if cls == ref["app"]), None)
+        if hit is None:
+            raise Refused("no_such_window", "I can't find that window.")
+        return hit
+    if isinstance(ref, str) and ref in WINDOWS:
+        return ref
+    raise Refused("no_such_window", "I can't find that window.")
+
+
+def resolve(step, origin):
+    a = step.get("action")
+    args = dict(step.get("args") or {})
+    if a not in SUMMARY:
+        raise Refused("unknown_action", "I don't know how to do that.")
+    r = {}
+    if a in ("workspace.go", "window.move_to_workspace"):
+        ws = args.get("workspace")
+        if not isinstance(ws, int) or isinstance(ws, bool) or not 1 <= ws <= 10:
+            raise Refused("bad_args", "Something in that step doesn't fit.")
+        r["workspace"] = ws
+        r["monitor"] = _mon(args.get("monitor"), origin)
+    if a == "monitor.focus" or a == "window.move_to_monitor":
+        r["monitor"] = _mon(args.get("monitor"), origin)
+    if a in WIN_ACTIONS:
+        r["window"] = _win(args.get("window"), origin)
+    if a in ("app.open", "app.focus_or_open"):
+        if args.get("app") not in APPS:
+            raise Refused("no_such_app", "That app isn't installed.")
+        r["app"] = APPS[args["app"]]
+    if a.startswith("panel."):
+        if "panel" in args and args["panel"] not in PANELS:
+            raise Refused("bad_args", "Something in that step doesn't fit.")
+        r["panel"] = args.get("panel", "the panel")
+    for k in ("state", "level", "delta", "command"):
+        if k in args:
+            r[k] = args[k]
+    if a == "volume.set" and not 0 <= int(args.get("level", -1)) <= 100:
+        raise Refused("bad_args", "Something in that step doesn't fit.")
+    summary = SUMMARY[a]
+    for k, v in r.items():
+        summary = summary.replace("{" + k + "}", str(v))
+    summary = summary.replace(" {state}", "").replace(" on {monitor}", "")
+    return {"action": a, "args": args, "resolved": r, "tier": 1, "summary": summary, "undo": "journal"}
+
+
+def make_plan(req):
+    if mode() == "refuse":
+        raise Refused("privacy_locked", "Not while the screen is locked.")
+    if not isinstance(req, dict) or req.get("principal") != "owner-voice" or not req.get("steps"):
+        raise Refused("bad_request", "That request isn't a plan I can read.")
+    if len(req["steps"]) > 6:
+        raise Refused("too_many_steps", "That's more steps than I'll do at once.")
+    origin = dict(ORIGIN, at_ms=int(time.time() * 1000))
+    if isinstance(req.get("origin"), dict) and req["origin"].get("monitor"):
+        origin = dict(req["origin"], given=True)
+    steps = [dict(resolve(s, origin), i=i) for i, s in enumerate(req["steps"])]
+    h = hashlib.sha256(json.dumps([s["resolved"] for s in steps], sort_keys=True).encode()).hexdigest()
+    return {"v": 1, "created_ms": int(time.time() * 1000), "principal": "owner-voice", "origin": origin, "tier": 1,
+            "steps": steps, "summary": [s["summary"] for s in steps], "desk_rev": "f00d", "status": "planned",
+            "hash": h[:16], "request": req}
+
+
+def save(plan):
+    pid = hashlib.sha256(f"{plan['hash']}{time.time_ns()}".encode()).hexdigest()[:12]
+    plan = dict(plan, plan_id=pid)
+    (home() / f"plan-{pid}.json").write_text(json.dumps(plan))
+    return plan
+
+
+def load(pid):
+    try:
+        return json.loads((home() / f"plan-{pid}.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def err(code, say):
+    return {"v": 1, "ok": False, "error": {"code": code, "say": say}}
+
+
+CANDIDATES = [{"id": "0xa1", "label": "kitty · Workspace 2 · DP-3", "monitor": "DP-3", "workspace": 12},
+              {"id": "0xd4", "label": "kitty · Workspace 1 · eDP-1", "monitor": "eDP-1", "workspace": 1}]
+
+
+def ask(step, status="ask"):
+    return {"v": 1, "ok": False, "status": status,
+            "error": {"code": "ask", "say": "Which one did you mean?", "step": step, "field": "window",
+                      "candidates": CANDIDATES}}
+
+
+def op_plan(req):
+    if mode() == "ask" and not any(isinstance((s.get("args") or {}).get("window"), str) for s in req.get("steps") or []):
+        log("plan", status="ask")
+        return ask(0)
+    p = save(make_plan(req))
+    log("plan", plan_id=p["plan_id"], n=len(p["steps"]))
+    return dict(p, ok=True)
+
+
+def op_check(req):
+    p = make_plan(req)
+    log("check", n=len(p["steps"]))
+    return dict(p, ok=True, stored=False)
+
+
+def op_apply(pid):
+    p = load(pid)
+    if p is None:
+        return err("no_such_plan", "I can't find that plan.")
+    if p.get("status") != "planned":
+        log("apply", plan_id=pid, status="already_applied")
+        return err("already_applied", "That plan already ran.")
+    applied = sum(1 for ln in (home() / "calls.jsonl").read_text().splitlines()
+                  if json.loads(ln).get("op") == "apply") if (home() / "calls.jsonl").exists() else 0
+    if mode() == "changed_always" or (mode() == "changed_once" and applied == 0):
+        p["status"] = "replaced"
+        (home() / f"plan-{pid}.json").write_text(json.dumps(p))
+        fresh = save(make_plan(p["request"]))
+        log("apply", plan_id=pid, status="changed")
+        return {"v": 1, "ok": False, "changed": True, "plan_id": pid, "status": "changed",
+                "say": "The desktop changed since that plan; here's the new one.", "plan": fresh}
+    if mode() == "ask_mid" and len(p["steps"]) > 1 and isinstance(p["steps"][1]["args"].get("window"), dict):
+        p["status"] = "stopped"
+        (home() / f"plan-{pid}.json").write_text(json.dumps(p))
+        log("apply", plan_id=pid, status="stopped")
+        out = ask(1, "stopped")
+        out.update(plan_id=pid, steps=[{"i": 0, "action": p["steps"][0]["action"], "pre": True, "post": True,
+                                        "ok": True, "ms": 40}])
+        return out
+    fail = int(mode().split(":")[1]) if mode().startswith("fail_step:") else -1
+    recs, status = [], "done"
+    for s in p["steps"]:
+        ok = s["i"] != fail
+        recs.append({"i": s["i"], "action": s["action"], "pre": True, "post": ok, "ok": ok, "ms": 40,
+                     **({} if ok else {"why": "post_failed"})})
+        if not ok:
+            status = "failed"
+            break
+    p["status"] = status
+    (home() / f"plan-{pid}.json").write_text(json.dumps(p))
+    (home() / "last").write_text(pid)
+    log("apply", plan_id=pid, status=status)
+    out = {"v": 1, "ok": status == "done", "plan_id": pid, "status": status, "steps": recs, "ms": 40 * len(recs)}
+    if status != "done":
+        out["say"] = "That didn't take, so I put things back."
+        out["error"] = {"code": "post_failed", "say": out["say"], "step": fail}
+    return out
+
+
+def op_undo(pid=None):
+    pid = pid or ((home() / "last").read_text().strip() if (home() / "last").exists() else "")
+    p = load(pid) if pid else None
+    if p is None or p.get("status") != "done":
+        return err("nothing_to_undo", "There's nothing to undo.")
+    p["status"] = "undone"
+    (home() / f"plan-{pid}.json").write_text(json.dumps(p))
+    log("undo", plan_id=pid)
+    kept = [s["resolved"].get("app") for s in p["steps"] if s["action"] == "app.open"]
+    return {"v": 1, "ok": True, "plan_id": pid, "status": "undone", "undo": [], "focus_back": True, "kept": kept}
+
+
+def run(name, args):
+    try:
+        if name == "state":
+            log("state")
+            return {"v": 1, "ok": True, "origin": dict(ORIGIN, at_ms=int(time.time() * 1000))}
+        if name == "catalog":
+            log("catalog")
+            return catalog(args.get("principal"), args.get("max_tier", 3))
+        if name == "plan":
+            return op_plan(args.get("request"))
+        if name == "check":
+            if isinstance(args.get("plan_id"), str):
+                p = load(args["plan_id"])
+                return {"v": 1, "ok": p is not None, "plan_id": args["plan_id"], "changed": False}
+            return op_check(args.get("request"))
+        if name == "apply":
+            return op_apply(str(args.get("plan_id") or ""))
+        if name == "undo":
+            return op_undo(args.get("plan_id"))
+    except Refused as e:
+        log(name, status="refused", code=e.code)
+        return err(e.code, e.say)
+    return err("bad_request", "That request isn't a plan I can read.")
+
+
+def slow():
+    if mode().startswith("slow:"):
+        time.sleep(int(mode().split(":")[1]) / 1000)
+
+
+def main(argv):
+    if argv[:1] != ["act"] or len(argv) < 2:
+        return 64
+    cmd, rest = argv[1], argv[2:]
+    if mode() == "dead":
+        return 1
+    if cmd == "serve":
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except ValueError:
+                continue
+            slow()
+            res = run(str(req.get("op") or ""), req)
+            if "id" in req:
+                res["id"] = req["id"]
+            sys.stdout.write(json.dumps(res) + "\n")
+            sys.stdout.flush()
+        return 0
+    slow()
+    args = {}
+    if cmd in ("plan", "check") and rest:
+        raw = sys.stdin.read() if rest[0] == "-" else rest[0]
+        if cmd == "check" and len(rest[0]) == 12 and all(c in "0123456789abcdef" for c in rest[0]):
+            args = {"plan_id": rest[0]}
+        else:
+            args = {"request": json.loads(raw)}
+    elif cmd in ("apply", "undo"):
+        args = {"plan_id": rest[0] if rest else None}
+    elif cmd == "catalog":
+        args = {"principal": rest[rest.index("--principal") + 1] if "--principal" in rest else None}
+    res = run(cmd, args)
+    sys.stdout.write(json.dumps(res) + "\n")
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
