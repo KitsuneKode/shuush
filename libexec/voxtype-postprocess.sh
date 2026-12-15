@@ -436,7 +436,23 @@ clip_after_delivery() {
       sleep 0.05
     done
   fi
+  clip_holds "$1" && return 0
   printf '%s' "$1" | wl-copy --sensitive --type text/plain
+}
+
+# A paste leaves the take on the clipboard already. Copying it again would
+# replace the selection while the app may still be reading it: an Electron
+# composer reads it only when it handles the key, after the daemon has gone
+# idle, and a paste whose selection goes away mid-read comes out empty.
+# The daemon sends curly quotes as straight ones.
+clip_holds() {
+  local have want
+  have=$(timeout 1 wl-paste --no-newline --type text/plain 2>/dev/null | quotes_ascii | sha256sum) || have=""
+  want=$(printf '%s' "$1" | quotes_ascii | sha256sum)
+  [ -n "$have" ] && [ "$have" = "$want" ]
+}
+quotes_ascii() {
+  sed -e "s/‘/'/g; s/’/'/g; s/‛/'/g; s/′/'/g" -e 's/“/"/g; s/”/"/g; s/‟/"/g; s/″/"/g'
 }
 
 # Sound clips (PP_SOUND_CLIPS=1, off by default; docs/sound-clips.md): the
@@ -657,10 +673,11 @@ emit() {
     # PP_KEEP_ON_CLIPBOARD allows): a second writer could paste the text twice.
     setsid -f python3 -I "$SCRIPT_DIR/shuush_sound_clips.py" attach --take-dir "$CAPTURE" </dev/null >/dev/null 2>&1
   elif [ -z "$disposition" ] && [ "${keep_clip:-1}" != 0 ] && command -v wl-copy >/dev/null 2>&1; then
-    # Copied only once the daemon has typed or pasted the take: its paste
-    # owns the clipboard (copy, paste, restore) until then, and a second
-    # writer in the middle of that could make the paste come out empty or
-    # put back the wrong thing.
+    # Copied only once the daemon has typed or pasted the take, and not at
+    # all when its paste left the take there: its paste owns the clipboard
+    # (copy, paste, the app's read, restore), and a second writer in the
+    # middle of that makes the paste come out empty or put back the wrong
+    # thing.
     (clip_after_delivery "$text") </dev/null >/dev/null 2>&1 &
   fi
   # History line (+ swaps/review flag, desktop notification when a dictation
