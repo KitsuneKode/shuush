@@ -55,14 +55,14 @@ def prime_body(model: str, config: str | None = None) -> bytes:
             "raw": True,
             "stream": False,
             "keep_alive": keep_alive,
-            "options": {"temperature": 0, "num_ctx": 2048, "num_gpu": 0, "num_predict": 1,
-                        "stop": ["<|im_end|>", "<|endoftext|>"]},
+            "options": {"temperature": 0, "num_ctx": 2048, "num_predict": 1,
+                        "stop": ["<|im_end|>", "<|endoftext|>"], **speed.local_gpu_option(config)},
         }).encode()
     messages = json.loads(PREFIX.read_text())
     messages.append({"role": "user", "content": "<dictation>Ready.</dictation>"})
     return json.dumps({
         "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": keep_alive,
-        "options": {"temperature": 0, "num_ctx": 4096, "num_gpu": 0, "num_predict": 1},
+        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1, **speed.local_gpu_option(config)},
     }).encode()
 
 

@@ -189,6 +189,21 @@ def s1_prompt(transcript: str, style: str = "", mode: str = "default") -> str:
     )
 
 
+def local_gpu_option(env_text: str | None = None) -> dict:
+    """Ollama's num_gpu as voxtype-postprocess.sh sends it: PP_LOCAL_NUM_GPU gpu/auto/-1 leaves the
+    choice to Ollama, a number is a layer count, anything else (the default) keeps the model on the CPU."""
+    raw = os.environ.get("PP_LOCAL_NUM_GPU")
+    if raw is None:
+        found = re.findall(r'(?m)^\s*PP_LOCAL_NUM_GPU\s*=\s*["\']?([^"\'#\s]*)["\']?', env_text or "")
+        raw = found[-1] if found else "0"
+    raw = raw.strip().lower()
+    if raw in ("gpu", "auto", "-1"):
+        return {}
+    if raw.isdigit():
+        return {"num_gpu": int(raw)}
+    return {"num_gpu": 0}
+
+
 def local_keep_alive(conf: Path | None = None, env_text: str | None = None) -> str:
     """Ollama keep_alive matched to voxtype's idle_unload_secs so the local
     model unloads at rest. PP_LOCAL_KEEP_ALIVE overrides."""
