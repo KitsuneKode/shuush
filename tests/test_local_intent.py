@@ -224,7 +224,6 @@ def test_end_to_end_execution_on_fake_desk_via_shuush_do(tmp_path, monkeypatch, 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "rt"))
-    monkeypatch.setenv("SHUUSH_DO_MODEL", "")
     rt = tmp_path / "rt" / "voxtype"
     rt.mkdir(parents=True)
 

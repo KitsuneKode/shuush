@@ -247,8 +247,8 @@ Hold the Do key (kuwai: F10; `shuush do press` / `shuush do release` on any comp
 | `SHUUSH_DO_COMMANDS` | 1 | 0: a hold does nothing and says so |
 | `SHUUSH_DO_ADAPTER` | auto | `hyprland`, `sway`, `niri` or `key` |
 | `SHUUSH_DO_KUWAI` | 1 | 0: never use kuwai's binds or shell, only the compositor and the usual tools |
-| `SHUUSH_DO_MODEL` | (off) | `qwen3:1.7b`: a local model suggests a command when the grammar finds none; the island always asks first (docs/VOICE-COMMANDS.md, "A local model, only when asked") |
-| `SHUUSH_DO_MODEL_URL` | `PP_LOCAL_URL` | the Ollama it asks, loopback only (`http://127.0.0.1:11434`) |
+| `SHUUSH_DO_ACT` | 0 | 1: a command the act grammar parses whole (several steps, "come back here", "undo that") runs through kuwai's `kuwai act` executor, with each step's check on the pill (docs/VOICE-COMMANDS.md, "Several steps, through kuwai act"); anything else keeps the grammar below |
+| `SHUUSH_KUWAI_BIN` | `kuwai` on `PATH` | the kuwai CLI `SHUUSH_DO_ACT` asks |
 
 ### Agents by voice
 

@@ -211,20 +211,32 @@ endpoint frame. The 48 trials reuse eight pairs, not 48 speakers.
 A missed wake, rejection or wrong destination exits nonzero. Nothing
 is dispatched and the model is not updated.
 
-## A local model, only when asked
+## Several steps, through kuwai act
 
-`SHUUSH_DO_MODEL=qwen3:1.7b` lets a small model suggest a command when the
-grammar finds none. Shuush builds a short list using the task, names and numbers
-it heard. Media requests keep the player named and navigation keeps the screen
-or workspace named. The model can choose a listed command or abstain. The pill
-asks "Did you mean …?" before the command router handles a confirmed suggestion.
+With `SHUUSH_DO_ACT=1` (off until the owner's recorded set passes its gate), a
+command the act grammar (`libexec/shuush_act_words.py`) parses whole runs through
+kuwai's executor (`kuwai act`, kuwai's docs/ACT.md) instead of shuush's own:
 
-Ollama runs the model on the CPU and is reachable only over loopback through
-`SHUUSH_DO_MODEL_URL` or `PP_LOCAL_URL`. Shuush waits 1.5 s for a reply and asks
-Ollama to unload the model 15 s after its last suggestion. The model stays off
-by default. When enabled, Shuush skips it for private takes, while a card or
-Cargo build is active, and for speech without command cues. Use `tests/e2e/command_bench.py model` to evaluate suggestions
-on commands the grammar left undone.
+- At key-down shuush asks `kuwai act state --origin` beside the take
+  (`origin.json`), so "come back here" means where you were when you pressed Do.
+- The words become a `plan.v1` request (principal `owner-voice`): commands chained
+  with "then", "and", commas, or straight after one another ("monitor 1 workspace
+  1, open Chrome and come back here"). Monitors, workspaces, apps and panels come
+  from `kuwai act catalog`; apps by the names in `ALIASES` (Chrome, T3, the
+  terminal, WhatsApp for ZapZap, …), their own id or their desktop entry's name.
+  A known mishearing ("Monday workspace 1", "work screen two") is rewritten only
+  to a monitor or workspace noun that a number then follows.
+- `kuwai act plan` and `kuwai act apply` run in one private `kuwai act serve` child
+  started at key-up. When the desktop changed since the plan, the plan kuwai
+  returns is applied once; a question from kuwai (two windows fit) is a card
+  answered by a tap or "one"/"two". No effect is retried.
+- The pill shows the plan's steps, each ticked once its check passed.
+  "Undo that" runs `kuwai act undo` on that plan while it is the last thing done
+  (after a dictation it is the take's scratch, as before).
+
+Anything that does not parse whole, a negation or a question keeps the grammar
+below, unchanged. `tests/eval/f10_owner.py` measures both on the owner's recorded
+commands (`shuush commands record`) or a synthetic set.
 
 ## Measuring it
 

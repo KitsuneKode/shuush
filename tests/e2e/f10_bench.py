@@ -103,7 +103,7 @@ def main():
     counts, elapsed = {}, []
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
         "HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_STATE_HOME": tmp, "XDG_RUNTIME_DIR": tmp,
-        "SHUUSH_DO_MODEL": "", "SHUUSH_AGENTS_BIN": "/bin/false",
+        "SHUUSH_AGENTS_BIN": "/bin/false",
     }):
         rt = Path(tmp) / "voxtype"
         take = rt / "takes/1"

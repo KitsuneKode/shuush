@@ -32,7 +32,7 @@ Architecture (zero network, zero downloads, zero GPU VRAM, deterministic CPU inf
        - Any destructive step (`close`, `close_app`, `lock`, destructive key chord, or
          destructive kuwai bind) forces `decision="confirm_voice"` (voice-only confirmation).
        - Multi-step plans and model-inferred single-step plans default to confirmation cards
-         unless explicitly configured otherwise, matching `shuush_do_model.py`'s safety contract.
+         unless explicitly configured otherwise.
 
 Suggested exact integration with `libexec/shuush_do.py` (without modifying existing files):
   In `shuush_do.route()` inside the `if v == "miss":` branch (currently lines 1593-1606):

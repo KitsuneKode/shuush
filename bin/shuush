@@ -71,6 +71,8 @@ Usage:
   shuush mic [--json|--open]  Does the microphone reach dictation? (--open: a sound mixer)
   shuush clips [list|open [TAKE]|clear [TAKE]|prune|path]
                            Sound clips cut from dictation (PP_SOUND_CLIPS=1, docs/sound-clips.md)
+  shuush commands [record|list|transcribe|forget|path|prompts]
+                           Your own F10 commands, recorded once and kept on this computer, for tests/eval/f10_owner.py
                            What the running voxtype supports (stock or fork), as JSON
   shuush route [--json]    Which path cleans which take (rules, the local model, a cloud fallback), and why
   shuush wire [--dry-run] [--delivery daemon|shuush]
@@ -382,6 +384,7 @@ case "$cmd" in
   idle-memory) exec python3 -I "$LIBEXEC/shuush_idle_memory.py" "$@" ;;
   mic)         exec python3 -I "$LIBEXEC/shuush_mic.py" "$@" ;;
   clips)       exec python3 -I "$LIBEXEC/shuush_sound_clips.py" "$@" ;;
+  commands)    exec python3 -I "$LIBEXEC/shuush_commands.py" "$@" ;;
   recover)     recover "$@" ;;
   do)          exec python3 -I "$LIBEXEC/shuush_do.py" "$@" ;;
   wake)        exec python3 -I "$LIBEXEC/shuush_wake.py" "$@" ;;

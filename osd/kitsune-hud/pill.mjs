@@ -81,13 +81,36 @@ export function tail(text, n) {
     return '…' + t.slice(cut > 0 ? cut + 1 : t.length - n + 1);
 }
 
-// do.json while a command take runs: {state: listening|hearing, take, at, cls, ask}.
+// A kuwai act plan's steps (do.json `steps`): each one's fixed summary and whether its
+// check passed (true), failed (false) or it has not run (null). At most six.
+export function stepsOf(v) {
+    return (Array.isArray(v) ? v : []).slice(0, 6).filter(x => x && typeof x === 'object')
+        .map(x => ({ say: clip(x.say, 60), ok: x.ok === true ? true : x.ok === false ? false : null }));
+}
+
+// The steps on one line: a tick for each check passed, a cross where it stopped, a dot
+// for one not run. Hidden (no summaries), only how many were checked.
+export function stepLine(steps) {
+    const st = stepsOf(steps);
+    if (!st.length) return '';
+    if (st.every(x => !x.say)) {
+        const ok = st.filter(x => x.ok === true).length;
+        return ok + ' of ' + st.length + ' checked';
+    }
+    return st.map(x => (x.ok === true ? '✓ ' : x.ok === false ? '✕ ' : '· ') + x.say).join('   ');
+}
+
+// do.json while a command take runs: {state: listening|hearing, take, at, cls, ask}, and
+// while a plan runs, its steps (none checked yet).
 export function doLive(rec, now) {
     if (!rec || typeof rec !== 'object' || rec.verb === 'wake') return null;
     const state = String(rec.result || '');
     const at = Number(rec.at_ms) || 0;
     if (!LIVE_MS[state] || !(at > 0) || (Number(now) || 0) - at > LIVE_MS[state]) return null;
-    return { state, at, take: String(rec.take_id || ''), cls: String(rec.class || ''), ask: clip(rec.ask, 80) };
+    const l = { state, at, take: String(rec.take_id || ''), cls: String(rec.class || ''), ask: clip(rec.ask, 80) };
+    const steps = stepsOf(rec.steps);
+    if (steps.length) l.steps = steps;
+    return l;
 }
 
 // do.json once a tap or a command has a result. A card keeps its whole life
@@ -106,6 +129,8 @@ export function doEnding(rec, now) {
     if (!(at > 0) || t - at > life || at - t > FRESH_MS) return null;
     const e = { kind, at, take: String(rec.take_id || ''), cls: String(rec.class || ''), command: !!command };
     if (!command) return e;
+    const steps = stepsOf(rec.steps);
+    if (steps.length) e.steps = steps;
     return Object.assign(e, {
         verb: String(rec.verb || ''), say: clip(rec.say, 80), heard: clip(rec.heard, 120), near: clip(rec.near, 60),
         hint: list(rec.hint, 12),
@@ -124,6 +149,7 @@ export function redact(e) {
     const agent = AGENT_VERBS.indexOf(String(e.verb || '')) >= 0;
     const r = Object.assign({}, e, { heard: '', what: '', near: '', ask: '' });
     if (Array.isArray(e.options)) r.options = e.options.map(o => ({ n: o.n, say: '' }));
+    if (Array.isArray(e.steps)) r.steps = e.steps.map(x => ({ say: '', ok: x.ok }));
     if (agent || e.kind === 'do-status') r.hint = [];
     if (agent && e.kind !== 'do-status') r.say = '';
     if (e.verb === 'teach') r.say = '';
@@ -147,7 +173,7 @@ export function line(kind, c) {
     const to = s.app ? ' into ' + s.app : '';
     switch (kind) {
     case 'do-listening': return s.heard ? tail(s.heard, 40) : 'Say a command';
-    case 'do-working': return s.heard ? tail(s.heard, 40) : 'One moment';
+    case 'do-working': return (s.steps || []).length ? stepLine(s.steps) : s.heard ? tail(s.heard, 40) : 'One moment';
     case 'delivered': {
         const by = s.note === 'backup' ? 'backup cleanup' : s.by ? 'cleaned by ' + s.by : '';
         const more = [s.app && !s.onTarget ? s.app : '', soundsNote(s.sounds, s.attached), by].filter(x => x);
@@ -201,6 +227,14 @@ export function tone(kind) {
     return 'quiet';
 }
 
+// How long an ending stays: a plan of several steps stays long enough to read its ticks.
+export function hold(e) {
+    const s = e || {};
+    const base = HOLD_MS[s.kind] || 2000;
+    const n = (s.steps || []).length;
+    return n > 1 ? Math.max(base, 1200 + 700 * n) : base;
+}
+
 // What the meter gathers into: drawn strokes, never a font's glyph.
 // "" keeps the bars, lying flat (cancelled, nothing heard).
 export function mark(kind) {
@@ -224,6 +258,8 @@ export function words(kind, e) {
         if (s.verb === 'teach') return s.heard ? 'Heard “' + clip(s.heard, 60) + '”' : '';
         return (s.options || []).length ? '' : s.what || '';
     case 'do-miss': return s.heard ? '“' + clip(s.heard, 60) + '”' : '';
+    case 'did': return (s.steps || []).length > 1 ? stepLine(s.steps) : '';
+    case 'do-not': case 'do-failed': return (s.steps || []).length ? stepLine(s.steps) : '';
     case 'do-help': case 'do-nothing': return list(s.hint, 3).join(' · ');
     case 'do-status': return list(s.hint, 3).join(' · ');
     case 'wake-listening': return 'Try “show displays”';
