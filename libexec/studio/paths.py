@@ -74,8 +74,19 @@ def outcomes() -> Path:
     return shuush_state() / "outcomes.jsonl"
 
 
-def palette_json() -> Path:
+def palette_candidates() -> list[Path]:
     override = os.environ.get("SHUUSH_STUDIO_PALETTE")
     if override:
-        return Path(override)
-    return _xdg("XDG_STATE_HOME", ".local/state") / "kuwai" / "look" / "current" / "palette.json"
+        return [Path(override)]
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    state_look = _xdg("XDG_STATE_HOME", ".local/state") / "kuwai" / "look" / "current"
+    out: list[Path] = []
+    if runtime_dir:
+        out.append(Path(runtime_dir) / "kuwai" / "palette.v1.json")
+    out.append(state_look / "palette.v1.json")
+    out.append(state_look / "palette.json")
+    return out
+
+
+def palette_json() -> Path:
+    return palette_candidates()[-1]

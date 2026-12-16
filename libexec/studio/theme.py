@@ -27,13 +27,30 @@ TYPE_SCALE = """\
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
-def read_palette(path: Path | None = None) -> dict:
-    try:
-        doc = json.loads((path or paths.palette_json()).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def _extract_palette(doc: object) -> dict:
+    if not isinstance(doc, dict):
         return {}
-    role = doc.get("role") if isinstance(doc, dict) else None
+    if doc.get("v") == 1 and isinstance(doc.get("colors"), dict):
+        colors = doc["colors"]
+        return {
+            "accent": colors.get("accent") or "",
+            "onAccent": colors.get("on_accent") or colors.get("onAccent") or "",
+        }
+    role = doc.get("role")
     return role if isinstance(role, dict) else {}
+
+
+def read_palette(path: Path | None = None) -> dict:
+    candidates = [path] if path is not None else paths.palette_candidates()
+    for candidate in candidates:
+        try:
+            doc = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        role = _extract_palette(doc)
+        if _HEX.match(str(role.get("accent") or "")):
+            return role
+    return {}
 
 
 def accent_css(path: Path | None = None) -> str:

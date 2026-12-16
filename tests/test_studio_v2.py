@@ -316,6 +316,31 @@ def test_palette_sets_the_accent_and_rejects_anything_else(home, monkeypatch):
     assert "tabular-nums" in full
 
 
+def test_palette_prefers_runtime_and_state_palette_v1_before_legacy(home, monkeypatch):
+    monkeypatch.delenv("SHUUSH_STUDIO_PALETTE", raising=False)
+    rt = home / "runtime"
+    st = home / "state"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    monkeypatch.setenv("XDG_STATE_HOME", str(st))
+    look = st / "kuwai" / "look" / "current"
+    look.mkdir(parents=True, exist_ok=True)
+    (look / "palette.json").write_text(json.dumps({"role": {"accent": "#112233", "onAccent": "#ffffff"}}))
+    assert "--accent-bg-color: #112233;" in theme.accent_css()
+
+    (look / "palette.v1.json").write_text(json.dumps({"v": 1, "colors": {"accent": "#445566", "on_accent": "#000000"}}))
+    css = theme.accent_css()
+    assert "--accent-bg-color: #445566;" in css and "--accent-fg-color: #000000;" in css
+
+    rt_kuwai = rt / "kuwai"
+    rt_kuwai.mkdir(parents=True, exist_ok=True)
+    (rt_kuwai / "palette.v1.json").write_text(json.dumps({"v": 1, "colors": {"accent": "#ef7f4d", "on_accent": "#000000"}}))
+    css = theme.accent_css()
+    assert "--accent-bg-color: #ef7f4d;" in css and "--accent-fg-color: #000000;" in css
+
+    (rt_kuwai / "palette.v1.json").write_text("{broken json")
+    assert "--accent-bg-color: #445566;" in theme.accent_css()
+
+
 # ── GTK ────────────────────────────────────────────────────────────────────
 
 def gtk():
