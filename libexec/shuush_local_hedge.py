@@ -13,6 +13,10 @@ A take longer than ``--max-words`` is cleaned in chunks of whole sentences, so
 a CPU model reads each in time; a chunk the model misses or the gate refuses
 stays as heard, and ``DIR/partial`` says so. Nothing here leaves this computer, and nothing is logged but
 counts.
+
+``DIR/started`` holds the wall-clock ms of the first request and ``DIR/local.json`` the counts
+(chunks, cleaned, asked, timeouts, load_ms), written however the run ends. With ``PP_SPAN_DIR`` (the
+take's directory) each request is also a span in its timing.jsonl: chunk, outcome, Ollama's load time.
 """
 from __future__ import annotations
 
@@ -95,8 +99,15 @@ def loaded(url: str, model: str) -> bool:
     return model in names or (":" not in model and f"{model}:latest" in names)
 
 
+def _load_ms(res: dict, info: dict | None) -> None:
+    value = res.get("load_duration")
+    if info is not None and type(value) in (int, float) and value >= 0:
+        info["load_ms"] = int(value // 1_000_000)
+
+
 def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
-        heard: str = "", style: str = "", mode: str = "default") -> str:
+        heard: str = "", style: str = "", mode: str = "default", info: dict | None = None) -> str:
+    """The model's answer; `info` gets Ollama's load_ms when the reply has it."""
     import shuush_speed as speed
 
     load = speed.local_load(model)
@@ -115,6 +126,7 @@ def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
         req = urllib.request.Request(url + "/api/generate", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as reply:
             res = json.load(reply)
+        _load_ms(res, info)
         if res.get("done_reason") == "length":
             return ""
         text = res.get("response") or ""
@@ -127,6 +139,7 @@ def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
     req = urllib.request.Request(url + "/api/chat", body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as reply:
         res = json.load(reply)
+    _load_ms(res, info)
     if res.get("done_reason") == "length":
         return ""
     text = (res.get("message") or {}).get("content") or ""
@@ -184,38 +197,71 @@ def main(argv: list[str]) -> int:
 
     parts = chunks(raw, max_words) if len(raw.split()) > max_words else [(raw, "")]
     done: list[str | None] = [None] * len(parts)
-    for i, (heard, _sep) in enumerate(parts):
-        left = (deadline - now_ms()) / 1000 - 0.15
-        if left < 0.4 or (d / "cancel").exists():
-            break
+    meta = {"chunks": len(parts), "cleaned": 0, "asked": 0, "timeouts": 0, "load_ms": 0}
+    try:
+        for i, (heard, _sep) in enumerate(parts):
+            left = (deadline - now_ms()) / 1000 - 0.15
+            if left < 0.4 or (d / "cancel").exists():
+                break
+            if not meta["asked"]:
+                (d / "started").write_text(str(now_ms()))
+            meta["asked"] += 1
+            info: dict = {}
+            t0 = _mono()
+            try:
+                text = ask(url, model, with_dictation(messages, gate.neutralize_tags(heard), len(parts) > 1),
+                           min(maxtok, max(64, len(heard.split()) * 3)) if len(parts) > 1 else maxtok, left,
+                           heard=heard, style=style, mode=mode, info=info)
+            except (OSError, ValueError, urllib.error.URLError) as e:
+                timeout = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+                meta["timeouts"] += timeout
+                _span(i, len(parts), t0, "timeout" if timeout else "error", info)
+                break
+            meta["load_ms"] += info.get("load_ms", 0)
+            if len(parts) == 1:
+                done[i] = text or None
+                _span(i, 1, t0, "ok" if text else "error", info)
+                break
+            # Each chunk is judged against its own words, before the gate can rebuild a
+            # bad answer from them; the caller gates the whole.
+            kept = gate.constrain(heard, text) if plausible(heard, text) else ""
+            if kept and gate.output_invariants_ok(heard, kept):
+                done[i] = kept
+            _span(i, len(parts), t0, ("ok" if kept == text else "restored") if done[i] else "guard", info)
+    finally:
+        meta["cleaned"] = sum(t is not None for t in done)
         try:
-            text = ask(url, model, with_dictation(messages, gate.neutralize_tags(heard), len(parts) > 1),
-                       min(maxtok, max(64, len(heard.split()) * 3)) if len(parts) > 1 else maxtok, left,
-                       heard=heard, style=style, mode=mode)
-        except (OSError, ValueError, urllib.error.URLError):
-            break
-        if len(parts) == 1:
-            done[i] = text or None
-            break
-        # Each chunk is judged against its own words, before the gate can rebuild a
-        # bad answer from them; the caller gates the whole.
-        if not plausible(heard, text):
-            continue
-        kept = gate.constrain(heard, text)
-        if kept and gate.output_invariants_ok(heard, kept):
-            done[i] = kept
+            (d / "local.json").write_text(json.dumps(meta))
+        except OSError:
+            pass
     if not any(done):
         return 4
     out = "".join((text if text is not None else heard) + sep
                   for (heard, sep), text in zip(parts, done))
-    meta = {"chunks": len(parts), "cleaned": sum(t is not None for t in done)}
     tmp = d / "local.tmp"
     tmp.write_text(out.rstrip() if len(parts) > 1 else out, encoding="utf-8")
     tmp.replace(d / "local")
-    (d / "local.json").write_text(json.dumps(meta))
     if meta["cleaned"] < meta["chunks"]:
         (d / "partial").touch()  # part as heard: a cloud answer still on its way is better
     return 0
+
+
+def _mono() -> int:
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
+
+
+def _span(chunk: int, n: int, t0: int, outcome: str, info: dict) -> None:
+    """One request as a span in the take's timing.jsonl (PP_SPAN_DIR): counts and labels only."""
+    take_dir = os.environ.get("PP_SPAN_DIR", "")
+    if not take_dir:
+        return
+    try:
+        import shuush_timing
+        shuush_timing.record_span(take_dir, {
+            "kind": "request", "provider": "local", "chunk": chunk, "chunks": n, "outcome": outcome,
+            "start_ms": t0, "end_ms": _mono(), **({"load_ms": info["load_ms"]} if "load_ms" in info else {})})
+    except Exception:  # noqa: BLE001 - timing never costs the take its words
+        pass
 
 
 if __name__ == "__main__":

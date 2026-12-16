@@ -119,6 +119,35 @@ elif [ "${PP_NO_HISTORY:-0}" != 1 ]; then
   fi
 fi
 TARGET="$CAPTURE/target_window"
+# Every stage and every provider attempt is a span in the take's timing.jsonl
+# (shuush_timing: "Spans"), stamped on the wall clock here; the summary moves
+# it onto the monotonic clock with the other marks. Numbers and fixed labels
+# only: a value that is neither is dropped, so no words can get in.
+SPAN_DIR=""
+if [ "${PP_NO_HISTORY:-0}" != 1 ] && [ "${PP_SPEC_ROLE:-}" != segment ] && [[ "$TAKE" =~ ^[0-9]+$ ]] \
+   && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
+  SPAN_DIR=$CAPTURE
+fi
+now_wall() { printf -v "$1" '%d' "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))"; }
+span() {  # KIND START_WALL_MS END_WALL_MS [key=value ...]
+  [ -n "$SPAN_DIR" ] || return 0
+  local kind=$1 start=$2 end=$3 kv k v fields=""
+  shift 3
+  for kv in "$@"; do
+    k=${kv%%=*} v=${kv#*=}
+    [[ "$k" =~ ^[a-z_]{1,24}$ ]] || continue
+    if [[ "$v" =~ ^([0-9]{1,9}|null|true|false)$ ]]; then fields+=",\"$k\":$v"
+    elif [[ "$v" =~ ^[A-Za-z0-9_.:/-]{1,64}$ ]]; then fields+=",\"$k\":\"$v\""
+    fi
+  done
+  printf '{"take_id":"%s","event":"span","span":{"kind":"%s","start_wall_ms":%d,"end_wall_ms":%d%s}}\n' \
+    "$TAKE" "$kind" "$start" "$end" "$fields" >> "$SPAN_DIR/timing.jsonl" 2>/dev/null
+}
+gate_span() {  # START_WALL_MS VERDICT: one constrain-finish over an answer
+  local end
+  now_wall end
+  span stage "$1" "$end" name=gate verdict="$2"
+}
 # Do not send unchecked sentence fragments to the daemon before emit().
 if [ "${PP_ALLOW_STREAM_WITH_TAKE:-0}" != 1 ] && { [ -n "$TAKE" ] || [ -f "$TARGET" ]; }; then STREAM=0; fi
 # Asked only for a take that may still stream (a Python start, ~40 ms).
@@ -545,14 +574,18 @@ emit() {
     # (A gate that joined the text into the field already trimmed it.)
     [ "$JOINED" = 1 ] || { text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"; }
     # (A snippet, a private take, an edit and a shell command are typed exactly as they are.)
+    local f0 f1
+    now_wall f0
     if [ "$CLEANUP_REASON" = terminal_command ]; then
       :
     elif { [ "$VIA" = passthrough ] || [ "$VIA" = rules ]; } && [ "$MODE" != command ]; then
       text=$(printf '%s' "$text" | "${PY[@]}" "$GATE" fallback 2>/dev/null || printf '%s' "$text")
       [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
+      now_wall f1; span stage "$f0" "$f1" name=finish verdict=fallback
     elif [ "$VIA" != snippet ] && [ "$MODE" != command ] && [ "$FINISHED" != 1 ]; then
       text=$(printf '%s' "$text" | "${PY[@]}" "$GATE" finish 2>/dev/null || printf '%s' "$text")
       [ "${PP_JOIN:-0}" = 1 ] && JOINED=1
+      now_wall f1; span stage "$f0" "$f1" name=finish verdict=finish
     fi
     [ "${PP_NO_HISTORY:-0}" = 1 ] || [ "${PP_WORKER_CLEANUP:-0}" = 1 ] || [ "$JOINED" = 1 ] || smart_join
   fi
@@ -574,15 +607,11 @@ emit() {
     wall=$(( wall / 1000 ))
     if [ "${PP_WORKER_CLEANUP:-0}" = 1 ]; then
       # The delivery worker reads these back (monotonic) from the meta file.
+      # Nothing streamed: there is no first byte (its TTFB is null, not "done").
       CLEANUP_LAST_MS=$("${PY[@]}" "$SCRIPT_DIR/shuush_timing.py" now --wall-ms "$wall" 2>/dev/null || echo "")
-      [ -n "$CLEANUP_FIRST_MS" ] || CLEANUP_FIRST_MS="$CLEANUP_LAST_MS"
     fi
     if [ -n "$TAKE" ] && [ "$CAPTURE" != "$RT" ] && [ -d "$CAPTURE" ]; then
-      if [ -z "$CLEANUP_FIRST_MS" ] || [ "$CLEANUP_FIRST_MS" = "$CLEANUP_LAST_MS" ]; then
-        mark_bg "$CAPTURE" "$wall" cleanup_first_byte cleanup_last_byte
-      else
-        mark_bg "$CAPTURE" "$wall" cleanup_last_byte
-      fi
+      mark_bg "$CAPTURE" "$wall" cleanup_last_byte
     fi
   fi
   # Worker-cleanup mode (invoked by shuush_deliver.py): write cleanup metadata
@@ -917,6 +946,7 @@ fi
 
 # Single Python call runs private check, strip, snippet, hard_apply, app/screen/draft/sel/clip redaction, terms, and hints
 # The text goes through the environment, never argv (readable in /proc).
+now_wall PREP_T0
 if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DRAFT="$DRAFT_RAW" \
   PPX_SEL="$SEL_RAW" PPX_CLIP="$CLIP_RAW" PPX_CARET="$BEFORE_CARET" jq -nc \
   --arg mode "$MODE" --arg cls "$cls" --arg profile "$PROFILE_SAVED" --arg field "$FIELD_PATH" \
@@ -968,6 +998,8 @@ if PREP_JSON=$(PPX_RAW="$raw" PPX_TITLE="$title" PPX_SCREEN="$SCREEN_RAW" PPX_DR
   "x" + (.route_reason // "" | tostring),
   "x" + (.route // "local" | tostring)
 ] | @tsv' 2>/dev/null) && [ -n "$prep_tsv" ]; then
+  now_wall PREP_T1
+  span stage "$PREP_T0" "$PREP_T1" name=prepare
   IFS=$'\t' read -r why prep_empty has_snip snip_hit NUMBERS_ONLY HEARD prep_hard RAW_FRAMED \
     PP_TITLE_PAIR APP SCREEN DRAFT SEL_CTX CLIP_CTX CLIP_TERMS PP_SCREEN_TERMS HINTS \
     STYLE STYLE_GUIDE STYLE_SHOTS FIELD JOIN_KNOWN JOIN_BEFORE JOIN_AFTER USE_MODEL PP_NAMES VOCAB MEMORY \
@@ -1522,6 +1554,45 @@ request_curl() {
 
 attempt_gate() {
     printf '%(%T)T  attempt  id=%s provider=%s gate=%s\n' -1 "$ATTEMPT_ID" "$provider" "$1" >> "$PP_LOG"
+    attempt_span "$1"
+}
+
+# One provider turn as a span, once (shuush_timing "Spans"). The outcome
+# comes from the gate's verdict when there was an answer, else from how the
+# request ended: curl's 28, the stream's or chunk helper's timeout, or no
+# request at all (skipped).
+ATTEMPT_N=0
+ATTEMPT_OPEN=""
+attempt_open() {  # at the start of a provider turn
+    ATTEMPT_OPEN=1 ATTEMPT_PROVIDER=$provider ATTEMPT_START=$t_llm ATTEMPT_END=""
+    ATTEMPT_RC="" ATTEMPT_SENT="" ATTEMPT_TIMEOUT="" ATTEMPT_HELD="" ATTEMPT_LOAD_MS="" ATTEMPT_TTFB="" ATTEMPT_EXTRA=()
+}
+attempt_record() {  # PROVIDER START END OUTCOME [key=value ...]
+    ATTEMPT_N=$(( ATTEMPT_N + 1 ))
+    local provider_=$1 start=$2 end=$3 outcome=$4
+    shift 4
+    span attempt "$start" "$end" provider="$provider_" attempt="$ATTEMPT_N" outcome="$outcome" "$@"
+}
+attempt_span() {  # VERDICT
+    [ -n "$ATTEMPT_OPEN" ] || return 0
+    ATTEMPT_OPEN=""
+    local outcome partial=false end=${ATTEMPT_END:-}
+    [ -n "$end" ] || now_wall end
+    case "$1" in
+        accepted|command) outcome=ok ;;
+        restored) outcome=restored ;;
+        partial) outcome=restored partial=true ;;
+        rejected|rejected_invariants) outcome=guard ;;
+        *)
+            if [ -n "$ATTEMPT_HELD" ]; then outcome=restored partial=true   # kept back for a cloud answer
+            elif [ "$ATTEMPT_RC" = 28 ] || [ -n "$ATTEMPT_TIMEOUT" ]; then outcome="timeout"
+            elif [ -z "$ATTEMPT_RC$ATTEMPT_SENT" ]; then outcome=skipped
+            else outcome=error
+            fi ;;
+    esac
+    attempt_record "$ATTEMPT_PROVIDER" "$ATTEMPT_START" "$end" "$outcome" verdict="$1" partial=$partial \
+        ttfb_ms="${ATTEMPT_TTFB:-null}" ${ATTEMPT_LOAD_MS:+load_ms=$ATTEMPT_LOAD_MS} \
+        ${ATTEMPT_RC:+rc=$ATTEMPT_RC} "${ATTEMPT_EXTRA[@]}"
 }
 
 # One streamed call (see the STREAM note at the top). Returns 0 when text was
@@ -1572,6 +1643,11 @@ stream_call() {  # url key body
     fi
     printf '%(%T)T  attempt  id=%s provider=%s route=%s first_byte_mono_ms=%s last_byte_mono_ms=%s rc=%d transport=%s\n' \
         -1 "$ATTEMPT_ID" "$provider" "$route" "${CLEANUP_FIRST_MS:-0}" "${CLEANUP_LAST_MS:-0}" "$STREAM_RC" "$transport" >> "$PP_LOG"
+    ATTEMPT_RC=${ATTEMPT_RC:-0}
+    [ "$transport" != timeout ] || ATTEMPT_TIMEOUT=1
+    local after
+    after=$(jq -r '.first_byte_after_ms // empty' "$SDIR/stream_timing.json" 2>/dev/null)
+    [[ "$after" =~ ^[0-9]+$ ]] && ATTEMPT_TTFB=$(( t0 - ${ATTEMPT_START:-$t0} + after ))
     if [ -e "$SDIR/final.printed" ]; then
         STREAMED=1
         out=$(cat "$SDIR/final" 2>/dev/null)
@@ -1591,6 +1667,12 @@ parse_answer() {
 # one place every local caller takes them (shuush_speed.local_load): a request
 # that differs in any of them reloads the runner.
 LOCAL_LOAD="" LOCAL_LOAD_MODEL=""
+local_load_ms() {  # ANSWER: Ollama's load_duration (ns) as ms, for the attempt's span
+    local ms
+    ms=$(jq -r 'if (.load_duration | type) == "number" then (.load_duration / 1000000 | floor) else empty end' <<< "$1" 2>/dev/null)
+    [[ "$ms" =~ ^[0-9]+$ ]] && ATTEMPT_LOAD_MS=$ms
+    return 0
+}
 local_load() {  # MODEL
     [ -n "$LOCAL_LOAD" ] && [ "$LOCAL_LOAD_MODEL" = "$1" ] && return 0
     LOCAL_LOAD=$(PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" \
@@ -1639,7 +1721,9 @@ ${raw//'<|'/<}<|im_end|>
                 model:$m, prompt:$p, raw:true, stream:false, keep_alive:$load.keep_alive,
                 options:({temperature:0, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber),
                           stop:["<|im_end|>", "<|endoftext|>"]} + $load.options)}' \
-            | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/generate" --data-binary @- 2>/dev/null)
+            | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/generate" --data-binary @- 2>/dev/null) \
+            && ATTEMPT_RC=0 || ATTEMPT_RC=$?
+        local_load_ms "$answer"
         parse_answer "$answer" 'if .done_reason == "length" then empty else .response // empty end'
         CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}
         return
@@ -1648,7 +1732,9 @@ ${raw//'<|'/<}<|im_end|>
             messages:$msgs,
             stream:false, think:false, keep_alive:$load.keep_alive,
             options:({temperature:0, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)} + $load.options)}' \
-        | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null)
+        | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null) \
+        && ATTEMPT_RC=0 || ATTEMPT_RC=$?
+    local_load_ms "$answer"
     parse_answer "$answer" 'if .done_reason == "length" then empty else .message.content // empty end'
     CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}
 }
@@ -1679,6 +1765,7 @@ try_groq() {
     [ "$t" != 0.00 ] || return
     answer=$(request_curl proxy -fsS --connect-timeout 0.2 --max-time "$t" "$PP_GROQ_PROXY/openai/v1/chat/completions" \
         -H "Content-Type: application/json" --data-binary @- <<<"$body" 2>/dev/null) || rc=$?
+    ATTEMPT_RC=$rc
     if [ "$rc" = 0 ]; then
         parse_answer "$answer" '.choices[0].message.content // empty'
         return
@@ -1700,7 +1787,8 @@ try_groq() {
     answer=$(request_curl direct -fsS --connect-timeout 2 --max-time "$t" https://api.groq.com/openai/v1/chat/completions \
         ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$key") -H "Content-Type: application/json" \
-        -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$body" 2>/dev/null)
+        -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$body" 2>/dev/null) \
+        && ATTEMPT_RC=0 || ATTEMPT_RC=$?
     parse_answer "$answer" '.choices[0].message.content // empty'
     pool_note "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t0 ))"
 }
@@ -1747,7 +1835,8 @@ try_compat() {  # url key body [max_seconds]
     answer=$(request_curl "$route" -sS --fail-with-body --connect-timeout 2 --max-time "$t" "$1" \
         ${POOL_HDR:+-D "$POOL_HDR"} \
         -H @<(auth_header "$2") -H "Content-Type: application/json" \
-        -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$3" 2>/dev/null) || { error="$answer"; answer=""; }
+        -H "User-Agent: voxtype-postprocess/1.0" --data-binary @- <<<"$3" 2>/dev/null) \
+        && ATTEMPT_RC=0 || { ATTEMPT_RC=$?; error="$answer"; answer=""; }
     parse_answer "$answer" '.choices[0].message.content // empty'
     pool_note "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t0 ))" "$error"
 }
@@ -1816,7 +1905,7 @@ hedge_wanted() {
 local_helper() {  # dir delay_ms [cold [deadline_ms]]: start the local model (background)
   printf '%s' "$MESSAGES_LOCAL" > "$1/messages"
   printf '%s' "${RAW_FRAMED:-$raw}" > "$1/raw"
-  PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" \
+  PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" PP_SPAN_DIR="$SPAN_DIR" \
     python3 -I "$SCRIPT_DIR/shuush_local_hedge.py" "$1" "$PP_LOCAL_URL" "$PP_LOCAL_MODEL" "${4:-$TOTAL_DEADLINE_MS}" \
     --delay-ms "$2" --max-words "$PP_LOCAL_MAX_WORDS" --style "${STYLE:-}" --mode "$MODE" --cold "${3:-skip}" </dev/null >/dev/null 2>>"$PP_LOG" &
   HEDGE_LPID=$!
@@ -1829,9 +1918,13 @@ hedge_accept() {
   # heard words, and that must not win a race the other side could still win.
   out=$o
   sane || return 1
+  local g0
+  now_wall g0
   gated=$(printf '%s' "$o" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG") || {
+    gate_span "$g0" rejected_invariants
     printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$2" "$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))" >> "$PP_LOG"
     return 1; }
+  gate_span "$g0" checked
   out=$o
   if [ -n "$gated" ]; then
     [ "$gated" = "$o" ] || GATE_VERDICT=restored
@@ -1846,7 +1939,7 @@ kill_tree() {
   kill "$1" 2>/dev/null
 }
 hedged_call() {  # try_<cloud> raced against the local model
-  local hd fin rc g_done="" l_done="" l_rc="" g_ms="" l_ms="" winner="" gmodel="" greason="" l_held=""
+  local hd fin rc g_done="" l_done="" l_rc="" g_ms="" l_ms="" winner="" gmodel="" greason="" l_held="" g_rc="" g_timeout=""
   guard_private
   hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || { "$1"; return; }
   HEDGE_DONE=1
@@ -1858,7 +1951,7 @@ hedged_call() {  # try_<cloud> raced against the local model
     out=""
     "$1"
     printf '%s' "$out" > "$hd/cloud"
-    printf '%s\n%s\n' "$CLEANUP_MODEL" "$CLEANUP_REASON" > "$hd/cloud.meta"
+    printf '%s\n%s\n%s\n%s\n' "$CLEANUP_MODEL" "$CLEANUP_REASON" "${ATTEMPT_RC:-}" "${ATTEMPT_TIMEOUT:-}" > "$hd/cloud.meta"
   ) </dev/null >/dev/null 2>>"$PP_LOG" &
   local gpid=$!
   while [ -z "$winner" ] && { [ -z "$g_done" ] || [ -z "$l_done" ]; }; do
@@ -1877,7 +1970,7 @@ hedged_call() {  # try_<cloud> raced against the local model
         rm -rf "$hd"
         emit_private
       fi
-      { read -r gmodel; read -r greason; } < "$hd/cloud.meta" 2>/dev/null
+      { read -r gmodel; read -r greason; read -r g_rc; read -r g_timeout; } < "$hd/cloud.meta" 2>/dev/null
       [ -z "$greason" ] || CLEANUP_REASON=$greason
       if [ -s "$hd/cloud" ] && hedge_accept "$(cat "$hd/cloud")" "$provider"; then
         winner=$provider
@@ -1906,6 +1999,7 @@ hedged_call() {  # try_<cloud> raced against the local model
   # Counts only: who answered, and when.
   printf '%(%T)T  hedge  winner=%s cloud_ms=%s local_ms=%s local_rc=%s words=%d\n' \
     -1 "${winner:-none}" "${g_ms:--}" "${l_ms:--}" "${l_rc:--}" "$RAW_WORDS" >> "$PP_LOG"
+  hedge_spans "$hd"
   rm -rf "$hd"
   if [ -n "$winner" ]; then
     HEDGE_GATED=1
@@ -1914,6 +2008,47 @@ hedged_call() {  # try_<cloud> raced against the local model
     out=""
   fi
 }
+# Both sides of a race as spans: the loser here, the winner left to the
+# loop's verdict (ATTEMPT_*). Uses hedged_call's locals.
+hedge_spans() {  # DIR
+  local now g_end l_end g_out l_out cloud=$provider
+  now_wall now
+  g_end=$(( g_done ? t_llm + g_ms : now ))
+  l_end=$(( l_done ? t_llm + l_ms : now ))
+  local_counts "$1"
+  local l_start=${LC_START:-$l_end}
+  if [ -z "$g_done" ]; then g_out=cancelled
+  elif [ -s "$1/cloud" ]; then g_out=guard
+  elif [ "$g_rc" = 28 ] || [ -n "$g_timeout" ]; then g_out="timeout"
+  elif [ -z "$g_rc" ]; then g_out=skipped
+  else g_out=error
+  fi
+  if [ -z "$l_done" ] || [ "$l_rc" = 2 ] || [ -n "$l_held" ]; then l_out=cancelled
+  elif [ "$l_rc" = 3 ]; then l_out=skipped
+  elif [ "$l_rc" = 0 ]; then l_out=guard
+  elif [ "$LC_TIMEOUTS" != 0 ]; then l_out="timeout"
+  elif [ "$LC_ASKED" = 0 ]; then l_out=skipped
+  else l_out=error
+  fi
+  local l_extra=(ttfb_ms=null)
+  [ "$LC_CHUNKS" = 0 ] || l_extra+=("chunks=$LC_CHUNKS" "cleaned=$LC_CLEANED")
+  [ "$LC_LOAD" = 0 ] || l_extra+=("load_ms=$LC_LOAD")
+  [ -z "$l_held" ] || l_extra+=(partial=true)
+  if [ "$winner" != "$cloud" ]; then
+    attempt_record "$cloud" "$t_llm" "$g_end" "$g_out" ttfb_ms=null route=hedge ${g_rc:+rc=$g_rc}
+  else
+    ATTEMPT_PROVIDER=$cloud ATTEMPT_START=$t_llm ATTEMPT_END=$g_end ATTEMPT_RC=$g_rc ATTEMPT_EXTRA=(route=hedge)
+  fi
+  # A local side that never sent a request (still waiting out its delay, or
+  # the model not loaded) is no attempt, unless it said why (cold).
+  if [ "$winner" = local ]; then
+    ATTEMPT_PROVIDER=local ATTEMPT_START=$l_start ATTEMPT_END=$l_end ATTEMPT_RC="" ATTEMPT_SENT=1
+    ATTEMPT_LOAD_MS=${LC_LOAD#0} ATTEMPT_EXTRA=(route=hedge "${l_extra[@]:1}")
+  elif [ -n "$LC_START" ] || [ "$l_rc" = 3 ]; then
+    attempt_record local "$l_start" "$l_end" "$l_out" route=hedge "${l_extra[@]}"
+  fi
+  [ -n "$winner" ] || ATTEMPT_OPEN=""
+}
 # The local model alone, for a take too long to read in one go.
 local_chunked() {
   local hd
@@ -1921,17 +2056,38 @@ local_chunked() {
   hd=$(mktemp -d "$RT/pp-hedge.XXXXXX" 2>/dev/null) || return
   local_helper "$hd" 0 wait "$LOCAL_DEADLINE_MS"
   wait "$HEDGE_LPID"
+  local_counts "$hd"
+  local_counts_to_attempt
   [ -s "$hd/local" ] && out=$(cat "$hd/local")
   CLEANUP_MODEL=$PP_LOCAL_MODEL
   # Part of it as heard: a cloud fallback the route allows goes first, and
   # this answer is typed if it does not.
   if [ -n "$out" ] && [ -e "$hd/partial" ] && [ "$LOCAL_DEADLINE_MS" != "$TOTAL_DEADLINE_MS" ]; then
     LOCAL_PARTIAL=$out
+    ATTEMPT_HELD=1
     out=""
   fi
   rm -rf "$hd"
 }
 LOCAL_PARTIAL=""
+local_counts() {  # DIR: the chunk helper's counts (LC_*), for a span
+  LC_CHUNKS=0 LC_CLEANED=0 LC_ASKED=0 LC_TIMEOUTS=0 LC_LOAD=0 LC_START=""
+  read -r LC_START < "$1/started" 2>/dev/null
+  [[ "$LC_START" =~ ^[0-9]+$ ]] || LC_START=""
+  local tsv
+  tsv=$(jq -r '[.chunks, .cleaned, .asked, .timeouts, .load_ms] | map(tostring) | @tsv' "$1/local.json" 2>/dev/null) || return 0
+  IFS=$'\t' read -r LC_CHUNKS LC_CLEANED LC_ASKED LC_TIMEOUTS LC_LOAD <<<"$tsv"
+  [[ "$LC_CHUNKS$LC_CLEANED$LC_ASKED$LC_TIMEOUTS$LC_LOAD" =~ ^[0-9]+$ ]] \
+    || LC_CHUNKS=0 LC_CLEANED=0 LC_ASKED=0 LC_TIMEOUTS=0 LC_LOAD=0
+  return 0
+}
+local_counts_to_attempt() {  # the turn's span takes the helper's counts
+  [ "$LC_CHUNKS" = 0 ] || ATTEMPT_EXTRA+=("chunks=$LC_CHUNKS" "cleaned=$LC_CLEANED")
+  [ "$LC_ASKED" = 0 ] || ATTEMPT_SENT=1
+  [ "$LC_TIMEOUTS" = 0 ] || ATTEMPT_TIMEOUT=1
+  [ "$LC_LOAD" = 0 ] || ATTEMPT_LOAD_MS=$LC_LOAD
+  [ -z "$LC_START" ] || ATTEMPT_START=$LC_START
+}
 
 sound_clips_hold_stream
 GROQ_DEADLINE_MS=0
@@ -1955,6 +2111,7 @@ for provider in $PP_ORDER; do
     fi
     t_llm=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 ))
     ATTEMPT_ID="$$-$t_llm"
+    attempt_open
     out=""
     STREAM_RC=0
     GATE_VERDICT=accepted
@@ -1962,26 +2119,30 @@ for provider in $PP_ORDER; do
     POOL_KEY="" POOL_PROV="" CLEANUP_MODEL=""
     case "$provider" in
         local)
-            [ -z "$HEDGE_DONE" ] || continue
+            [ -z "$HEDGE_DONE" ] || { ATTEMPT_OPEN=""; continue; }
             if (( RAW_WORDS > PP_LOCAL_MAX_WORDS )) && [ "$MODE" != command ]; then local_chunked; else try_local; fi ;;
         groq|groq2|cerebras|opencode|mistral|openrouter)
             if [ "$PRIMARY" = local ] && [ "$MODE" != command ]; then
                 case "${PP_CLOUD_FALLBACK:-route}" in
                     0|off|never)
                         printf '%(%T)T  route  skip %s (cloud fallback off)\n' -1 "$provider" >> "$PP_LOG"
+                        ATTEMPT_OPEN=""
                         continue ;;
                     any|always) ;;
                     *)
                         if [ "${ROUTE_ALLOW_CLOUD:-0}" != 1 ]; then
                             printf '%(%T)T  route  skip %s (local-only take: %s)\n' -1 "$provider" "${ROUTE_REASON:-short}" >> "$PP_LOG"
+                            ATTEMPT_OPEN=""
                             continue
                         fi ;;
                 esac
             fi
             if hedge_wanted; then hedged_call "try_$provider"; else "try_$provider"; fi ;;
-        *) continue ;;
+        *) ATTEMPT_OPEN=""; continue ;;
     esac
-    LLM_MS=$(( ${EPOCHREALTIME//[!0-9]/} / 1000 - t_llm ))
+    t_end="" && now_wall t_end
+    LLM_MS=$(( t_end - t_llm ))
+    ATTEMPT_END=${ATTEMPT_END:-$t_end}
     if [ -n "$out" ] && [ -z "$CLEANUP_MODEL" ]; then
         case "$provider" in
             groq|groq2) CLEANUP_MODEL="${PP_GROQ_MODEL:-qwen/qwen3.8-27b}" ;;
@@ -2013,7 +2174,9 @@ for provider in $PP_ORDER; do
         continue
     fi
     if [ "$STREAMED" != 1 ] && [ -n "$out" ] && [ "$HEDGE_GATED" != 1 ]; then
+        now_wall g0
         if gated=$(printf '%s' "$out" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG"); then
+            gate_span "$g0" checked
             if [ -n "$gated" ]; then
                 [ "$gated" = "$out" ] || GATE_VERDICT=restored
                 [ "$gated" != "$out" ] && printf '%(%T)T  gate  restored heard words or spelling\n' -1 >> "$PP_LOG"
@@ -2021,6 +2184,7 @@ for provider in $PP_ORDER; do
                 FINISHED=1
             fi
         else
+            gate_span "$g0" rejected_invariants
             printf '%(%T)T  %s  rejected(invariants)  llm=%dms\n' -1 "$provider" "$LLM_MS" >> "$PP_LOG"
             out=""
             CLEANUP_REASON=rejected
@@ -2042,8 +2206,10 @@ for provider in $PP_ORDER; do
         [ "$STREAM_RC" = 12 ] && attempt_gate rejected || attempt_gate no_output
     fi
 done
+now_wall g0
 if [ -n "$LOCAL_PARTIAL" ] && [ "$MODE" != command ] \
    && gated=$(printf '%s' "$LOCAL_PARTIAL" | PP_HEARD="$raw" "${PY[@]}" "$GATE" constrain-finish - 2>>"$PP_LOG"); then
+    gate_span "$g0" checked
     provider=local
     out=${gated:-$LOCAL_PARTIAL}
     [ -z "$gated" ] || FINISHED=1

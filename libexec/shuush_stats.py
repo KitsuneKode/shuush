@@ -9,9 +9,12 @@ Prints latency percentiles overall and grouped by:
   - text length band (short <80c, medium 80-299c, long >=300c)
   - app family (terminal, editor, browser, chat, other, unknown)
 
-Handles both new rows (with per-stage monotonic `timing`, `delivery_method`,
-`app_family`) and legacy rows (which only recorded `pp_ms`, `llm_ms`, `mode`,
-`via`, and `clean`).
+The tables count only rows with per-stage monotonic `timing`. Legacy rows
+(only `pp_ms`, `llm_ms`, `mode`, `via`, `clean`) measured something else (the
+script's own run, not key up to text) and get their own line instead of
+being mixed in. `unexplained` is the part of key up to text that no stage or
+provider attempt covers (shuush_timing "Spans"); only takes recorded with
+spans have it.
 """
 from __future__ import annotations
 
@@ -33,7 +36,9 @@ STAGE_METRICS = (
     ("cleanup_ttfb_ms", "cleanup TTFB"),
     ("cleanup_ms", "cleanup total"),
     ("llm_ms", "LLM call"),
+    ("llm_all_ms", "all attempts"),
     ("delivery_ms", "delivery"),
+    ("unexplained_ms", "unexplained"),
 )
 
 
@@ -65,15 +70,17 @@ def summarize_values(values: list[int | float]) -> dict | None:
     }
 
 
+def _timed(row: dict) -> bool:
+    return isinstance(row.get("timing"), dict) and bool(row["timing"])
+
+
 def _row_metric(row: dict, key: str) -> int | None:
     timing = row.get("timing")
-    if isinstance(timing, dict) and isinstance(timing.get(key), (int, float)):
+    if isinstance(timing, dict) and type(timing.get(key)) in (int, float):
         v = int(timing[key])
         if v >= 0:
             return v
-    if key == "cleanup_ms" and isinstance(row.get("pp_ms"), (int, float)):
-        return max(0, int(row["pp_ms"]))
-    if key == "llm_ms" and isinstance(row.get("llm_ms"), (int, float)):
+    if key == "llm_ms" and type(row.get("llm_ms")) in (int, float):
         return max(0, int(row["llm_ms"]))
     return None
 
@@ -132,11 +139,12 @@ def compute_group(rows: list[dict]) -> dict:
 
 
 def analyze(rows: list[dict]) -> dict:
-    with_timing = sum(1 for r in rows if isinstance(r.get("timing"), dict) and r["timing"])
+    timed = [r for r in rows if _timed(r)]
+    legacy = [r for r in rows if not _timed(r)]
     by_method: dict[str, list[dict]] = defaultdict(list)
     by_band: dict[str, list[dict]] = defaultdict(list)
     by_family: dict[str, list[dict]] = defaultdict(list)
-    for r in rows:
+    for r in timed:
         by_method[_row_delivery_method(r)].append(r)
         by_band[_row_length_band(r)].append(r)
         by_family[_row_app_family(r)].append(r)
@@ -147,9 +155,16 @@ def analyze(rows: list[dict]) -> dict:
 
     return {
         "total": len(rows),
-        "with_stage_timing": with_timing,
-        "legacy_rows": len(rows) - with_timing,
-        "overall": compute_group(rows),
+        "with_stage_timing": len(timed),
+        "with_spans": sum(1 for r in timed if "unexplained_ms" in r["timing"]),
+        "unexplained_within_100ms": sum(1 for r in timed if type(r["timing"].get("unexplained_ms")) is int
+                                        and r["timing"]["unexplained_ms"] <= 100),
+        "legacy_rows": len(legacy),
+        "legacy": {
+            "pp_ms": summarize_values([max(0, int(r["pp_ms"])) for r in legacy if type(r.get("pp_ms")) in (int, float)]),
+            "llm_ms": summarize_values([max(0, int(r["llm_ms"])) for r in legacy if type(r.get("llm_ms")) in (int, float)]),
+        },
+        "overall": compute_group(timed),
         "by_delivery_method": {k: compute_group(by_method[k]) for k in method_order},
         "by_length_band": {k: compute_group(by_band[k]) for k in band_order if k in by_band},
         "by_app_family": {k: compute_group(by_family[k]) for k in family_order if k in by_family},
@@ -172,6 +187,7 @@ def _print_group_table(title: str, groups: dict[str, dict]) -> None:
         ("cleanup_ms", "cleanup"),
         ("llm_ms", "llm"),
         ("delivery_ms", "delivery"),
+        ("unexplained_ms", "unexplained"),
     )
     header = f"  {'Group':<22s} {'N':>5s}  " + "  ".join(f"{lbl:<23s}" for _, lbl in cols)
     print(header)
@@ -185,12 +201,18 @@ def format_report(report: dict, path: Path) -> str:
     lines: list[str] = []
     lines.append(
         f"Shuush latency stats ({path}): {report['total']} take(s) "
-        f"({report['with_stage_timing']} with per-stage timing, {report['legacy_rows']} legacy)"
+        f"({report['with_stage_timing']} with per-stage timing, {report.get('with_spans', 0)} of them with spans, "
+        f"{report['legacy_rows']} legacy)"
     )
     if report["total"] == 0:
         lines.append("  No takes recorded yet.")
         return "\n".join(lines)
-    lines.append("\nOverall stages (p50 / p90 / p95):")
+    legacy = report.get("legacy") or {}
+    if report["legacy_rows"]:
+        lines.append(
+            f"\nLegacy rows (not in the tables: the script's own run, not key up to text): "
+            f"{report['legacy_rows']}  pp {_fmt_triplet(legacy.get('pp_ms'))}  llm {_fmt_triplet(legacy.get('llm_ms'))}")
+    lines.append("\nOverall stages, timed rows only (p50 / p90 / p95):")
     overall_m = report["overall"]["metrics"]
     for key, label in STAGE_METRICS:
         st = overall_m.get(key)
@@ -201,6 +223,9 @@ def format_report(report: dict, path: Path) -> str:
             )
         else:
             lines.append(f"  {label:<18s}  — (not yet recorded)")
+    if report.get("with_spans"):
+        lines.append(f"\n  Unexplained wait within 100 ms: {report['unexplained_within_100ms']} of "
+                     f"{report['with_spans']} takes with spans")
     return "\n".join(lines)
 
 
@@ -240,7 +265,7 @@ def main(argv: list[str]) -> int:
         except Exception:
             pass
     print(format_report(report, path))
-    if report["total"] > 0:
+    if report["with_stage_timing"] > 0:
         _print_group_table("By delivery method", report["by_delivery_method"])
         _print_group_table("By text length band", report["by_length_band"])
         _print_group_table("By app family", report["by_app_family"])

@@ -291,16 +291,20 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
             ts = json.loads((take_dir / "timing.json").read_text()).get("timestamps_ms", {})
         except (OSError, ValueError):
             return False
-        return all(ev in ts for ev in shuush_timing.EVENTS)
+        return all(ev in ts for ev in STAMPED)
+    # Nothing streamed, so there is no first byte (TTFB null); the other six are stamped.
+    STAMPED = [ev for ev in shuush_timing.EVENTS if ev != "cleanup_first_byte"]
     wait_until(stamped)
 
-    # Verify per-take timing.json has all 7 monotonic timestamps in non-decreasing order.
+    # Verify per-take timing.json has the monotonic timestamps in non-decreasing order.
     timing_doc = json.loads((take_dir / "timing.json").read_text())
     ts = timing_doc["timestamps_ms"]
-    for ev in shuush_timing.EVENTS:
+    for ev in STAMPED:
         assert ev in ts, f"missing event {ev} in {ts}"
-    ordered = [ts[ev] for ev in shuush_timing.EVENTS]
+    assert "cleanup_first_byte" not in ts and timing_doc["durations_ms"]["cleanup_ttfb_ms"] is None
+    ordered = [ts[ev] for ev in STAMPED]
     assert ordered == sorted(ordered), f"timestamps out of order: {ts}"
+    assert "unexplained_ms" in timing_doc["durations_ms"]
     assert timing_doc["durations_ms"]["release_tail_ms"] >= 20
     assert timing_doc["app_family"] == "terminal"
 
@@ -334,12 +338,15 @@ def test_step0_per_take_timing_and_stats_latency_daemon_mode(tmp_path: Path) -> 
 
     txt = run_cmd(env, str(ROOT / "bin/shuush"), "stats", "latency").stdout
     assert "By delivery method" in txt and "By text length band" in txt and "By app family" in txt
-    assert "paste" in txt and "stream_type" in txt and "legacy (unrecorded)" in txt
+    assert "paste" in txt and "stream_type" in txt and "legacy (unrecorded)" not in txt
+    assert "Legacy rows (not in the tables" in txt
     assert "short (<80c)" in txt and "medium (80-299c)" in txt and "long (>=300c)" in txt
     assert "terminal" in txt and "browser" in txt and "editor" in txt
 
     js = json.loads(run_cmd(env, str(ROOT / "bin/shuush"), "stats", "latency", "--json").stdout)
     assert js["total"] == 4 and js["with_stage_timing"] == 3 and js["legacy_rows"] == 1
+    assert js["legacy"]["pp_ms"]["p50"] == 500 and js["overall"]["count"] == 3
+    assert "legacy (unrecorded)" not in js["by_delivery_method"]
     assert js["by_delivery_method"]["paste"]["metrics"]["delivery_ms"]["p50"] == 45
     assert js["by_app_family"]["editor"]["metrics"]["cleanup_ttfb_ms"]["p50"] == 180
     assert js["by_length_band"]["long (>=300c)"]["count"] == 1

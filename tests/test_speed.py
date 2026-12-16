@@ -766,17 +766,21 @@ def test_the_script_still_marks_every_stage(tmp_path, box, model):
     rt, take = make_take(tmp_path)
     run_final(box, "we need to fix the login page today and the button too", take, PP_SPECULATIVE="0")
     deadline = time.monotonic() + 5
-    want = {"transcript_ready", "cleanup_first_byte", "cleanup_last_byte", "delivery_start"}
+    want = {"transcript_ready", "cleanup_last_byte", "delivery_start"}
     seen = {}
     while time.monotonic() < deadline:
         if (take / "timing.jsonl").exists():
-            seen = {json.loads(line)["event"]: json.loads(line)["mono_ms"]
-                    for line in (take / "timing.jsonl").read_text().splitlines()}
+            seen = {rec["event"]: rec["mono_ms"]
+                    for rec in map(json.loads, (take / "timing.jsonl").read_text().splitlines()) if "mono_ms" in rec}
         if want <= set(seen):
             break
         time.sleep(0.05)
     assert want <= set(seen)
     assert seen["transcript_ready"] <= seen["cleanup_last_byte"] <= seen["delivery_start"]
+    # Nothing streamed: no first byte, so its TTFB is null rather than "when it was done".
+    assert "cleanup_first_byte" not in seen
+    timing = _load_module("shuush_timing_t", LIBEXEC / "shuush_timing.py")
+    assert timing.summarize(take, write_file=False)["durations_ms"]["cleanup_ttfb_ms"] is None
 
 
 def test_two_quick_pastes_give_back_the_users_clipboard(tmp_path, monkeypatch):

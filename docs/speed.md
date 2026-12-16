@@ -40,6 +40,38 @@ Neither delivery path puts the first cleaned sentence in the field early today:
 - **The daemon** (default) streams a cleanup only for a take without a Shuush take id (`daemon.rs`: `self.take.is_none()`). Every Shuush take has one, so it is buffered and delivered once, after the focus check. A preedit field gets one commit; a long take gets one paste. Streaming there needs a fork change (stream an identified take, with the target check per piece).
 - **Shuush's delivery** (`PP_DELIVERY=shuush`, off) streams only when a take has ≥60 words *and* ≤300 characters. Sixty words is about 330 characters, so this almost never happens.
 
+## Every attempt is a span (2026-12-17)
+
+Each take's `takes/<id>/timing.jsonl` now holds a span per stage and per
+provider attempt, beside the seven marks. `shuush_timing.summarize` puts them
+on one monotonic clock (the cleanup stamps the wall clock; the summary moves
+it over) and writes them to `timing.json`; history rows carry the compact form
+under `timing`:
+
+- `attempts`: one per provider turn, failed ones too: `provider`, `attempt`
+  (its number in the take), `ms`, `outcome` (`ok`, `restored`, `guard`,
+  `timeout`, `error`, `cancelled`, `skipped`), `load_ms` (Ollama's
+  `load_duration`, when the answer had one), `ttfb_ms` (`null` unless it
+  streamed), `rc` (curl's), `chunks`/`cleaned` for a long take the chunk
+  helper cleaned, `route: hedge` for both sides of a race. Each chunk request
+  is its own `request` span inside the attempt.
+- `llm_all_ms`: the time any attempt was running. `llm_ms` stays the
+  answer that was typed, as before.
+- `spec`: what speculation had at the stop: `stopped` (why it stopped, or
+  `none`), `clauses`, `clauses_standing` (clause lines still the start of the
+  transcript), `segments_done`/`_failed`/`_retried`, `words_reused` of
+  `words_total`.
+- `cleanup_ttfb_ms: null` when nothing streamed (it used to equal the whole
+  cleanup).
+- `unexplained_ms` = `release_to_text_ms` − the time some span covers (ears:
+  key up to transcript; prepare; stitch; each attempt; each gate; finish;
+  delivery). Spans overlap in a race, so this is their union, not a sum.
+
+`shuush stats latency` counts only timed rows in its tables (legacy rows get
+one line of their own), adds an `unexplained` column and says how many takes
+kept it within 100 ms. Spans hold numbers and fixed labels only: a value that
+is neither is dropped before it is written.
+
 ## What this branch adds
 
 ### 1. Already-clean takes skip the model (on; `PP_SKIP_CLEAN=0` turns it off)

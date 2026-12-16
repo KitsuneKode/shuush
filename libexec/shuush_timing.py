@@ -13,6 +13,16 @@ Events tracked per take:
   - cleanup_last_byte    last byte produced by cleanup
   - delivery_start       delivery handed to the output driver (or daemon stdout)
   - delivery_done        delivery completed (driver finished or receipt received)
+
+Spans (`{"event": "span", "span": {...}}` lines): one per stage or provider
+attempt, each with its start and end on the same monotonic clock (shell
+callers stamp the wall clock and the summary moves it over). An attempt says
+its provider, its number in the take, its outcome (ok, restored, guard,
+timeout, error, cancelled), Ollama's load time when the answer had one, and
+its first byte (null when nothing streamed). The summary adds the stages the
+marks already bound (ears: key up to transcript; delivery) and
+`unexplained_ms`: release to text minus the time some span covers. Numbers
+and fixed labels only, never words.
 """
 from __future__ import annotations
 
@@ -69,6 +79,16 @@ CHAT_PREFIXES = (
     "signal", "beeper", "ferdium", "franz", "element", "cinny", "armcord",
 )
 
+SPAN_KINDS = frozenset("stage attempt request spec spec_attempt".split())
+SPAN_OUTCOMES = frozenset("ok restored guard timeout error cancelled skipped".split())
+SPAN_LABEL = re.compile(r"[A-Za-z0-9_.:/-]{1,64}")
+SPAN_NUMBERS = (
+    "attempt", "load_ms", "ttfb_ms", "chunk", "chunks", "cleaned", "rc", "segments", "segments_done",
+    "segments_failed", "segments_retried", "clauses", "clauses_standing", "words_reused", "words_total",
+    "words_kept", "excluded", "wait_ms",
+)
+SPAN_LABELS = ("name", "provider", "outcome", "route", "stopped", "stop_reason", "verdict", "source")
+
 LENGTH_BANDS = (
     ("short (<80c)", 0, 80),
     ("medium (80-299c)", 80, 300),
@@ -120,6 +140,51 @@ def _write_line(path: Path, payload: dict) -> None:
         os.write(fd, line)
     finally:
         os.close(fd)
+
+
+def _clean_span(raw: dict, offset: int) -> dict | None:
+    """A span line as the summary keeps it: its kind, start and end on the
+    monotonic clock (`offset` moves shell stamps over), and only known
+    numbers and labels."""
+    kind = raw.get("kind")
+    if kind not in SPAN_KINDS:
+        return None
+    start, end = raw.get("start_ms"), raw.get("end_ms")
+    if start is None and isinstance(raw.get("start_wall_ms"), (int, float)):
+        start = int(raw["start_wall_ms"]) + offset
+    if end is None and isinstance(raw.get("end_wall_ms"), (int, float)):
+        end = int(raw["end_wall_ms"]) + offset
+    if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or end < start:
+        return None
+    span: dict = {"kind": kind, "start_ms": int(start), "end_ms": int(end), "ms": int(end) - int(start)}
+    for key in SPAN_LABELS:
+        value = raw.get(key)
+        if isinstance(value, str) and SPAN_LABEL.fullmatch(value):
+            span[key] = value
+    if span.get("outcome") not in SPAN_OUTCOMES:
+        span.pop("outcome", None)
+    for key in SPAN_NUMBERS:
+        value = raw.get(key)
+        if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+            span[key] = int(value)
+    if "ttfb_ms" in raw and raw["ttfb_ms"] is None:
+        span["ttfb_ms"] = None
+    if type(raw.get("partial")) is bool:
+        span["partial"] = raw["partial"]
+    return span
+
+
+def record_span(take_dir: Path | str, span: dict, *, take_id: str | None = None) -> None:
+    """Append one span (start_ms/end_ms on this monotonic clock) to the take's timing.jsonl."""
+    d = Path(take_dir)
+    if not d.is_dir():
+        return
+    clean = _clean_span(span, 0)
+    if clean is None:
+        return
+    clean.pop("ms", None)
+    tid = take_id or (d.name if re.fullmatch(r"[0-9]+", d.name) else "")
+    _write_line(d / "timing.jsonl", {"take_id": tid, "event": "span", "span": clean})
 
 
 def record_events(
@@ -179,7 +244,8 @@ def _outcome_record(rec: dict) -> dict:
 
 
 def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
-    """Read timing.jsonl from take_dir into (timestamps_ms, merged_meta)."""
+    """Read timing.jsonl from take_dir into (timestamps_ms, merged_meta); its
+    spans go in meta["spans"]."""
     d = Path(take_dir)
     jpath = d / "timing.jsonl"
     ts: dict[str, int] = {}
@@ -191,6 +257,8 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
     except OSError:
         return ts, meta
     take_outcome = {}
+    spans: list[dict] = []
+    offset = mono_ms() - time.time_ns() // 1_000_000
     for line in lines:
         line = line.strip()
         if not line:
@@ -205,6 +273,11 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
         if ev == "take_outcome":
             take_outcome = _outcome_record(rec)
             continue
+        if ev == "span":
+            span = _clean_span(rec.get("span") if isinstance(rec.get("span"), dict) else {}, offset)
+            if span:
+                spans.append(span)
+            continue
         val = rec.get("mono_ms")
         if isinstance(ev, str) and ev in EVENTS and isinstance(val, (int, float)):
             # Keep the first timestamp for start-like events and the latest for end-like events.
@@ -216,9 +289,45 @@ def read_events(take_dir: Path | str) -> tuple[dict[str, int], dict]:
         if isinstance(m, dict):
             meta.update(m)
     meta.pop("take_outcome", None)
+    meta.pop("spans", None)
     if take_outcome:
         meta["take_outcome"] = take_outcome
+    if spans:
+        meta["spans"] = sorted(spans, key=lambda x: (x["start_ms"], x["end_ms"]))
     return ts, meta
+
+
+def stage_spans(ts: dict[str, int]) -> list[dict]:
+    """The stages the marks bound on their own: the ears (key up to the
+    transcript: release tail and final pass, inside the engine) and delivery."""
+    out = []
+    for name, a, b in (("ears", "key_release", "transcript_ready"), ("delivery", "delivery_start", "delivery_done")):
+        if a in ts and b in ts and 0 <= ts[b] - ts[a] <= 3_600_000:
+            out.append({"kind": "stage", "name": name, "start_ms": ts[a], "end_ms": ts[b], "ms": ts[b] - ts[a]})
+    return out
+
+
+def covered_ms(spans: list[dict], start: int, end: int) -> int:
+    """How much of [start, end] at least one span covers. Spans overlap (a
+    hedge runs two providers at once; a chunk sits inside its attempt), so
+    this is the union, not a sum."""
+    total, reach = 0, start
+    for span in sorted(spans, key=lambda x: x["start_ms"]):
+        a, b = max(span["start_ms"], reach), min(span["end_ms"], end)
+        if b > a:
+            total += b - a
+            reach = b
+    return total
+
+
+def explain(ts: dict[str, int], spans: list[dict]) -> dict:
+    """release_to_text_ms, explained_ms and unexplained_ms: the wait from key
+    up to text in the field that no stage or attempt accounts for."""
+    a, b = ts.get("key_release"), ts.get("delivery_done")
+    if a is None or b is None or not 0 <= b - a <= 3_600_000:
+        return {}
+    explained = covered_ms(stage_spans(ts) + list(spans), a, b)
+    return {"release_to_text_ms": b - a, "explained_ms": explained, "unexplained_ms": b - a - explained}
 
 
 def compute_durations(ts: dict[str, int]) -> dict[str, int]:
@@ -282,12 +391,19 @@ def summarize(
     d_method = delivery_method or str(meta.get("delivery_method") or "")
     a_class = app_class or str(meta.get("app_class") or "")
     a_family = classify_app_family(a_class, mode=mode)
-    durations = compute_durations(ts)
+    durations: dict = compute_durations(ts)
+    if "cleanup_last_byte" in ts and "cleanup_first_byte" not in ts:
+        durations["cleanup_ttfb_ms"] = None   # nothing streamed: there was no first byte
+    spans = meta.get("spans") or []
+    if spans:   # a take from before spans were recorded has nothing to explain its gaps with
+        durations.update(explain(ts, spans))
     doc: dict = {
         "take_id": take_id,
         "timestamps_ms": ts,
         "durations_ms": durations,
     }
+    if spans:
+        doc["spans"] = stage_spans(ts) + spans
     if take_outcome:
         doc["take_outcome"] = take_outcome
     if d_mode:
@@ -329,6 +445,16 @@ def compact_for_history(summary: dict) -> dict:
     stages = take_outcome.get("stages_ms", {})
     if "stop_to_transcript_ms" in stages:
         out["stop_to_transcript_ms"] = stages["stop_to_transcript_ms"]
+    spans = summary.get("spans") or []
+    attempts = [{k: v for k, v in sp.items() if k not in ("kind", "start_ms", "end_ms")}
+                for sp in spans if sp.get("kind") == "attempt"]
+    if attempts:
+        out["attempts"] = attempts
+        out["llm_all_ms"] = covered_ms([sp for sp in spans if sp.get("kind") == "attempt"],
+                                       min(sp["start_ms"] for sp in spans), max(sp["end_ms"] for sp in spans))
+    spec = next((sp for sp in spans if sp.get("kind") == "spec"), None)
+    if spec:
+        out["spec"] = {k: v for k, v in spec.items() if k not in ("kind", "start_ms", "end_ms")}
     return out
 
 
@@ -358,6 +484,11 @@ def main(argv: list[str]) -> int:
     p_mark.add_argument("--take-id", default="")
     p_mark.add_argument("--kv", action="append", default=[])
 
+    p_span = sub.add_parser("span", help="append one span (JSON, times on this monotonic clock) to take_dir/timing.jsonl")
+    p_span.add_argument("take_dir")
+    p_span.add_argument("json")
+    p_span.add_argument("--take-id", default="")
+
     p_sum = sub.add_parser("summarize", help="summarize take_dir/timing.jsonl to timing.json")
     p_sum.add_argument("take_dir")
     p_sum.add_argument("--take-id", default="")
@@ -378,6 +509,14 @@ def main(argv: list[str]) -> int:
         ts = a.ts if a.ts is not None or a.wall_ms is None else from_wall_ms(a.wall_ms)
         t = record_events(a.take_dir, valid, ts_ms=ts, meta=meta or None, take_id=a.take_id or None)
         print(t)
+        return 0
+    if a.cmd == "span":
+        try:
+            span = json.loads(a.json)
+        except ValueError:
+            return 2
+        if isinstance(span, dict):
+            record_span(a.take_dir, span, take_id=a.take_id or None)
         return 0
     if a.cmd == "summarize":
         doc = summarize(

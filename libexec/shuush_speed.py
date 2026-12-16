@@ -701,12 +701,59 @@ def wait_for_pending(take_dir: Path, final_raw: str, wait_ms: int, limit: int | 
         time.sleep(0.02)
 
 
-def stitch(take_dir: Path, final_raw: str, mode: str = "default", cls: str = "") -> dict | None:
-    """The plan for the take at stop, or None when nothing is reused."""
+def spec_report(state: dict, final_raw: str) -> dict:
+    """What speculation had for the take at stop, in counts (the spec span)."""
+    segs = state.get("segments") or []
+    lines = [x for x in state.get("clauses") or [] if isinstance(x, str)]
+    return {
+        "stopped": state.get("stopped") or "", "source": state.get("source") or "live",
+        "segments": len(segs), "segments_done": sum(1 for x in segs if x.get("status") == "done"),
+        "segments_failed": sum(1 for x in segs if x.get("status") == "failed"),
+        "segments_retried": sum(1 for x in segs if x.get("retried")),
+        "excluded": sum(1 for x in segs if x.get("status") == "excluded"),
+        "clauses": len(lines), "clauses_standing": sum(1 for _ in _matching(final_raw, lines)) if lines else 0,
+        "words_reused": 0, "words_total": len(keys(final_raw)),
+    }
+
+
+def record_spec_spans(take_dir: Path, report: dict, t0: int, t1: int) -> None:
+    """The stop's look at speculation as a span, and each segment the model
+    ran while the take recorded as a spec_attempt span (one clock: mono_ms).
+    Counts and labels only."""
+    try:
+        sys.path.insert(0, str(LIBEXEC))
+        import shuush_timing
+
+        stopped = report.get("stopped") or ""
+        span = {"kind": "spec", "start_ms": t0, "end_ms": t1, "stopped": stopped or "none",
+                **{k: v for k, v in report.items() if k != "stopped" and isinstance(v, (int, str))}}
+        shuush_timing.record_span(take_dir, span)
+        seen = set()
+        for seg in report.get("_segments") or []:
+            a, b = seg.get("t0"), seg.get("t1") or t1
+            if not isinstance(a, int) or not isinstance(b, int) or (a, b) in seen:
+                continue
+            seen.add((a, b))
+            outcome = {"done": "ok", "failed": "error", "stale": "cancelled", "excluded": "skipped",
+                       "kept": "restored"}.get(seg.get("status"), "cancelled")
+            shuush_timing.record_span(take_dir, {"kind": "spec_attempt", "start_ms": a, "end_ms": max(a, b),
+                                                 "outcome": outcome, "provider": seg.get("via") or "",
+                                                 "attempt": 1 + int(bool(seg.get("retried")))})
+    except Exception:  # noqa: BLE001 - timing never costs the take its words
+        pass
+
+
+def stitch(take_dir: Path, final_raw: str, mode: str = "default", cls: str = "",
+           report: dict | None = None) -> dict | None:
+    """The plan for the take at stop, or None when nothing is reused.
+    `report` gets the counts for the take's spec span."""
     take_dir = Path(take_dir)
+    report = report if report is not None else {}
     if mode == "command" or is_private(take_dir) or not (spec_dir(take_dir) / "state.json").is_file():
         return None
     state = load_state(take_dir)
+    report.update(spec_report(state, final_raw))
+    report["_segments"] = list(state.get("segments") or [])
     if state.get("stopped") in ("private", "layout"):
         return None
     limit = None
@@ -717,10 +764,11 @@ def stitch(take_dir: Path, final_raw: str, mode: str = "default", cls: str = "")
         limit = clause_prefix_words(final_raw, lines)
         if limit < len(keys(" ".join(lines))):
             print(f"{time.strftime('%T')}  spec  clause lines matching the transcript: "
-                  f"{sum(1 for _ in _matching(final_raw, lines))} of {len(lines)}", file=sys.stderr)
+                  f"{report['clauses_standing']} of {len(lines)}", file=sys.stderr)
     p = wait_for_pending(take_dir, final_raw, setting_int("PP_SPEC_WAIT_MS", 80), limit)
     if not p["reused"] or is_private(take_dir):
         return None
+    report["words_reused"] = p["reused_words"]
     sys.path.insert(0, str(LIBEXEC))
     import voxtype_pp_gate as gate  # noqa: E402
 
@@ -1228,7 +1276,13 @@ def main(argv: list[str]) -> int:
     if cmd == "stitch" and len(argv) >= 3:
         mode = argv[3] if len(argv) > 3 else "default"
         cls = argv[4] if len(argv) > 4 else ""
-        p = stitch(Path(argv[2]), os.environ.get("PPX_RAW", ""), mode, cls)
+        report: dict = {}
+        t0 = mono_ms()
+        p = stitch(Path(argv[2]), os.environ.get("PPX_RAW", ""), mode, cls, report=report)
+        if report and not is_private(Path(argv[2])):
+            if not p:
+                report["words_reused"] = 0
+            record_spec_spans(Path(argv[2]), report, t0, mono_ms())
         if not p:
             return 1
         print(json.dumps(p, ensure_ascii=False))
