@@ -40,6 +40,38 @@ Neither delivery path puts the first cleaned sentence in the field early today:
 - **The daemon** (default) streams a cleanup only for a take without a Shuush take id (`daemon.rs`: `self.take.is_none()`). Every Shuush take has one, so it is buffered and delivered once, after the focus check. A preedit field gets one commit; a long take gets one paste. Streaming there needs a fork change (stream an identified take, with the target check per piece).
 - **Shuush's delivery** (`PP_DELIVERY=shuush`, off) streams only when a take has ≥60 words *and* ≤300 characters. Sixty words is about 330 characters, so this almost never happens.
 
+## Every attempt is a span (2026-12-17)
+
+Each take's `takes/<id>/timing.jsonl` now holds a span per stage and per
+provider attempt, beside the seven marks. `shuush_timing.summarize` puts them
+on one monotonic clock (the cleanup stamps the wall clock; the summary moves
+it over) and writes them to `timing.json`; history rows carry the compact form
+under `timing`:
+
+- `attempts`: one per provider turn, failed ones too: `provider`, `attempt`
+  (its number in the take), `ms`, `outcome` (`ok`, `restored`, `guard`,
+  `timeout`, `error`, `cancelled`, `skipped`), `load_ms` (Ollama's
+  `load_duration`, when the answer had one), `ttfb_ms` (`null` unless it
+  streamed), `rc` (curl's), `chunks`/`cleaned` for a long take the chunk
+  helper cleaned, `route: hedge` for both sides of a race. Each chunk request
+  is its own `request` span inside the attempt.
+- `llm_all_ms`: the time any attempt was running. `llm_ms` stays the
+  answer that was typed, as before.
+- `spec`: what speculation had at the stop: `stopped` (why it stopped, or
+  `none`), `clauses`, `clauses_standing` (clause lines still the start of the
+  transcript), `segments_done`/`_failed`/`_retried`, `words_reused` of
+  `words_total`.
+- `cleanup_ttfb_ms: null` when nothing streamed (it used to equal the whole
+  cleanup).
+- `unexplained_ms` = `release_to_text_ms` − the time some span covers (ears:
+  key up to transcript; prepare; stitch; each attempt; each gate; finish;
+  delivery). Spans overlap in a race, so this is their union, not a sum.
+
+`shuush stats latency` counts only timed rows in its tables (legacy rows get
+one line of their own), adds an `unexplained` column and says how many takes
+kept it within 100 ms. Spans hold numbers and fixed labels only: a value that
+is neither is dropped before it is written.
+
 ## What this branch adds
 
 ### 1. Already-clean takes skip the model (on; `PP_SKIP_CLEAN=0` turns it off)
@@ -50,15 +82,17 @@ History: it fires on 18 of 337 model takes (5%, all short). The model changed 2 
 
 ### 2. Speculative cleanup while you speak (`PP_SPECULATIVE=1`, off by default)
 
-`voxtype-toggle.sh` starts `shuush_speed.py spawn` at record start. It never runs for a private take, a command-mode take or spoken layout ("number one", "bullet", "table", "new line").
+`voxtype-toggle.sh` starts `shuush_speed.py spawn` at record start. It never runs for a private take or a command-mode take. Spoken layout or structure ("number one", "bullet", "table", "new line", a colon, a slash, a path, a version) keeps only the clause that has it from the model (2026-12-17: it used to stop speculation for the whole take, and 3 of the 8 long takes that lost it all stopped that way).
 
 - **Rolling.** About every 20 words (at most 3 calls a minute, 8 a take), it cleans from the end of what is already cleaned to 3 words behind the live edge. It runs the real `voxtype-postprocess.sh` in worker mode with a scratch take directory: the same prompt, context, gate, vocabulary and privacy checks, and the first provider only. The text cleaned so far goes in as `<draft>`.
 - **Sentence by sentence.** Of each answer, the sentences before the last are kept. Each is aligned back to the transcript words it came from. The last sentence may not be finished yet, so its words go into the next chunk. Transcripts usually come without punctuation: the model decides where sentences end.
 - **At the key-up.** The toggle's `key_release` mark triggers one more look, now including the last sentence. A second look runs alongside if words arrive during the release tail.
-- **At stop** (`speed_context` in `voxtype-postprocess.sh`), `stitch` reuses cleaned sentences, in order, whose words the final pass left exactly as they were. Only the rest goes to the model, with the reused text as `<draft>`.
+- **A segment the model fails** is tried once more by the next one (`retried`); failed again, its words keep what was heard (`kept`) and the clauses after it go on (2026-12-17: one failure used to end speculation for the take, 5 of the 8).
+- **At stop** (`speed_context` in `voxtype-postprocess.sh`), `stitch` reuses every cleaned segment that still stands, not only a prefix: its words are the final pass's at the place it covers (from clauses: inside clause lines found verbatim), with no new quote or path in them. Excluded and kept clauses give their heard words through the rules (the gate's `prepare` and `fallback`), as a take the rules finish is typed. Only the rest goes to the model, with the reused text as `<draft>`.
   - Nothing is left: no model call (`via: spec`).
   - A final chunk already cleaning exactly the remaining words gets up to `PP_SPEC_WAIT_MS` (80) to finish.
-  - Revised words in a settled sentence, a correction at the boundary, or newly detected quotes or code send the whole take through cleanup.
+  - Revised words, a segment and its neighbour across a correction ("no wait", "I meant"), and a last segment whose question mark changed are cleaned again: at the end with the tail; in the middle side by side through the cleanup in worker mode, within `PP_SPEC_GAP_MS` (1500), or they keep their heard words. Excluded or kept clauses at the end are finished whole with the tail.
+  - Nothing cleaned that still stands, a snippet in a kept clause, or a field that turns private while the stop looks: the whole take goes through cleanup, as before.
 
 Replayed on history, key-up → text in field, ms (`tests/bench_speed.py --runs 8`). The "revised" column is the share of sentences whose words the final pass changed. That share is not recorded yet; the `spec` lines in `pp.log` will show it once this is on.
 
@@ -180,6 +214,7 @@ Hex pastes the instant you let go because recognition streams and its default cl
 | `PP_SPEC_MIN_TAKE_WORDS` | `4` | Minimum for a first speculative request at key-up |
 | `PP_SPEC_PAUSE_MS` | `600` | A pause this long sends a chunk of 8+ words |
 | `PP_SPEC_WAIT_MS` | `80` | Longest wait at stop for a final chunk cleaning exactly the remaining words |
+| `PP_SPEC_GAP_MS` | `1500` | At stop, longest wait for a revised clause in the middle to be cleaned again (else its heard words) |
 | `PP_SPEC_PROVIDER` | `primary` | Use the first configured provider, or set `local` to keep speculative requests off cloud quota |
 | `PP_SPEC_BUDGET_MS` | `4000` | Time limit for one speculative call |
 | `PP_SPEC_SOURCE` | `auto` | `clauses` (the fork's clauses.txt), `live` (the preview), `auto` (clauses when the daemon writes them) |

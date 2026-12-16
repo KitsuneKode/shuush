@@ -47,22 +47,22 @@ def prime_endpoint(model: str) -> str:
 def prime_body(model: str, config: str | None = None) -> bytes:
     import shuush_speed as speed
 
-    keep_alive = speed.local_keep_alive(env_text=config)
+    load = speed.local_load(model, env_text=config)
     if speed.is_s1_mini(model):
         return json.dumps({
             "model": model,
             "prompt": speed.s1_prompt("Ready.", style="default", mode="default"),
             "raw": True,
             "stream": False,
-            "keep_alive": keep_alive,
-            "options": {"temperature": 0, "num_ctx": 2048, "num_predict": 1,
-                        "stop": ["<|im_end|>", "<|endoftext|>"], **speed.local_gpu_option(config)},
+            "keep_alive": load["keep_alive"],
+            "options": {"temperature": 0, "num_predict": 1,
+                        "stop": ["<|im_end|>", "<|endoftext|>"], **load["options"]},
         }).encode()
     messages = json.loads(PREFIX.read_text())
     messages.append({"role": "user", "content": "<dictation>Ready.</dictation>"})
     return json.dumps({
-        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": keep_alive,
-        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1, **speed.local_gpu_option(config)},
+        "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": load["keep_alive"],
+        "options": {"temperature": 0, "num_predict": 1, **load["options"]},
     }).encode()
 
 

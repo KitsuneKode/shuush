@@ -401,6 +401,8 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
             return _timing.mono_ms()
         return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
 
+    started_mono = _now_mono()
+
     def _flush_timing(transport: str = "ok") -> None:
         if last_byte_mono is not None and timing_dir and _timing is not None:
             try:
@@ -412,6 +414,7 @@ def run(url: str, body: dict, raw: str, key: str, marker: str | None = None) -> 
                 payload = {"model": reported_model, "transport": transport}
                 if first_byte_mono is not None:
                     payload["cleanup_first_byte"] = first_byte_mono
+                    payload["first_byte_after_ms"] = max(0, first_byte_mono - started_mono)
                 if last_byte_mono is not None:
                     payload["cleanup_last_byte"] = last_byte_mono
                 with open(timing_out, "w", encoding="utf-8") as tf:
