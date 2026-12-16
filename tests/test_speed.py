@@ -149,15 +149,24 @@ def test_a_revised_sentence_is_cleaned_again(spec):
     assert "logout" in out and "login" not in out
 
 
-def test_the_final_pass_changing_a_settled_sentence_cleans_the_whole_take(spec):
+def test_the_final_pass_changing_a_settled_sentence_cleans_it_again_and_keeps_the_rest(spec):
     s, clock = spec
     take = " ".join(SENTENCES[:6])
     speak(s, take, clock, pause_ms=900)
     final = take.replace("old domain", "new domain")
+    # Without a way to clean a run in the middle, the tail starts at the revised sentence.
     out, p = stitched(final, s.state["segments"])
     assert out == one_shot(final)
-    assert p["reused_words"] == 0
+    assert p["reused_words"] == len(sp.keys(" ".join(SENTENCES[:4])))
     assert "old domain" not in out and "new domain" in p["tail"]
+    # With one (the stop cleans it side by side), the sentences after it stand too.
+    gaps = []
+    p = sp.plan(final, s.state["segments"],
+                resolve=lambda runs: gaps.extend(runs) or [one_shot(g["raw"]) for g in runs])
+    assert [g["raw"] for g in gaps] == ["Also the footer links point to the new domain."]
+    assert gaps[0]["draft"] == one_shot(" ".join(SENTENCES[:4]))
+    assert p["redone_words"] == 9 and p["reused_words"] == len(sp.keys(final)) - 9
+    assert sp.join_clean([p["prefix"], one_shot(p["tail"])]) == one_shot(final)
 
 
 def test_a_new_quote_or_question_at_stop_is_cleaned_as_a_whole_take():
@@ -183,11 +192,17 @@ def test_a_segment_never_ends_right_before_a_correction(spec):
     assert "Meet on Tuesday at noon for lunch." not in raws
 
 
-def test_spoken_layout_stops_speculation(spec):
+def test_spoken_layout_keeps_only_its_clauses_from_the_model(spec):
     s, clock = spec
-    speak(s, "Things to do this weekend. Number one call the bank. Number two book the train.", clock)
-    assert s.state["stopped"] == "layout"
-    assert sp.plan("x", s.state["segments"])["reused"] == 0 or True
+    take = "Things to do this weekend. Number one call the bank. Number two book the train."
+    speak(s, take, clock)
+    assert s.state["stopped"] == ""
+    statuses = [(g["status"], g["raw"]) for g in s.state["segments"]]
+    assert ("done", "") in [(st, "") for st, _ in statuses]
+    assert all("Number" not in raw for st, raw in statuses if st in ("pending", "done", "failed"))
+    p = sp.plan(take, s.state["segments"])
+    # The list at the end is finished whole, with the tail; what came before it is reused.
+    assert p["prefix"] == "Things to do this weekend." and p["tail"] == "Number one call the bank. Number two book the train."
 
 
 def test_segment_boundaries_and_paragraphs():
