@@ -95,26 +95,14 @@ def loaded(url: str, model: str) -> bool:
     return model in names or (":" not in model and f"{model}:latest" in names)
 
 
-def _num_gpu_opt() -> dict:
-    raw = os.environ.get("PP_LOCAL_NUM_GPU", "0").strip().lower()
-    if raw in ("", "0", "cpu"):
-        return {"num_gpu": 0}
-    if raw in ("-1", "gpu", "auto"):
-        return {}
-    try:
-        return {"num_gpu": int(raw)}
-    except ValueError:
-        return {"num_gpu": 0}
-
-
 def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
         heard: str = "", style: str = "", mode: str = "default") -> str:
     import shuush_speed as speed
 
-    keep_alive = speed.local_keep_alive()
-    opts: dict = {"temperature": 0, "num_predict": maxtok, **_num_gpu_opt()}
+    load = speed.local_load(model)
+    keep_alive = load["keep_alive"]
+    opts: dict = {"temperature": 0, "num_predict": maxtok, **load["options"]}
     if mode != "command" and speed.is_s1_mini(model):
-        opts["num_ctx"] = 2048
         opts["stop"] = ["<|im_end|>", "<|endoftext|>"]
         body = json.dumps({
             "model": model,
@@ -132,7 +120,6 @@ def ask(url: str, model: str, messages: list, maxtok: int, timeout: float,
         text = res.get("response") or ""
         return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S).strip()
 
-    opts["num_ctx"] = 4096
     body = json.dumps({
         "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": keep_alive,
         "options": opts,

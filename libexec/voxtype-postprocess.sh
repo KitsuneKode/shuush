@@ -1587,18 +1587,16 @@ parse_answer() {
     out=$(jq -r "$2" <<< "$1" 2>/dev/null | strip_think)
 }
 
-local_keep_alive() {
-    if [ -n "${PP_LOCAL_KEEP_ALIVE:-}" ]; then
-        printf '%s' "$PP_LOCAL_KEEP_ALIVE"
-        return
-    fi
-    local secs
-    secs=$(sed -n 's/^[[:space:]]*idle_unload_secs[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF/config.toml" 2>/dev/null | tail -1)
-    if [ -n "$secs" ] && [ "$secs" -gt 0 ] 2>/dev/null; then
-        printf '%ss' "$secs"
-    else
-        printf '120s'
-    fi
+# keep_alive and the options that decide how Ollama loads the model, from the
+# one place every local caller takes them (shuush_speed.local_load): a request
+# that differs in any of them reloads the runner.
+LOCAL_LOAD="" LOCAL_LOAD_MODEL=""
+local_load() {  # MODEL
+    [ -n "$LOCAL_LOAD" ] && [ "$LOCAL_LOAD_MODEL" = "$1" ] && return 0
+    LOCAL_LOAD=$(PP_LOCAL_NUM_GPU="${PP_LOCAL_NUM_GPU:-0}" PP_LOCAL_KEEP_ALIVE="${PP_LOCAL_KEEP_ALIVE:-}" \
+        "${PY[@]}" "$SCRIPT_DIR/shuush_speed.py" local-load "$1" </dev/null 2>/dev/null) || LOCAL_LOAD=""
+    LOCAL_LOAD_MODEL=$1
+    [ -n "$LOCAL_LOAD" ]
 }
 
 try_local() {
@@ -1612,13 +1610,12 @@ try_local() {
         [ -n "$lmodel" ] || return
     fi
     [[ "${lmodel,,}" != *-cloud && "${lmodel,,}" != *:cloud ]] || return
-    local t answer ka ngpu
+    local t answer
     t=$(cap_sec "${PP_LOCAL_TIMEOUT:-6}")
     if awk -v t="$t" 'BEGIN{exit !(t+0 < 0.4)}'; then
         return
     fi
-    ka=$(local_keep_alive)
-    ngpu="${PP_LOCAL_NUM_GPU:-0}"
+    local_load "$lmodel" || return
     if [ "$MODE" != command ] && [[ "${lmodel,,}" == *s1-mini* ]]; then
         local styling="semi-formal" structure="prose" context="general" s_key="${STYLE:-$MODE}"
         case "${s_key,,}" in
@@ -1638,25 +1635,19 @@ ${raw//'<|'/<}<|im_end|>
 </think>
 
 "
-        answer=$(jq -nc --arg p "$s1_prompt" --arg m "$lmodel" --arg ka "$ka" --arg ngpu "$ngpu" '{
-                model:$m, prompt:$p, raw:true, stream:false, keep_alive:$ka,
-                options:({temperature:0, num_ctx:2048, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber),
-                          stop:["<|im_end|>", "<|endoftext|>"]}
-                         + (if ($ngpu | ascii_downcase) == "gpu" or $ngpu == "-1" or $ngpu == "auto" then {}
-                            elif ($ngpu | test("^[0-9]+$")) then {num_gpu:($ngpu | tonumber)}
-                            else {num_gpu:0} end))}' \
+        answer=$(jq -nc --arg p "$s1_prompt" --arg m "$lmodel" --argjson load "$LOCAL_LOAD" '{
+                model:$m, prompt:$p, raw:true, stream:false, keep_alive:$load.keep_alive,
+                options:({temperature:0, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber),
+                          stop:["<|im_end|>", "<|endoftext|>"]} + $load.options)}' \
             | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/generate" --data-binary @- 2>/dev/null)
         parse_answer "$answer" 'if .done_reason == "length" then empty else .response // empty end'
         CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}
         return
     fi
-    answer=$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$lmodel" --arg ka "$ka" --arg ngpu "$ngpu" '{model:$m,
+    answer=$(jq -nc --argjson msgs "$MESSAGES_LOCAL" --arg m "$lmodel" --argjson load "$LOCAL_LOAD" '{model:$m,
             messages:$msgs,
-            stream:false, think:false, keep_alive:$ka,
-            options:({temperature:0, num_ctx:4096, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)}
-                     + (if ($ngpu | ascii_downcase) == "gpu" or $ngpu == "-1" or $ngpu == "auto" then {}
-                        elif ($ngpu | test("^[0-9]+$")) then {num_gpu:($ngpu | tonumber)}
-                        else {num_gpu:0} end))}' \
+            stream:false, think:false, keep_alive:$load.keep_alive,
+            options:({temperature:0, num_predict:($ENV.PP_MAXTOK_LOCAL // "512" | tonumber)} + $load.options)}' \
         | request_curl local -q -fsS --noproxy '*' --connect-timeout 0.3 --max-time "$t" "$PP_LOCAL_URL/api/chat" --data-binary @- 2>/dev/null)
     parse_answer "$answer" 'if .done_reason == "length" then empty else .message.content // empty end'
     CLEANUP_MODEL=${CLEANUP_MODEL:-$lmodel}

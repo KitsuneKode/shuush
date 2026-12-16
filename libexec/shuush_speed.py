@@ -37,6 +37,8 @@
    reach what it corrects.
 
     shuush_speed.py classify            stdin text -> exit 0 when already clean
+    shuush_speed.py local-load MODEL    JSON keep_alive + load options every local call sends
+    shuush_speed.py prewarm-body MODEL  JSON body that loads MODEL with those options
     shuush_speed.py spawn TAKE DIR      start `speculate` for a take (toggle)
     shuush_speed.py speculate TAKE DIR  follow one take's live words
     shuush_speed.py stitch DIR MODE CLS PPX_RAW=final transcript -> JSON plan
@@ -202,6 +204,26 @@ def local_gpu_option(env_text: str | None = None) -> dict:
     if raw.isdigit():
         return {"num_gpu": int(raw)}
     return {"num_gpu": 0}
+
+
+S1_NUM_CTX = 2048
+CHAT_NUM_CTX = 4096
+
+
+def local_load_options(model: str, env_text: str | None = None) -> dict:
+    """The Ollama options that decide how the local model is loaded. Ollama
+    reloads the runner when one of them differs from the loaded runner's
+    ("runner options changed"), so every caller (the record-start pre-warm,
+    the primer, the cleanup's own call, the chunk helper) sends exactly
+    these: S1-mini at 2048 context, a chat model at 4096, and the placement
+    PP_LOCAL_NUM_GPU asks for."""
+    return {"num_ctx": S1_NUM_CTX if is_s1_mini(model) else CHAT_NUM_CTX, **local_gpu_option(env_text)}
+
+
+def local_load(model: str, env_text: str | None = None, conf: Path | None = None) -> dict:
+    """`keep_alive` and the load options: the part of a local request that
+    every caller shares."""
+    return {"keep_alive": local_keep_alive(conf, env_text), "options": local_load_options(model, env_text)}
 
 
 def local_keep_alive(conf: Path | None = None, env_text: str | None = None) -> str:
@@ -1191,6 +1213,12 @@ def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "classify":
         return 0 if already_clean(sys.stdin.read(), mode=argv[2] if len(argv) > 2 else "default") else 1
+    if cmd == "local-load" and len(argv) == 3:
+        print(json.dumps(local_load(argv[2]), separators=(",", ":")))
+        return 0
+    if cmd == "prewarm-body" and len(argv) == 3:
+        print(json.dumps({"model": argv[2], **local_load(argv[2])}, separators=(",", ":")))
+        return 0
     if cmd == "spawn" and len(argv) == 4:
         if setting("PP_SPECULATIVE", "0") != "1":
             return 0

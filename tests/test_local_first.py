@@ -469,3 +469,83 @@ def test_doctor_on_a_cloud_only_chain_checks_the_key_file_not_ollama(tmp_path):
     checks = {c["id"]: c for c in json.loads(r.stdout)["checks"]}
     assert checks["local_first"]["status"] == "warn"
     assert checks["llm_ready"]["status"] == "ok"
+
+
+# ── One set of load options from every caller ────────────────────────────────
+
+S1 = "hf.co/superwhisper/s1-mini-GGUF:Q4_K_M"
+PER_REQUEST = ("temperature", "num_predict", "stop")
+
+
+def _load_part(body: dict) -> dict:
+    """What decides how Ollama loads the model: keep_alive and every option
+    that is not about this one answer."""
+    opts = {k: v for k, v in (body.get("options") or {}).items() if k not in PER_REQUEST}
+    return {"keep_alive": body.get("keep_alive"), "options": opts}
+
+
+def _prewarm_body(tmp_path: Path, env: dict) -> dict:
+    """The body voxtype-live-osd.sh sends when a take starts recording."""
+    bindir = tmp_path / "bin"
+    out = tmp_path / "prewarm.json"
+    (bindir / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        f'case "$*" in *"/api/generate"*) cat > "{out}.tmp" && mv "{out}.tmp" "{out}" ;; esac\nexit 0\n')
+    (bindir / "curl").chmod(0o755)
+    (bindir / "systemd-inhibit").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bindir / "systemd-inhibit").chmod(0o755)
+    rt = tmp_path / "rt/voxtype"
+    rt.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    (rt / "state").write_text("recording\n")
+    proc = subprocess.Popen(["bash", str(Path(env["TEST_SCRIPTS"]) / "voxtype-live-osd.sh")],
+                            env=dict(env, VOXTYPE_OSD_POLL="1"),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        import time
+        deadline = time.monotonic() + 10
+        while not out.exists() and time.monotonic() < deadline:
+            time.sleep(0.03)
+        assert out.exists(), "the record-start pre-warm sent nothing"
+        return json.loads(out.read_text())
+    finally:
+        import os
+        import signal
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=5)
+        (rt / "state").write_text("idle\n")
+        (bindir / "curl").unlink()
+
+
+@pytest.mark.parametrize("model", [S1, "qwen3:1.7b"])
+@pytest.mark.parametrize("num_gpu", ["gpu", "0", "20"])
+def test_every_caller_sends_the_same_load_options(tmp_path, take_env, fake_backends, model, num_gpu, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", take_env["XDG_CONFIG_HOME"])
+    monkeypatch.delenv("PP_LOCAL_NUM_GPU", raising=False)
+    monkeypatch.delenv("PP_LOCAL_KEEP_ALIVE", raising=False)
+    conf = tmp_path / "config/voxtype"
+    (conf / "config.toml").write_text("[parakeet]\nidle_unload_secs = 180\n")
+    env_text = (
+        f'PP_SCREEN_CONTEXT=0\nPP_KEEP_ON_CLIPBOARD=0\nPP_ORDER="local"\n'
+        f'PP_LOCAL_URL="{fake_backends["local_url"]}"\nPP_LOCAL_MODEL="{model}"\n'
+        f'PP_LOCAL_NUM_GPU={num_gpu}   # placement\nPP_LOCAL_PREWARM=0\nPP_RULES_MAX_WORDS=0\nPP_LOCAL_MAX_WORDS=8\n'
+    )
+    (conf / "postprocess.env").write_text(env_text)
+    want = speed.local_load(model, env_text=env_text, conf=conf)
+    assert want["options"]["num_ctx"] == (2048 if model == S1 else 4096)
+
+    bodies = {"prewarm": _prewarm_body(tmp_path, take_env)}
+    bodies["primer"] = json.loads(prime.prime_body(model, env_text))
+    _run_pp(tmp_path, take_env, "send the report on monday")
+    assert len(fake_backends["local_reqs"]) == 1
+    bodies["cleanup"] = fake_backends["local_reqs"][0][1]
+    fake_backends["local_reqs"].clear()
+    _run_pp(tmp_path, take_env, "send the report on monday. then check the build and tell me what failed. "
+                                "after that we can look at the logs together")
+    assert len(fake_backends["local_reqs"]) >= 2, "a take past PP_LOCAL_MAX_WORDS goes to the chunk helper"
+    for n, (_path, body) in enumerate(fake_backends["local_reqs"]):
+        bodies[f"chunk {n}"] = body
+
+    for caller, body in bodies.items():
+        assert body["model"] == model, caller
+        assert _load_part(body) == {"keep_alive": "180s", "options": want["options"]}, caller
