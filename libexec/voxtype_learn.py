@@ -37,7 +37,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from voxtype_storage import atomic_write, locked
+from voxtype_storage import atomic_write, dictation_row, locked
 
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "voxtype"
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "voxtype"
@@ -979,7 +979,7 @@ def _history_term_counts(history_path: Path | None = None) -> dict[str, int]:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("private") or row.get("via") == "private":
+        if not dictation_row(row):
             continue
         # Only score terms and aliases the owner has already taught or accepted.
         for field in ("raw", "original_clean" if "original_clean" in row else "clean"):
@@ -1359,9 +1359,11 @@ def last_dictation() -> dict | None:
         return None
     for line in reversed(HISTORY.read_text().splitlines()):
         try:
-            return json.loads(line)
+            row = json.loads(line)
         except ValueError:
             continue
+        if dictation_row(row):
+            return row
     return None
 
 

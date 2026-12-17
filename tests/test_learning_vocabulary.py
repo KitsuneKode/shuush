@@ -363,6 +363,23 @@ def test_edit_watch_never_learns_from_private_takes_or_sensitive_fields(
 # ── 3. Vocabulary harvesting with consent + Parakeet 128-term rescoring sync ──
 
 
+def test_history_vocabulary_ignores_commands_and_private_rows(tmp_path, monkeypatch):
+    _, state, _, learn, _, _, vh, _ = _load_sandbox_modules(tmp_path, monkeypatch)
+    excluded = [
+        {"mode": "command"}, {"kind": "command"}, {"via": "private"}, {"private": True},
+        {"disposition": "private"}, {"disposition": "private_not_inserted"},
+        {"outcome": "private_not_inserted"}, {"outcome": "private"},
+        {"redacted": True}, {"deleted": True},
+    ]
+    rows = [dict(flag, clean="Use HiddenVault") for flag in excluded] + [{"clean": "Use NovaForge"}]
+    hist = state / "history.jsonl"
+    hist.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    terms = {item["term"] for item in vh.harvest_history_terms(hist, min_count=1)}
+    assert "NovaForge" in terms and "HiddenVault" not in terms
+    counts = learn._history_term_counts(hist)
+    assert "novaforge" in counts and "hiddenvault" not in counts
+
+
 def test_vocab_harvest_consent_and_parakeet_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     conf, state, _rt, learn, _gate, _ew, vh, _lr = _load_sandbox_modules(tmp_path, monkeypatch)
 

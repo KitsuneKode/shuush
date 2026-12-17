@@ -99,10 +99,10 @@ The per-style steps, the model switch and the replacements follow [Hex](https://
 
 ```
 kuwai	kawaii, kowai
-shiori	she or he
+shiori	shee or ree
 ```
 
-Each heard phrase is written as its term before the model sees the text: whole words only, any spacing between a phrase's words, in the case you said it ("Kawaii" at the start of a sentence becomes "Kuwai") unless the term has capitals of its own. A phrase with a negation or a number, a single ordinary word ("the") or two of them ("of the") is refused, so the rewrite never changes what you said. Edit it in Studio (**Rules → Sounds like**), try it in **Try**, or from a terminal: `python3 ~/.local/share/shuush/libexec/shuush_sounds_like.py add kuwai "kawaii, kowai"`.
+Each heard phrase is written as its term before the model sees the text: whole words only, any spacing between a phrase's words, in the case you said it ("Kawaii" at the start of a sentence becomes "Kuwai") unless the term has capitals of its own. Shuush refuses any phrase containing a negation or a number. It also refuses phrases made up entirely of function words, such as "of the" or "she or he", regardless of length. Edit it in Studio (**Rules → Sounds like**), try it in **Try**, or from a terminal: `python3 ~/.local/share/shuush/libexec/shuush_sounds_like.py add kuwai "kawaii, kowai"`.
 
 ## Typing
 

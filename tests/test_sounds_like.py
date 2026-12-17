@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "libexec"))
 import shuush_sounds_like as sl  # noqa: E402
 import voxtype_pp_gate as gate  # noqa: E402
 
-RULES = sl.parse("kuwai\tkawaii, kowai\nshiori\tshe or he\nHyprland\thyper land\nvoxtype\tvox type\n")
+RULES = sl.parse("kuwai\tkawaii, kowai\nshiori\tshee or ree\nHyprland\thyper land\nvoxtype\tvox type\n")
 
 
 @pytest.fixture
@@ -56,17 +56,17 @@ def test_never_inside_a_longer_word(text):
 
 
 def test_multi_word_phrases_take_any_spacing_and_line_breaks():
-    assert sl.apply("ask if she or he wants it", RULES) == "ask if shiori wants it"
-    assert sl.apply("she  or\nhe said", RULES) == "shiori said"
+    assert sl.apply("ask if shee or ree wants it", RULES) == "ask if shiori wants it"
+    assert sl.apply("shee  or\nree said", RULES) == "shiori said"
     assert sl.apply("the hyper land config", RULES) == "the Hyprland config"
-    assert sl.apply("she or hers", RULES) == "she or hers"
-    assert sl.apply("she or he-man", RULES) == "she or he-man"
+    assert sl.apply("shee or reeds", RULES) == "shee or reeds"
+    assert sl.apply("shee or ree-man", RULES) == "shee or ree-man"
 
 
 def test_the_speakers_case_is_kept_unless_the_term_has_its_own():
     assert sl.apply("Kawaii starts here", RULES) == "Kuwai starts here"
     assert sl.apply("KAWAII RULES", RULES) == "KUWAI RULES"
-    assert sl.apply("She or he came", RULES) == "Shiori came"
+    assert sl.apply("Shee or ree came", RULES) == "Shiori came"
     assert sl.apply("Hyper Land and HYPER LAND", RULES) == "Hyprland and Hyprland"
     assert sl.cased("iPhone", "IPHONE") == "iPhone"
     assert sl.cased("kuwai", "k") == "kuwai"
@@ -103,8 +103,17 @@ def test_a_phrase_that_would_change_what_was_said_is_refused(phrase, why):
     assert sl.phrase_problem("kuwai", phrase) == why
 
 
-def test_three_function_words_and_a_split_spelling_are_the_owners_to_map():
-    assert sl.phrase_problem("shiori", "she or he") == ""
+@pytest.mark.parametrize("phrase", ["she or he", "If I Were You", "just like that"])
+def test_function_only_phrases_are_refused_on_add_and_load(tmp_path, phrase):
+    path = tmp_path / "sounds-like.tsv"
+    assert sl.add("shiori", phrase, path) == ([], [(phrase, "ordinary words")])
+    path.write_text(f"shiori\t{phrase}, shee or ree\n")
+    assert sl.apply(f"ask {phrase}", sl.load(path)) == f"ask {phrase}"
+    assert sl.load(path) == [sl.Rule("shiori", ("shee or ree",))]
+
+
+def test_phonetic_phrases_and_split_spellings_are_allowed():
+    assert sl.phrase_problem("shiori", "shee or ree") == ""
     assert sl.phrase_problem("voxtype", "vox type") == ""
 
 
@@ -174,10 +183,10 @@ def test_the_gate_shields_code_links_paths_and_vocabulary():
 
 
 def test_prepare_rewrites_before_the_model_and_the_gate_keeps_it(conf):
-    (conf / "sounds-like.tsv").write_text("kuwai\tkawaii, kowai\nshiori\tshe or he\n")
-    prep = gate.prepare_payload({"raw": "so kawaii should ask if she or he is free", "mode": "default"},
+    (conf / "sounds-like.tsv").write_text("kuwai\tkawaii, kowai\nshiori\tshee or ree\n")
+    prep = gate.prepare_payload({"raw": "so kawaii should ask if shee or ree is free", "mode": "default"},
                                 clipboard_reader=lambda: None)
-    assert prep["heard"] == "so kawaii should ask if she or he is free"
+    assert prep["heard"] == "so kawaii should ask if shee or ree is free"
     assert "kuwai" in prep["hard"] and "shiori" in prep["hard"]
     assert "kawaii" not in prep["hard_framed"]
     model = prep["hard"].replace("so ", "So ", 1).rstrip(".") + "."

@@ -118,6 +118,12 @@ cleanup model (`PP_LOCAL_MODEL`, S1-mini by Superwhisper) in Ollama on
 `127.0.0.1:11434`, never a cloud provider. Shuush clipboard copies use
 the `wl-clipboard` 2.3+ sensitive offer so cliphist skips them.
 
+Deleting or clearing dictations removes the transcript from history and leaves
+only a deletion record for each removed ID. Shuush asks Shiori File Finder to
+drop those results in the background. If the finder is unavailable or too old
+to handle the request, its next dictation index pass removes them. Deleting
+history does not erase previously generated memory or clipboard copies.
+
 Run `shuush memory refresh` to build `~/.config/voxtype/memory.md` immediately.
 Shuush also refreshes it after the first saved take in each 24-hour period. Add
 names to **Vocabulary** and punctuation or layout preferences to **Style** in

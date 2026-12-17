@@ -1,11 +1,14 @@
 import json
 import subprocess
+import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/shuush"
+sys.path.insert(0, str(ROOT / "libexec"))
 
 
 def box(tmp_path):
@@ -53,7 +56,11 @@ def test_dictation_actions_keep_legacy_identity_and_exclude_private_rows(tmp_pat
     assert json.loads(run(env, "history", "list").stdout) == []
     write_rows(path, [draft, private, edit])
     assert run(env, "history", "clear").returncode == 0
-    assert [json.loads(line) for line in path.read_text().splitlines()] == [private, edit]
+    marker = {"history_id": item["id"], "deleted": True}
+    assert [json.loads(line) for line in path.read_text().splitlines()] == [private, edit, marker]
+    clip.unlink()
+    assert run(env, "last").returncode == 0
+    assert not clip.exists()
 
 
 def test_retry_only_uses_local_provider_and_keeps_raw(tmp_path):
@@ -105,3 +112,83 @@ def test_memory_refresh_distils_before_pruning_and_context_is_local(tmp_path):
     assert "<memory>" not in cloud.read_text()
     prompt = json.loads(local.read_text())[-1]["content"]
     assert "<memory>Spellings: NovaForge" in prompt and "Prefer short paragraphs." in prompt
+
+
+def wait_for(path, expected):
+    end = time.monotonic() + 4
+    while time.monotonic() < end:
+        if path.exists() and path.read_text() == expected:
+            return
+        time.sleep(0.02)
+    assert path.exists() and path.read_text() == expected
+
+
+def test_delete_and_clear_notify_only_verified_finder_and_persist_markers(tmp_path):
+    path, _, cmds, env = box(tmp_path)
+    write_rows(path, [
+        {"history_id": "first", "clean": "Original content"},
+        {"history_id": "first", "clean": "Revised content"},
+        {"history_id": "second", "clean": "Remaining content"},
+    ])
+    stub(cmds / "shiori", '''
+    if [ "$1" = --version ]; then echo "shiori 1.7.0"; exit 0; fi
+    touch "$HOME/wrong"
+    ''')
+    stub(cmds / "kura", '''
+    if [ "$1" = --version ]; then echo "shiori 0.1.0 (shiori-finder)"; exit 0; fi
+    printf '%s\\n' "$@" >> "$HOME/log"
+    ''')
+    assert run(env, "history", "delete", "first").returncode == 0
+    delete = "revoke-source\ndictation\n--id\nfirst\n"
+    wait_for(tmp_path / "log", delete)
+    assert [r["id"] for r in json.loads(run(env, "history", "list").stdout)] == ["second"]
+    assert run(env, "history", "clear").returncode == 0
+    wait_for(tmp_path / "log", delete + "revoke-source\ndictation\n--all\n")
+    assert not (tmp_path / "wrong").exists()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert [json.loads(line) for line in path.read_text().splitlines()] == [
+        {"history_id": "first", "deleted": True}, {"history_id": "second", "deleted": True},
+    ]
+    assert run(env, "history", "clear").returncode == 0
+    wait_for(tmp_path / "log", delete + "revoke-source\ndictation\n--all\n" * 2)
+    assert json.loads(run(env, "history", "list").stdout) == []
+    stub(cmds / "wl-copy", 'touch "$HOME/copied"')
+    assert run(env, "last").returncode == 0
+    assert not (tmp_path / "copied").exists()
+
+
+def test_legacy_take_deletion_does_not_wait_for_finder(tmp_path):
+    path, _, cmds, env = box(tmp_path)
+    write_rows(path, [{"take_id": "123", "clean": "Legacy words"}])
+    item, = json.loads(run(env, "history", "list").stdout)
+    stub(cmds / "shiori", '''
+    if [ "$1" = --version ]; then echo "shiori 0.1.0 (shiori-finder)"; exit 0; fi
+    while [ ! -f "$HOME/released" ]; do sleep 0.02; done
+    echo "$*" > "$HOME/log"
+    exit 1
+    ''')
+    try:
+        result = subprocess.run([CLI, "history", "delete", item["id"]], env=env,
+                                capture_output=True, timeout=3)
+        assert result.returncode == 0 and not result.stderr
+        assert json.loads(path.read_text()) == {"history_id": "123", "deleted": True}
+    finally:
+        (tmp_path / "released").touch()
+    wait_for(tmp_path / "log", "revoke-source dictation --id 123\n")
+
+
+def test_offline_revocation_prevents_stale_reclean(tmp_path):
+    from voxtype_reclean import update_history_entry
+    from shuush_stats import load_rows
+
+    path, _, cmds, env = box(tmp_path)
+    row = {"history_id": "offline", "raw": "Private draft", "clean": "Private draft."}
+    write_rows(path, [row])
+    for name in ("shiori", "kura"):
+        stub(cmds / name, 'exit 1')
+    assert run(env, "history", "delete", "missing").returncode == 1
+    assert json.loads(path.read_text()) == row
+    assert run(env, "history", "delete", row["history_id"]).returncode == 0
+    assert not update_history_entry(path, row, "A stale reply")
+    assert json.loads(path.read_text()) == {"history_id": "offline", "deleted": True}
+    assert load_rows(path) == []

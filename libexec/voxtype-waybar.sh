@@ -19,7 +19,7 @@ ICON_BUSY="󰔟"
 
 last_dictation() {
   [ -s "$HIST" ] || { printf 'nothing yet'; return; }
-  tail -n 1 "$HIST" | jq -r '.clean' 2>/dev/null | cut -c1-90
+  tail -n 1 "$HIST" | jq -r '.clean // "nothing yet"' 2>/dev/null | cut -c1-90
 }
 
 emit() {

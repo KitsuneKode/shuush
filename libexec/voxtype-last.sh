@@ -6,5 +6,6 @@ set -u
 HIST="${XDG_STATE_HOME:-$HOME/.local/state}/voxtype/history.jsonl"
 field=clean; [ "${1:-}" = raw ] && field=raw
 [ -s "$HIST" ] || exit 0
-text=$(tail -n 1 "$HIST" | jq -r ".$field")
-[ -n "$text" ] && printf '%s' "$text" | wl-copy --sensitive --type text/plain >/dev/null 2>&1
+text=$(tail -n 1 "$HIST" | jq -r ".$field // empty")
+[ -n "$text" ] || exit 0
+printf '%s' "$text" | wl-copy --sensitive --type text/plain >/dev/null 2>&1

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shuush_revoke
 from voxtype_reclean import run_reclean, update_history_entry
 from voxtype_storage import (atomic_write, cleanup_provenance, dictation_row, history_id,
                              history_lines, locked, needs_cleanup)
@@ -56,6 +57,33 @@ def retry_item(path, row):
     return update_history_entry(path, {**row, "history_id": history_id(row)}, clean, retry=True)
 
 
+def remove_items(path, key):
+    with locked(path):
+        kept = []
+        removed = set()
+        last_is_dictation = False
+        for line, row in history_lines(path):
+            eligible = dictation_row(row)
+            if eligible and (key is None or history_id(row) == key):
+                # Shiori prefers the stored history ID, then the legacy take ID.
+                source_id = row.get("history_id") or row.get("take_id") or history_id(row)
+                removed.add(str(source_id))
+            else:
+                kept.append(line)
+                last_is_dictation = eligible
+        if removed:
+            # Tail readers must see a real dictation or a blank marker, never a private row.
+            if kept and not kept[-1].endswith("\n"):
+                kept[-1] += "\n"
+            markers = "".join(json.dumps({"history_id": k, "deleted": True}) + "\n" for k in sorted(removed))
+            kept.insert(-1 if last_is_dictation else len(kept), markers)
+            atomic_write(path, "".join(kept), durable=True)
+        elif key is not None:
+            return False
+    shuush_revoke.notify(None if key is None else next(iter(removed)))
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(prog="shuush history")
     actions = parser.add_subparsers(dest="action", required=True)
@@ -69,14 +97,7 @@ def main():
     args = parser.parse_args()
     path = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "voxtype/history.jsonl"
     if args.action in ("clear", "delete"):
-        with locked(path):
-            lines = list(history_lines(path))
-            kept = [line for line, row in lines if not dictation_row(row)
-                    or (args.action == "delete" and history_id(row) != args.id)]
-            if len(kept) < len(lines):
-                atomic_write(path, "".join(kept))
-                return 0
-        return int(args.action == "delete")
+        return int(not remove_items(path, args.id if args.action == "delete" else None))
 
     rows = [row for _, row in history_lines(path) if dictation_row(row)]
     if args.action == "list":

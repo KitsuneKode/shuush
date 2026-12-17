@@ -123,7 +123,7 @@ def load_rows(path: Path) -> list[dict]:
             continue
         try:
             d = json.loads(line)
-            if isinstance(d, dict):
+            if isinstance(d, dict) and not d.get("deleted"):
                 rows.append(d)
         except ValueError:
             continue

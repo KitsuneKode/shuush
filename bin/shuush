@@ -9,10 +9,12 @@ resolve_libexec() {
   local self dir
   self="$(readlink -f "${BASH_SOURCE[0]}")"
   dir="$(cd "$(dirname "$self")/.." && pwd)"
-  if [ -d "$dir/libexec" ]; then
-    printf '%s\n' "$dir/libexec"
-  elif [ -d "$dir/lib/shuush/libexec" ]; then
+  if [ -d "$dir/lib/shuush/libexec" ]; then
     printf '%s\n' "$dir/lib/shuush/libexec"
+  elif [ -d "$dir/share/shuush/libexec" ]; then
+    printf '%s\n' "$dir/share/shuush/libexec"
+  elif [ -d "$dir/libexec" ]; then
+    printf '%s\n' "$dir/libexec"
   elif [ -d "/usr/lib/shuush/libexec" ]; then
     printf '%s\n' "/usr/lib/shuush/libexec"
   elif [ -d "/usr/share/shuush/libexec" ]; then
@@ -38,6 +40,20 @@ resolve_share() {
 }
 
 LIBEXEC="$(resolve_libexec)"
+if [[ ${1:-} == --version || ${1:-} == -V ]]; then
+  prefix=${LIBEXEC%/libexec}
+  version=
+  if [[ -f "$prefix/VERSION" ]]; then
+    read -r version < "$prefix/VERSION" || true
+  elif [[ -e "$prefix/.git" ]]; then
+    version=$(git -C "$prefix" log -1 --format=%cs+%h --abbrev=7 2>/dev/null || true)
+  elif [[ -f "$prefix/install.json" ]]; then
+    version=$(jq -r '.commit_date[:10] + "+" + .commit[:7]' "$prefix/install.json" 2>/dev/null || true)
+  fi
+  [[ $version =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\+[a-f0-9]{7,}$ ]] || version=0.0.0+dev
+  printf 'shuush %s\n' "${version//-/.}"
+  exit 0
+fi
 SHARE_DIR="$(resolve_share)"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype"
 
@@ -46,6 +62,7 @@ usage() {
 shuush — context-aware cleanup, self-learning & GTK4 Studio for voxtype
 
 Usage:
+  shuush --version | -V
   shuush studio [--view today|takes|teach|rules|meetings|health|settings]
   shuush toggle | hold | release | command
                            Hold F9 to dictate, double-tap for hands-free, tap again to finish

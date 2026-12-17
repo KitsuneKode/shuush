@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voxtype_learn as learn
 import voxtype_pp_gate as gate
+from voxtype_storage import dictation_row
 
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "target", "dist", "build", "out",
@@ -353,10 +354,10 @@ def harvest_history_terms(history_path: Path | None = None, min_count: int = 2) 
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("via") == "private":
+        if not dictation_row(row):
             continue
-        clean = str(row.get("clean") or "")
-        if not clean.strip():
+        clean = row.get("clean")
+        if not isinstance(clean, str) or not clean.strip():
             continue
         # Multi-word proper names
         for m in _MULTI_PROPER_RE.finditer(clean):

@@ -17,12 +17,21 @@ def locked(path):
         yield
 
 
-def atomic_write(path, text):
+def atomic_write(path, text, *, durable=False):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(tmp, path)
+        if durable:
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -41,8 +50,10 @@ def history_lines(path):
 
 
 def dictation_row(row):
-    return bool(row and row.get("mode") != "command" and row.get("via") != "private"
-                and row.get("outcome") != "private_not_inserted" and not row.get("private")
+    return bool(isinstance(row, dict) and row.get("mode") != "command" and row.get("kind") != "command"
+                and row.get("via") != "private"
+                and all(row.get(k) not in ("private", "private_not_inserted") for k in ("disposition", "outcome"))
+                and not any(row.get(k) for k in ("private", "redacted", "deleted"))
                 and any(isinstance(row.get(k), str) and row[k].strip() for k in ("raw", "clean")))
 
 
@@ -72,6 +83,8 @@ def update_history(path, entry, changes):
             else:
                 matches = all(row.get(k) == entry.get(k) for k in ("ts", "raw"))
             if matches:
+                if row.get("deleted"):
+                    return False
                 update = changes(row)
                 if update is None:
                     return False

@@ -48,6 +48,7 @@ EOF
   chmod 755 "$pkgdir/usr/bin/shuush-studio"
 
   install -dm755 "$pkgdir/usr/lib/shuush/libexec"
+  git log -1 --format=%cs+%h --abbrev=7 > "$pkgdir/usr/lib/shuush/VERSION"
   for f in libexec/*; do
     [ -f "$f" ] || continue
     base="$(basename "$f")"
@@ -59,9 +60,13 @@ EOF
     esac
   done
 
+  while IFS= read -r -d '' f; do
+    install -Dm644 "$f" "$pkgdir/usr/lib/shuush/$f"
+  done < <(find libexec/studio -type f -name '*.py' -print0)
+
   # The gate runs on every dictation: ship its bytecode (/usr/lib is not
   # writable at run time, so Python could not cache it there).
-  python -m compileall -q -d /usr/lib/shuush/libexec "$pkgdir/usr/lib/shuush/libexec"
+  python3 -m compileall -q -d /usr/lib/shuush/libexec "$pkgdir/usr/lib/shuush/libexec"
 
   # shuush-call, the cleanup's client for shuushd (PP_DAEMON=1): next to libexec.
   install -dm755 "$pkgdir/usr/lib/shuush/bin"

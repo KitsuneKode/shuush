@@ -4,7 +4,7 @@
 ~/.config/voxtype/sounds-like.tsv, one term a line, beside vocabulary.txt:
 
     kuwai<TAB>kawaii, kowai
-    shiori<TAB>she or he
+    shiori<TAB>shee or ree
 
 apply() rewrites each heard phrase to its term before the model sees the
 text: whole words only (never inside a longer word or a hyphenated one), any
@@ -13,10 +13,8 @@ at a sentence start becomes "Kuwai", "KAWAII" becomes "KUWAI"); a term with a
 capital of its own (Hyprland) is always written its way. One pass, longest
 phrase first, so a rewrite is never rewritten again.
 
-A phrase that would change what was said is refused when it is added and
-skipped when it is read: a negation, a number, a single function word, two
-function words, the term itself. Those are the gate's invariants; a phrase
-that broke them would make every take with it fall back to the heard words.
+When adding or loading a rule, skip phrases containing a negation or a
+number, phrases made entirely of function words, and the term itself.
 
     shuush_sounds_like.py apply      stdin -> stdout
     shuush_sounds_like.py list       term<TAB>phrases
@@ -53,7 +51,8 @@ FUNCTION = frozenset(
     "a an the i you he she it we they me him her us them my your his its our their "
     "to of in on at by for with from as and or but if so is are was were be been am "
     "do does did have has had will would can could should may might this that these "
-    "those there here what who how why when where yes yeah ok okay uh um".split())
+    "those there here what who how why when where yes yeah ok okay uh um "
+    "being just like than then into over also very really".split())
 
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 
@@ -106,7 +105,7 @@ def phrase_problem(term: str, phrase: str) -> str:
         return "a number"
     if p == norm(term):
         return "the term itself"
-    if len(words) <= 2 and all(k in FUNCTION for k in keys):
+    if all(k in FUNCTION for k in keys):
         return "ordinary words"
     if len(re.sub(r"[^0-9a-z]", "", p)) < 3:
         return "too short"
