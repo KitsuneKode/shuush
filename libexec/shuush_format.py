@@ -1924,11 +1924,10 @@ def _common() -> set[str]:
     global _COMMON
     if _COMMON is None:
         _COMMON = set()
-        for p in ("/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/share/dict/british-english",
-                  "/usr/share/dict/cracklib-small"):
+        for p in ("/usr/share/dict/cracklib-small", "/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/share/dict/british-english"):
             try:
                 with open(p, encoding="utf-8", errors="ignore") as f:
-                    _COMMON = {w.strip().lower() for w in f if w.strip()}
+                    _COMMON = {s for line in f if (s := line.strip()) and s.islower()}
                 if _COMMON:
                     break
             except OSError:

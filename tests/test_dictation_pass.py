@@ -782,8 +782,12 @@ exec tail -n +1 -f "{trigger}"
         def child_gone() -> bool:
             try:
                 os.kill(child_pid, 0)
-                return False
             except ProcessLookupError:
+                return True
+            try:
+                status = Path(f"/proc/{child_pid}/status").read_text(encoding="utf-8")
+                return "State:\tZ" in status
+            except OSError:
                 return True
         assert _wait_for(child_gone, timeout=2.0)
     finally:
