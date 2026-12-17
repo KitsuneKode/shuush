@@ -24,7 +24,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Provide the main branch for the legacy jq comparison
-        run: git show-ref --verify --quiet refs/heads/main || git branch main origin/main
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git show-ref --verify --quiet refs/heads/main || git branch main origin/main
       - run: python3 -m compileall -q libexec tests
       - run: python3 -m pytest -q -p no:cacheprovider tests
       - run: shellcheck --severity=error bin/* install.sh
