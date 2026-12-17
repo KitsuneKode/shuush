@@ -1,0 +1,30 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    env:
+      LC_ALL: C.UTF-8
+      DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent
+    steps:
+      - name: Install test tools and GTK 4.16+ for Studio CSS variables
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl jq shellcheck \
+            procps binutils file rustc gcc libc6-dev python3-pytest python3-numpy python3-jsonschema \
+            python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Provide the main branch for the legacy jq comparison
+        run: git show-ref --verify --quiet refs/heads/main || git branch main origin/main
+      - run: python3 -m compileall -q libexec tests
+      - run: python3 -m pytest -q -p no:cacheprovider tests
+      - run: shellcheck --severity=error bin/* install.sh

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kuwai.kitsunekode.in/contracts/plan.v1.schema.json",
+  "title": "KuwaiPlanV1",
+  "description": "A request (what a caller sends to `kuwai act plan`) or a stored plan (what it returns). Tiers come from the catalog, never from the caller.",
+  "oneOf": [{ "$ref": "#/$defs/request" }, { "$ref": "#/$defs/plan" }],
+  "$defs": {
+    "principal": { "type": "string", "pattern": "^(owner-voice|owner-key|kuu|agent:[a-z0-9][a-z0-9_.-]{0,31})$" },
+    "origin": {
+      "type": "object",
+      "required": ["monitor"],
+      "description": "where the owner was when they started speaking (`kuwai act state --origin` at key-down)",
+      "properties": {
+        "monitor": { "type": "string" }, "workspace": { "type": ["integer", "null"] },
+        "workspace_n": { "type": ["integer", "null"] }, "window": { "type": ["string", "null"], "pattern": "^0x[0-9a-f]{1,16}$" },
+        "at_ms": { "type": "integer" }, "rev": { "type": "string" }, "given": { "type": "boolean" }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": { "action": { "type": "string" }, "args": { "type": "object" } }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal", "steps"],
+      "properties": {
+        "v": { "const": 1 },
+        "principal": { "$ref": "#/$defs/principal" },
+        "steps": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/step" } },
+        "origin": { "$ref": "#/$defs/origin" },
+        "wake": { "type": "boolean", "description": "a wake-word turn allows only the navigation, media and volume actions listed in docs/ACT.md" },
+        "lease": { "type": "string" },
+        "ref": { "type": "string", "maxLength": 64, "description": "the caller's own id for the turn (never text)" }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["v", "plan_id", "created_ms", "principal", "origin", "tier", "steps", "summary", "desk_rev", "status", "hash"],
+      "properties": {
+        "v": { "const": 1 },
+        "ok": { "type": "boolean" },
+        "plan_id": { "type": "string", "pattern": "^[0-9a-f]{12}$" },
+        "created_ms": { "type": "integer" },
+        "principal": { "$ref": "#/$defs/principal" },
+        "wake": { "type": "boolean" },
+        "origin": { "$ref": "#/$defs/origin" },
+        "tier": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["i", "action", "args", "resolved", "tier", "summary", "undo"],
+            "properties": {
+              "i": { "type": "integer" }, "action": { "type": "string" }, "args": { "type": "object" },
+              "resolved": { "type": "object" }, "tier": { "type": "integer" }, "summary": { "type": "string" },
+              "undo": { "type": "string" }
+            }
+          }
+        },
+        "summary": { "type": "array", "items": { "type": "string" } },
+        "desk_rev": { "type": "string" },
+        "status": { "enum": ["planned", "done", "failed", "stopped", "refused", "ask", "replaced", "undone", "undone_after_failure"] },
+        "hash": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "request": { "type": "object" }
+      }
+    }
+  }
+}
