@@ -1344,6 +1344,7 @@ class Speculator:
             proc.stdin.close()
         except OSError:
             pass
+        proc.stdin = None
         return proc, meta
 
     def _run_script(self, seg: dict, draft: str) -> tuple[str, str, bool]:

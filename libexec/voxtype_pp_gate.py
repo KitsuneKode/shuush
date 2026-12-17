@@ -1710,7 +1710,7 @@ def _common_words() -> set[str]:
         ):
             try:
                 with open(path, encoding="utf-8", errors="ignore") as f:
-                    words_set = {w.strip().lower() for w in f if w.strip()}
+                    words_set = {s for line in f if (s := line.strip()) and s.islower()}
                 if words_set:
                     _COMMON = words_set
                     break

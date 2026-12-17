@@ -16,7 +16,7 @@ jobs:
       - name: Install test tools and GTK 4.16+ for Studio CSS variables
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates curl jq shellcheck wamerican \
+          apt-get install -y --no-install-recommends git ca-certificates curl jq shellcheck wamerican inotify-tools \
             procps binutils file rustc gcc libc6-dev python3-pytest python3-numpy python3-jsonschema python3-yaml \
             python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
